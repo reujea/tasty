@@ -98,6 +98,27 @@ pub enum Mode {
     Manual,
     /// 쉬는 탭의 캐시가 식기 전([`idle_wait`]) — 임계 초과 자동(`Auto`)과 따로 센다.
     Idle,
+    /// 5시간·7일 사용 한도가 [`LIMIT_SHARE`] 를 넘었다 — 한도에 막혀 마지막 요청이 끊기기 전에 남긴다.
+    Limit,
+}
+
+/// 사용 한도 선제 현행화의 문턱 — 5시간·7일 창 중 큰 쪽의 사용률 `[초기값]`.
+pub const LIMIT_SHARE: f64 = 0.9;
+
+/// 한도 창 중 사용률이 큰 쪽 — `(사용률, 그 창이 풀리는 시각)`. 창 값은 claude.ai 로그인 세션만 받으므로
+/// API 프로필 세션은 늘 `None` 이고 한도 현행화가 돌지 않는다.
+pub fn limit_use(u: &Usage) -> Option<(f64, i64)> {
+    [u.five_hour.as_ref(), u.seven_day.as_ref()]
+        .into_iter()
+        .flatten()
+        .map(|w| (w.utilization, w.resets_at))
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+}
+
+/// 한도 현행화를 열 창 — 문턱을 넘었고 이 창(풀리는 시각)에서 아직 안 열었으면 그 창의 풀리는 시각.
+pub fn limit_due(u: &Usage, spent: Option<i64>) -> Option<i64> {
+    let (share, resets) = limit_use(u)?;
+    (share >= LIMIT_SHARE && spent != Some(resets)).then_some(resets)
 }
 
 /// 진행 단계.
@@ -145,6 +166,8 @@ pub struct SyncState {
     pub turn_judged: bool,
     /// 데몬 행이 실은 마지막 호출의 컨텍스트(`context_tokens`) — 탭이 못 잰 때 예고 판정이 본다.
     pub row_context: Option<u64>,
+    /// 한도 현행화를 이미 연 창(그 창이 풀리는 시각) — 창마다 한 번만 연다([`limit_due`]).
+    pub limit_spent: Option<i64>,
 }
 
 impl Default for SyncState {
@@ -164,6 +187,7 @@ impl Default for SyncState {
             reclaimed: false,
             turn_judged: false,
             row_context: None,
+            limit_spent: None,
         }
     }
 }
@@ -284,6 +308,11 @@ pub fn sync_input(prompt: &str, mode: Mode, usage: &Usage, base: f64) -> String 
                 "sup.sync.tag_idle",
                 &[&used, &format!("{:.0}k", base / 1000.0)],
             )
+        }
+        Mode::Limit => {
+            let share = limit_use(usage)
+                .map_or_else(|| "?".to_string(), |(s, _)| format!("{:.0}", s * 100.0));
+            i18n::t1("sup.sync.tag_limit", &share)
         }
     };
     format!("{prompt}\n\n{tag}")
@@ -533,6 +562,7 @@ impl crate::SupervisorPlugin {
             Mode::Auto => "sync_compact_auto",
             Mode::Manual => "sync_compact_manual",
             Mode::Idle => "sync_compact_idle",
+            Mode::Limit => "sync_compact_limit",
         };
         let before = c.usage.context_used.unwrap_or(0) as f64;
         if let Err(e) = crate::surface_link::record_metric(&SdkHost(host), sid, metric, before) {
@@ -628,6 +658,33 @@ impl crate::SupervisorPlugin {
             }
         }
         self.run_idle_syncs(&host);
+        self.run_limit_syncs(&host);
+    }
+
+    /// 사용 한도가 문턱을 넘은 탭을 한 번 현행화한다 — 한도에 막혀 끊기면 작업이 미커밋으로 남는다.
+    ///
+    /// 한가한 탭만 연다(도는 턴 위에 얹지 않는다). 거절돼도 이 창에서는 다시 안 쏜다 — 2초마다 같은 거절을
+    /// 되풀이하지 않게. 창이 풀려 시각이 바뀌면 다시 열 수 있다.
+    fn run_limit_syncs(&mut self, host: &HostHandle) {
+        let due: Vec<(u32, i64)> = self
+            .convos
+            .iter()
+            .filter(|(_, c)| {
+                !self.activity.is_busy(c)
+                    && !c.sync.running()
+                    && !c.clearing
+                    && c.session_id.is_some()
+            })
+            .filter_map(|(&sid, c)| limit_due(&c.usage, c.sync.limit_spent).map(|r| (sid, r)))
+            .collect();
+        for (sid, resets) in due {
+            if let Some(c) = self.convos.get_mut(&sid) {
+                c.sync.limit_spent = Some(resets);
+            }
+            if let Err(why) = self.start_sync(host, sid, Mode::Limit) {
+                tracing::info!("[agent_session] surface={sid}: 한도 현행화를 못 열었다: {why}");
+            }
+        }
     }
 
     /// 쉬는 탭을 캐시가 식기 전에 현행화한다 — 설정은 후보가 있을 때만 읽는다(2초마다 도는 자리라서).
@@ -1122,6 +1179,60 @@ mod tests {
             mode: Mode::Auto,
         };
         assert_eq!(next_step(&c, false, at(0)), Step::Compact(Mode::Auto));
+    }
+
+    /// 한도 현행화는 문턱을 넘은 창에서 **한 번** 연다 — 창이 풀려 시각이 바뀌면 다시 열 수 있다.
+    #[test]
+    fn the_limit_sync_fires_once_per_window_past_the_bar() {
+        use crate::usage::Window;
+        let mut u = Usage::default();
+        assert_eq!(
+            limit_due(&u, None),
+            None,
+            "창 값이 없는 세션(API 프로필)은 안 연다"
+        );
+
+        u.five_hour = Some(Window {
+            utilization: 0.5,
+            resets_at: 100,
+        });
+        u.seven_day = Some(Window {
+            utilization: 0.89,
+            resets_at: 200,
+        });
+        assert_eq!(limit_due(&u, None), None, "문턱 아래");
+
+        u.five_hour = Some(Window {
+            utilization: 0.93,
+            resets_at: 100,
+        });
+        assert_eq!(limit_due(&u, None), Some(100), "큰 쪽 창으로 판정한다");
+        assert_eq!(
+            limit_due(&u, Some(100)),
+            None,
+            "같은 창에서 두 번 열지 않는다"
+        );
+        u.five_hour = Some(Window {
+            utilization: 0.95,
+            resets_at: 400,
+        });
+        assert_eq!(limit_due(&u, Some(100)), Some(400), "새 창에서는 다시 연다");
+
+        let t = sync_input(&default_sync_prompt(), Mode::Limit, &u, BAR);
+        assert!(
+            t.contains("[sync-compact:limit]") && t.contains("95"),
+            "{t}"
+        );
+    }
+
+    /// 한도 현행화가 판정 루프에 물려 있다 — 함수만 있고 안 불리면 아무 일도 안 한다.
+    #[test]
+    fn the_limit_sync_is_wired_into_the_loop() {
+        let src = include_str!("sync_compact.rs");
+        let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
+        assert!(prod.contains("self.run_limit_syncs(&host);"));
+        assert!(prod.contains("c.sync.limit_spent = Some(resets);"));
+        assert!(prod.contains("self.start_sync(host, sid, Mode::Limit)"));
     }
 
     /// 보내는 말과 턴을 찾는 말이 같은 값이다 — 하나만 꼬리표 없는 문구로 돌아가면
