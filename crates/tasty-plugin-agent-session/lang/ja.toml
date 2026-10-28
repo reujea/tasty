@@ -1,0 +1,455 @@
+[surface.kind]
+agent_session = "エージェント対話"
+
+[preset.field]
+agent = "エージェントプロファイル"
+agent_hint = "空ならこのタブのセッションを使う"
+session_cwd = "作業ディレクトリ"
+model = "モデル"
+session_name = "セッション名"
+first_prompt = "最初のメッセージ"
+session_id = "セッション id（任意）"
+
+[sup.chat]
+start_warning = "警告: {}"
+empty = "まだやり取りがありません。下に入力します。"
+input_placeholder = "メッセージを入力"
+send_button = "送信"
+send_hint = "一度送る(Enter)。Alt を押すと Loop — 作業が本当に終わるまで点検文を送り続ける(Alt+Enter)。"
+loop_button = "ループ"
+loop_hint = "送信し、回答に完了マーカーが出るまで点検文を送り続ける(設定のラウンド上限まで)。Alt+Enter と同じ — Enter は一度だけ送る。"
+stop_button = "停止"
+stop_hint = "実行中のターンを止めます(Esc)。セッションは残り、次のメッセージを受け付けます。"
+clear_button = "クリア"
+clear_hint = "このセッションで会話を新しく始めます(/clear と同じ)。2 回押します。タブとセッションは残り、以前のターンはエージェントとこのタブから消えます。"
+clear_confirm = "クリア? もう一度"
+stopped = "停止しました。セッションは残り、次のメッセージを受け付けます。"
+older_link = "ディスクに保存した以前の会話"
+subs_link = "サブエージェント"
+subs_link_n = "サブエージェント ({}) — パネルを開く"
+subs_link_open = "サブエージェント ({}) — パネルを閉じる"
+subs_none = "この会話が起動したサブエージェントはありません。"
+subs_unavailable = "この会話の記録が見つからないため、サブエージェントを表示できません(claude の会話のみ読み込みます)。"
+subs_count = "{}件 · 実行中 {}"
+subs_reload = "再読み込み"
+subs_close = "パネルを閉じる"
+subs_prompt = "任せた指示"
+subs_answer = "返された回答"
+subs_no_answer = "まだ回答がありません。"
+subs_tools = "ツール {}回"
+subs_now = "現在 {}"
+subs_s = "{}秒"
+subs_ms = "{}分 {}秒"
+subs_hm = "{}時間 {}分"
+
+thinking = "考え中"
+queued_label = "待機中 — 今のターンが終わるとまとめて送る"
+overdue = "制限時間内に応答が来なかった — ターンは claude プロセスで続いている可能性があり、終わればここに付く"
+overdue_recovered = "(会話記録から答えを読み直している)"
+working = "エージェントが作業中"
+auto_turn = "エージェントが続行"
+[sup.busy]
+turns_running = "会話タブでエージェントのターンが実行中です(surface {})"
+
+[sup.dir]
+added_now = "{} を追加しました — エージェントをそのフォルダ付きで再起動し、会話はそのままです。"
+added_later = "{} を追加しました — セッションが次に起動するときに適用されます。"
+already = "{} はすでにこのセッションの作業フォルダです。"
+removed_now = "{} を外しました — エージェントをそのフォルダなしで再起動しました。"
+removed_later = "{} を外しました — 次の起動から適用されません。"
+not_there = "{} はこのセッションに追加されたフォルダではありません。"
+list = "追加したフォルダ: {}"
+none = "追加したフォルダ: なし"
+
+[sup.cmd]
+clear = "会話を新しく始めます(タブとセッションは残ります)"
+compact = "会話を要約してコンテキストを空けます"
+context = "コンテキストウィンドウの内訳を表示します"
+cost = "このアカウントの使用量と上限を表示します"
+model = "このセッションのモデルを切り替えます — /model <名前>"
+reload_plugins = "プラグインを再読み込みします(フック・エージェント・MCP 設定)"
+reload_skills = "スキルを再読み込みします"
+add_dir = "セッションに作業フォルダを追加する — /add-dir <絶対パス>"
+compacted = "会話を要約してコンテキストを空けました。"
+
+[sup.err]
+stream_ended = "ターンが完了する前にストリームが終了しました"
+not_running = "セッションは実行中ではありません"
+unknown_profile = "そのエージェントプロファイルはありません: {}"
+spawn_failed = "{} を起動できません: {}"
+stopped = "セッションを停止しました"
+delete_live = "削除する前にセッションを停止してください"
+kind_unsupported = "エージェント種別 {} はここでは起動できません — claude のみです"
+bad_permission_mode = "不明な権限モードです: {}"
+no_such_prompt = "保留中の問い {} はありません"
+turn_running = "ターンが実行中です — 終わってから再試行してください"
+surface_has_session = "surface {} はすでにセッション {} を保持しています — 先に `agent-session link-remove` で切り離してください"
+surface_not_linked = "surface {} はセッションに紐付いていません — 先に `agent-session link-add` で紐付けてください"
+host_call = "ホスト呼び出しに失敗: {}"
+need_agent = "agent が必要です"
+copy_not_linked = "surface {} に複製できるセッションがない — セッションにつながったチャットタブだけ複製できる"
+copy_no_profile = "surface {} のセッションにどの agent プロファイルで起動したかの記録がなく、プロファイルを推測せずには複製できない"
+need_session_id = "session_id が必要です"
+need_session_id_full = "session_id が必要です(セッション id)"
+need_surface_id = "surface_id が必要です(u32)"
+need_text = "text が必要です"
+no_such_session = "そのセッションがありません: {} — `agent-session list` で確認します"
+ambiguous_session = "{} で始まるセッションが {} 件あります — id をもっと長く入力します"
+adopt_not_resumable = "セッション {} はエージェントセッション {} を持っていますが再開できません(状態: {})"
+timed_out = "claude プロセスが {} 秒以内に応答しなかった — 動いてはいるが別の処理に縛られている可能性がある"
+spawn_link_rolled_back = "セッション {} を起動しましたが surface に接続できず巻き戻しました: {}"
+spawned_without_id = "起動したセッションに id がありません: {}"
+surface_list_not_array = "surface.list の応答が配列ではありません: {}"
+tab_has_no_session = "このタブに接続されたセッションがありません"
+
+worker_spawn = "送信ワーカーを起動できない"
+add_dir_need_path = "フォルダを指定してください: /add-dir <絶対パス>"
+add_dir_absolute = "絶対パス(または ~/…)を使ってください: {}"
+add_dir_busy = "ターンの実行中または待機中のメッセージがあるためフォルダを追加できません。停止するか待ってから再度行ってください。"
+clear_busy = "ターンの実行中または待機中のメッセージがあるためクリアできません。停止するか待ってからクリアしてください。"
+clear_no_session = "このタブに紐づいたセッションがありません。"
+clear_failed = "会話をクリアできませんでした: {}"
+clear_tab_closed = "会話をクリアする前にタブが閉じられました。"
+spawn_no_id = "応答にセッション id がない"
+[sup.form]
+attach_title = "既存のセッションに接続"
+edit_profiles_hint = "プロファイルを編集するには <code>tasty agent-session profile-set</code> を使うか、プラグインの <code>profiles</code> フォルダにある JSON ファイルを編集します。"
+inherit_cwd = "agent 設定"
+no_attachable = "接続できるセッションがありません。上で新規に起動します。"
+running_now = "実行中"
+
+search_placeholder = "セッション検索 — agent・フォルダ・id"
+no_match = "検索に一致するセッションがない。"
+page_of = "{a} / {b} ページ"
+prev = "前へ"
+next = "次へ"
+delete = "削除"
+delete_confirm = "削除する？"
+delete_yes = "削除する"
+delete_no = "キャンセル"
+delete_running = "実行中のため削除できない — 先に停止する"
+refresh = "再読込"
+select_all = "全体"
+delete_selected = "選択したものを削除"
+picked = "{n}件を選択"
+delete_ask_many = "{n}件を削除する — 元に戻せない。もう一度押す。"
+starting = "セッションを起動中…"
+count = "セッション {n} 件"
+title = "エージェントセッション開始"
+subtitle = "このタブが使うセッションを起動する。"
+agent_label = "agent プロファイル"
+agent_hint = "例: cc"
+cwd_label = "作業ディレクトリ（任意）"
+cwd_hint = "空なら agent 設定に従う"
+browse = "フォルダを探す…"
+browse_note = "目的のフォルダで［このフォルダを選択］"
+start = "開始"
+attach_here = "このタブに接続"
+in_use = "タブ {} 使用中"
+start_failed = "セッションを起動できなかった"
+more = "詳細"
+model_label = "モデル（任意）"
+model_hint = "空ならエージェントの既定値"
+model_default = "プロファイルの既定値"
+model_custom = "直接入力…"
+model_note_aliases = "エイリアス一覧 — プロファイルにモデルがあれば先頭に来ます。モデル id を直接入力することもできます"
+adopt_label = "セッション id（任意）"
+adopt_hint = "agent プロファイルが使っていたセッション id"
+adopt_note = "その会話を持つプロファイルの agent を選ぶ。別のものだと空のセッションが開く。"
+permission_label = "権限モード"
+permission_default = "プロファイルの既定"
+permission_note = "プロファイルの既定のままならプロファイルのモードで起動する"
+name_label = "セッション名（任意）"
+name_hint = "一覧で見分けるため"
+[sup.note]
+coordinate_kept = "座標は残ります — 次の tell で復帰します"
+
+[sup.state]
+running = "実行中"
+slept = "休止"
+
+[sup.tell]
+still_running = "ターンはまだ実行中 — 終わったら `tasty agent-session output` で回答を確認できる(チャットタブにも表示される)"
+tab_closed = "回答が届く前にタブが閉じられた"
+
+[sup.ask]
+question_title = "エージェントが質問しています"
+permission_title = "権限の確認: {}"
+allow = "許可"
+answer = "回答"
+deny = "拒否"
+failed = "回答を送れなかった: {}"
+
+[sup.line]
+copy_cwd = "クリックでフルパスをコピー"
+copied = "コピーしました"
+copy_surface = "クリックで surface id をコピー"
+surface = "surface"
+pid = "PID"
+mem = "mem"
+cc = "cc"
+style = "style"
+sess = "sess"
+lat = "lat"
+up = "up"
+cost = "Cost"
+total = "Total"
+five = "5h"
+seven = "7d"
+plugin = "plugin"
+turns = "turns"
+fold = "ステータス行を折りたたむ"
+unfold = "ステータス行を展開する"
+
+[sup.status]
+last_ok = "直近の応答は正常"
+last_err = "直近の応答は失敗"
+last_stopped = "直近の応答は停止"
+waiting = "応答待ち"
+idle = "待機"
+cost_hint = "この会話の累計 — セッションが停止して再開しても続けて数える"
+account_hint = "アカウント上限ウィンドウの使用率 — 同じアカウントのセッションはすべて同じ値を見る"
+account_pending = "claude がアカウント上限の使用率を送っていない — プロセスの最初のターンにだけ届き、アカウントによっては届かない"
+total_hint = "このセッションが現在の5時間ブロックで使った額（会話記録 × 公開単価による概算）/ 残高上限（CLAUDEP_API_BALANCE、未設定なら $50）"
+memory_hint = "agent プロセスの常駐メモリ — 測れるときだけ表示する"
+uptime_hint = "agent プロセスの起動から — セッションが停止して再開すると最初から数える"
+tokens_hint = "この会話の累計 — ↑ 入力（キャッシュの読み書きを含む）、↓ 出力。セッションが停止して再開しても続けて数える"
+latency_hint = "直近のターンの所要時間（API を待った時間 — タブが接続してから2回目のターン以降に表示）"
+
+# CLI ヘルプ — マニフェストの `*_i18n_key` と 1:1。
+
+[sup.cli]
+desc = "Claude Code のチャットタブセッションとそのエージェントプロファイルを操作する"
+
+[sup.cli.sub.list]
+description = "エージェントセッションの一覧と、稼働中の数を出す。停止したセッションは会話を保ち、次のターンで再開する。"
+
+[sup.cli.sub.link-add]
+description = "セッションを surface に結び、互いから辿れるようにする。知らないセッションは拒否する — 何も指さない結びは、結びが無いより悪い。"
+
+[sup.cli.sub.link-of]
+description = "この surface がどのセッションに結ばれているか。結ばれていないことはエラーではない — ほとんどの surface はそうだ。"
+
+[sup.cli.sub.link-remove]
+description = "surface をセッションから解く。セッションにも surface にも触れず、印だけを消す。`delete` と違い戻せる — 結び直せば元通り。結ばれていないものを解くのも成功だ。"
+
+[sup.cli.sub.link-siblings]
+description = "このセッションが結ばれている surface のすべて。tasty は*「誰がこの子を起こしたか」*を問うが、我々のセッションに親の列は無い — そこで結びが実際に表せる唯一の関係を答える: 複数 surface にまたがるセッション。surface 一つはセッションを正確に一つ持つので、逆方向は存在し得ない。"
+
+[sup.cli.sub.status]
+description = "この surface に結ばれたセッションが今何をしているか。"
+
+[sup.cli.sub.sleep]
+description = "この surface のセッションのプロセスを今止める。会話は残るので、次の `tell` が文脈ごと再開する。"
+
+[sup.cli.sub.tell]
+description = "この surface に結ばれたセッションにターンを送り、答えを待つ。停止したセッションは自動で再開され、その一ターンだけ数秒余計にかかる。 最大2分待ち、その時点で実行中のターンはまだ実行中と答える — 回答は後で `output` で読む。チャットタブならそのタブのキューを通るので、タブにも表示され、タブから送ったターンと重ならない。"
+
+[sup.cli.sub.abort]
+description = "この surface のセッションが走らせているターンだけを取り消す — セッションは終えない。シェルタブの Ctrl+C と同じだ: 作業は止まり、セッションは残って次のターンを受け、何も走っていない時に押しても無害。`sleep` と違いプロセスは生きている。"
+
+[sup.cli.sub.add-dir]
+description = "この surface のセッションに作業フォルダを追加します — Claude Code の /add-dir と同じです。一覧はセッションごとに保たれ、claude に渡されます。セッションが起動中なら会話を保ったまますぐ再起動し、そうでなければ次の再開時に適用されます。ターン実行中は拒否します。"
+
+[sup.cli.sub.remove-dir]
+description = "add-dir で追加した作業フォルダをこの surface のセッションから外します。適用は add-dir と同じです: 起動中ならすぐ、そうでなければ次の再開時。"
+
+[sup.cli.sub.clear]
+description = "この surface のセッションで会話を新しく始めます — Claude Code の /clear と同じです。セッション・タブ・設定は残り、エージェントは以前のターンを忘れ、会話タブからも消えます。ターンの実行中や待機中のメッセージがあれば拒否し、クリアが終わってから応答します。"
+
+[sup.cli.sub.sync-compact]
+description = "このチャットタブにつながったセッションでプロジェクト同期をしてから compact する。同期ターンが正常に終わったときだけ compact を送る。ターン実行中・キューがあれば拒否し、同期ターンを送った時点で答える — 残りはステータス行が示す。"
+
+[sup.cli.sub.gate]
+description = "このチャットタブのチェックリストゲートをオン・オフ・表示する。オンの間、このタブが送ったターンが正常に終わったのに回答に完了マーカーがなければ、点検文を次のターンとして送る(設定のラウンド上限まで) — ターミナル claude の continue-checklist と同じ。入力欄で Alt+Enter(Loop ボタン)で送るとそのメッセージで有効になり、Enter で送ると無効になる。"
+
+[sup.cli.arg.gate_args.surface_id]
+help = "変更するチャットタブ(省略時は呼び出し元の TASTY_SURFACE_ID)"
+
+[sup.cli.arg.gate_args.state]
+help = "on · off · status (省略時は status)"
+
+[sup.cli.sub.start]
+description = "新しいエージェントセッションを起こし、この surface に一度で結ぶ。surface が既にセッションを持つなら拒否する — 持てるのは一つで、上書きすれば前のものが孤児になる。 --copy-of を渡すと別のチャットタブのプロファイルと設定を複製して起こす。"
+
+[sup.cli.sub.broadcast]
+description = "一つのエージェントプロファイルで起こした全セッションに同じターンを送る（エージェント未指定なら生きている全部）。一部が失敗しても残りは取り消さない — 送れた分と失敗した分は別々に返る。"
+
+[sup.cli.sub.delete]
+description = "セッション記録を恒久的に消す。`sleep` でも `abort` でもない — 座標を消すので、そのセッションが持っていた会話は二度と再開できない。生きている間は拒否する（先に止める）。UI のどこにもこのボタンを意図的に置いていない。"
+
+[sup.cli.sub.output]
+description = "この surface のセッションが直近に言ったこと。`watch` と違い後ろを見る — 誰も見ていない間に走ったターンにも、その後眠らせたセッションにも答える。"
+
+[sup.cli.sub.watch]
+description = "この surface のセッションが走らせているターンをイベント単位で追い、届いたものを返す。どこで始まったターンでも見張れる — 同じプラグインの `tell` が送ったターンもだ。見張っている間、このプラグインの他の呼び出しは待つ。"
+
+[sup.cli.sub.sync]
+description = "結ばれた全タブの注目表示を、セッションが実際にしていることに合わせる。"
+
+[sup.cli.sub.profile-list]
+description = "エージェントプロファイルの一覧。プロファイルは plugin のプロファイルフォルダにある JSON ファイル 1 つ。ファイルが無ければ組み込みの claude を出す。"
+
+[sup.cli.sub.profile-show]
+description = "エージェントプロファイル 1 つを JSON で表示する。"
+
+[sup.cli.sub.profile-set]
+description = "エージェントプロファイルを作成または置き換える。項目: kind(claude)・command・cwd・env・model・permission_mode・settings・add_dirs・args。実行中のセッションは開始時のプロファイルのまま。"
+
+[sup.cli.sub.profile-remove]
+description = "エージェントプロファイルのファイルを削除する。そのプロファイルで起動したセッションは動き続けるが、同名のプロファイルが再び存在するまで再開できない。"
+
+[sup.cli.arg.profile_args.name]
+help = "プロファイル名(英数字・- _ .)"
+
+[sup.cli.arg.profile_set_args.name]
+help = "プロファイル名(英数字・- _ .)"
+
+[sup.cli.arg.profile_set_args.json]
+help = "プロファイル全体を JSON オブジェクトで。例: '{\"model\":\"opus\",\"env\":{\"CLAUDE_CONFIG_DIR\":\"/path\"}}'"
+
+[sup.cli.sub.link-list]
+description = "今結ばれている surface とセッションの組すべてと、読めなかった surface の数。"
+
+[sup.cli.arg.link_args.surface_id]
+help = "結ぶ surface（省略時は呼び出し元の TASTY_SURFACE_ID）"
+
+[sup.cli.arg.link_args.session_id]
+help = "セッション id — `tasty agent-session list` で見る"
+
+[sup.cli.arg.dir_args.surface_id]
+help = "変更するセッションの surface (省略時は呼び出し元の TASTY_SURFACE_ID)"
+
+[sup.cli.arg.dir_args.path]
+help = "フォルダの絶対パス (~/ は展開します)"
+
+[sup.cli.arg.session_args.session_id]
+help = "セッション id"
+
+[sup.cli.arg.tell_args.surface_id]
+help = "話しかけるセッションの surface（省略時は呼び出し元の TASTY_SURFACE_ID）"
+
+[sup.cli.arg.tell_args.text]
+help = "送るターン"
+
+[sup.cli.arg.output_args.surface_id]
+help = "読むセッションの surface（省略時は呼び出し元の TASTY_SURFACE_ID）"
+
+[sup.cli.arg.output_args.lines]
+help = "末尾 N 行のみ; 省略すると保持されている全部"
+
+[sup.cli.arg.watch_args.surface_id]
+help = "追うセッションの surface（省略時は呼び出し元の TASTY_SURFACE_ID）"
+
+[sup.cli.arg.watch_args.max_events]
+help = "この数のイベントで止める（既定 200）"
+
+[sup.cli.arg.watch_args.seconds]
+help = "届いたものを返すまで見張る秒数、1-10（既定 5）。プラグイン呼び出し一つが走る間は他を塞ぐので短くしてある。"
+
+[sup.cli.arg.start_args.surface_id]
+help = "新セッションを結ぶ surface（省略時は呼び出し元の TASTY_SURFACE_ID）"
+
+[sup.cli.arg.start_args.agent]
+help = "起こすエージェントプロファイル（`tasty agent-session profile-list` で見る）。--copy-of を渡さないなら必須"
+
+[sup.cli.arg.start_args.cwd]
+help = "新セッションの作業ディレクトリ"
+
+[sup.cli.arg.start_args.permission_mode]
+help = "新しいセッションの権限モード（acceptEdits、auto、bypassPermissions、manual、dontAsk、plan）。"
+
+[sup.cli.arg.start_args.copy_of]
+help = "この surface のチャットタブを複製する — 同じエージェントプロファイル・作業フォルダ・モデル・権限モード・追加作業フォルダ・チェックリストゲートで新しいセッションを起こす。会話とセッション id は移さない"
+
+[sup.cli.arg.broadcast_args.text]
+help = "該当する全セッションに送るターン"
+
+[sup.cli.arg.broadcast_args.agent]
+help = "このエージェントプロファイルで起こしたセッションのみ; 省略すると生きている全部"
+
+[sup.cli.arg.surface_args.surface_id]
+help = "尋ねる surface（省略時は呼び出し元の TASTY_SURFACE_ID）"
+
+[sup.brief]
+intro = "[tasty] この会話は tasty の agent-session タブの中で動いている。"
+surface = "- このタブの surface id: {}"
+session = "- このセッション id: {}"
+agent = "- エージェントプロファイル: {}"
+cwd = "- 作業フォルダ: {}"
+outro = "tasty CLI でウィンドウ・タブ・surface を扱える。`tasty list surfaces` で今開いているものを見て、`tasty --help` で使えるものを確かめる。自分のタブを指すときは上の surface id を `--surface` に渡す。\nこの案内には答えなくてよい — 次の入力からいつも通り答える。"
+
+[settings.subtab]
+agent_session = "エージェントセッション"
+
+[sup.settings]
+memory_turns = "[コンテキスト設定] メモリに保持するターン数 (0 = 無制限)"
+memory_turns_suffix = "ターン"
+disk_swap = "[コンテキスト設定] 超過ターンをディスクへ移す"
+sync_threshold = "[auto-sync] 作業セッションの確認 · 発動トークン (0 = オフ)"
+sync_threshold_suffix = "トークン"
+idle_sync = "[auto-sync] 待機セッションの確認 · 発動トークン (期限 240 秒/3,540 秒 · 0 = オフ)"
+idle_sync_suffix = "トークン"
+cache_watch = "[auto-sync] プロンプトキャッシュ再書き込みの通知"
+gate_max_rounds = "[auto-sync] 作業ごとの点検ラウンド"
+gate_max_rounds_suffix = "回"
+
+[sup.sync]
+over = "⚠ 同期"
+over_hint = "コンテキストが設定の同期しきい値を超えた — このターンの後に同期と compact が自動で動く"
+running = "⟳ 同期中"
+running_hint = "この会話の同期または compact が実行中"
+failed = "同期停止"
+failed_hint = "直前の同期が終わらなかった — 理由は入力欄の上にある。コンテキストがしきい値を下回るまで自動では再実行しない"
+still_over = "compact 後もコンテキストがしきい値を超えている — 設定でしきい値を上げる"
+sync_failed = "同期に失敗したので compact を送らなかった: {}"
+compact_failed = "compact に失敗: {}"
+stopped = "同期を止めたので compact を送らなかった"
+lost = "同期ターンがこのタブにないので compact を送らなかった"
+busy = "ターンが実行中かキューがある — 空いたら同期をやり直す"
+need_tab = "同期はチャットタブでのみ動く"
+tag_auto = "[sync-compact:auto] 自動同期 — コンテキスト {} トークン · しきい値 {} トークン"
+tag_manual = "[sync-compact:manual] 要求で始めた同期"
+tag_idle = "[sync-compact:idle] 待機時同期 — キャッシュが切れる前 · コンテキスト {} トークン · しきい値 {} トークン"
+
+[sup.cache]
+rewrite_token = "キャッシュ再書き込み"
+rewrite_tip = "直前のターンは休みなしに会話全体をキャッシュへ書き直しました — キャッシュ読み取りではなく書き込みのコストがかかりました"
+tier_down = "このセッションのプロンプトキャッシュが 1 時間から 5 分に変わりました(今回の書き込み {}k トークン)。サインインや claude プロセスの環境が変わっていないか確認してください — 5 分以上休むと会話全体を書き直します。"
+prefix_break = "休みなしに会話全体({}k トークン)をキャッシュへ書き直しました — {}。"
+cause_model = "モデルが変わりました"
+cause_command = "直前のコマンド {} がプレフィックスを変えました"
+cause_unknown = "システムプロンプトやツール定義が変わった可能性があります"
+
+[sup.retry]
+waiting = "分あたり入力上限(429)で拒否された — {}秒後に同じメッセージを再送する ({}/{})"
+gave_up = "分あたり上限(429)でさらに{}回拒否されたため再送を止めた — コンテキストが大きければ同期かクリアの後に送り直して"
+
+[sup.gate]
+sentinel_note = "すべて本当に終わったら、回答のどこかに正確に {} を含めること。"
+bad_state = "不明なゲート状態: {} (on · off · status)"
+
+[sup.sys]
+compact_auto = "[system] /compact — 設定「作業セッションの確認」(ターン終了しきい値)が同期の後に送った"
+compact_idle = "[system] /compact — 設定「待機セッションの確認」(キャッシュが切れる前)が同期の後に送った"
+compact_manual = "[system] /compact — 要求された同期の後に plugin が送った"
+running = "· 要約中…"
+done = "· 完了"
+failed = "· 失敗: {}"
+
+[sup.profile]
+need_name = "プロファイル名が必要です(--name)"
+no_dir = "plugin データフォルダがありません — プロファイルを保存できません"
+need_json = "プロファイル本文が必要です(--json)"
+bad_json = "プロファイル本文が JSON ではありません: {}"
+not_object = "プロファイル {} は JSON オブジェクトである必要があります"
+bad_name = "プロファイル名が不正です: {} (英数字と - _ . のみ)"
+remove_failed = "プロファイル {} を削除できません: {}"
+
+[sup.prompt]
+denied = "ユーザーが拒否しました"
+
+[sup.default]
+gate_prompt = "ターンを終える前に確認せよ: 1) 結果は実際に求められたことを満たしているか — やりやすいことだけで済ませていないか? 2) コードや設定を変えたなら実際に検証(ビルド・テスト・実行)したか — 動くはずと仮定しただけではないか? 3) 後続作業は残っているか? 残っているなら何か、なければないと明言せよ。三つすべてが本当に満たされた場合だけ、回答のどこかに次の文字列を正確に含めよ: [[TASTY-CHECKLIST-DONE]] そうでなければ作業を続けよ。"
+sync_prompt = "プロジェクト同期"
+compact_prompt = "再開ポイント文書の進行中の作業・次にやること・識別子(パス・ID・数値)は原文のまま残し、探索の過程は要約する。"

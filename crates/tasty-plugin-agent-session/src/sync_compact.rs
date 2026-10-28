@@ -1,0 +1,1482 @@
+//! 대화 탭의 **현행화 → compact** — 컨텍스트가 커졌을 때 세션을 정리한다(ADR-0364).
+//!
+//! # 무엇을 하나
+//!
+//! 1. 현행화 문구(기본 `프로젝트 현행화`)를 **보이는 사용자 턴**으로 보낸다 — 에이전트의
+//!    현행화 스킬이 상태 문서와 재개 지점을 갱신한다.
+//! 2. 그 턴이 **성공으로 끝났을 때만** `/compact {고정 프롬프트}` 를 제어 턴으로 보낸다 —
+//!    화면에 턴으로 안 내고(`/clear` 와 같은 길), 끝은 [`METHOD`] 로 온다.
+//!
+//! # 언제 도나
+//!
+//! - **수동**: IPC `agent_session.sync_compact` · CLI `tasty agent-session sync-compact`.
+//! - **자동**: 설정 `sync_threshold_tokens` 가 0 이 아니고, 턴 끝의 컨텍스트가 그 토큰 수(창의 90% 를
+//!   넘지 않게 끌어내린 값 — [`effective_threshold`])를 **넘는 순간**. 바로 시작하지 않고 그 탭이
+//!   [`AUTO_QUIET`] 동안 조용할 때 시작한다 — 일하는 중에 끼어들지 않으려는 것이고, 기준을
+//!   [`AUTO_URGENT_OVER`] 넘게 넘으면 다음 판정에서 바로 시작한다. 가드는 [`judge`] 에 모았다 —
+//!   넘을 때 1회 · 쿨다운 · compact 뒤에도 넘으면 해제(바닥값: 시스템 프롬프트와 도구 정의는
+//!   compact 로 안 준다) · 실패 뒤 재시도 안 함 · 내려가면 다시 장전.
+//! - **유휴**: 설정 `idle_sync_tokens` 가 0 이 아니고, 탭이 [`idle_wait`](캐시 수명 − 1분) 동안 쉬었고 점유가
+//!   그 토큰 수 이상일 때 — 그 세션의 프롬프트 캐시가 식기 전에 정리한다. 쉼 하나에 한 번이고,
+//!   사람이 다음 말을 보내야 다시 열린다([`ready_for_idle`]).
+//!
+//! 판정이 끝나는 곳은 `flush_queues` 의 끝([`crate::SupervisorPlugin::run_pending_syncs`])이다 —
+//! 턴 끝 · 원문 구독 · 2초 폴링이 모두 거기를 지나므로, 2분을 넘긴 현행화 턴(구독으로 끝이
+//! 오는 턴)도 같은 자리에서 잡힌다.
+
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use tasty_plugin_sdk::{HostHandle, IpcMethodError};
+
+use crate::SdkHost;
+use crate::session_surface::{self, Convo};
+use crate::surface_link::HostCall;
+use crate::usage::Usage;
+use crate::{clear, i18n};
+
+/// 워커가 compact 턴을 끝내고 되던지는 자기 호출.
+pub const METHOD: &str = "agent_session.sync_compact_done";
+
+/// 설정 키 — 매니페스트 `[[contributes.settings_pages.items]]` 의 `storage_key` 와 같아야 한다
+/// (`manifest_defaults_match_the_code` 가 본다).
+pub const THRESHOLD_KEY: &str = "sync_threshold_tokens";
+pub const PROMPT_KEY: &str = "sync_prompt";
+pub const COMPACT_KEY: &str = "compact_prompt";
+pub const IDLE_KEY: &str = "idle_sync_tokens";
+
+/// 기본값 — 매니페스트의 `default` 와 같아야 한다(`manifest_defaults_match_the_code`).
+pub const DEFAULT_THRESHOLD_TOKENS: f64 = 400_000.0;
+pub const DEFAULT_IDLE_TOKENS: f64 = 150_000.0;
+
+/// 유휴 기준의 위 끝 — 가장 큰 창(1M)의 두 배면 막을 일이 없다.
+pub const IDLE_TOKENS_MAX: f64 = 2_000_000.0;
+/// 기본 현행화 문구 — 받는 쪽 스킬의 트리거 문구라 로케일을 따른다.
+pub fn default_sync_prompt() -> String {
+    crate::i18n::t("sup.default.sync_prompt")
+}
+/// 기본 compact 초점 지시문 — 모델에게 가는 문구라 로케일을 따른다.
+pub fn default_compact_prompt() -> String {
+    crate::i18n::t("sup.default.compact_prompt")
+}
+
+/// 턴 끝 기준이 창의 이 비율을 넘지 않게 끌어내린다 — 창보다 큰 기준은 영영 안 넘고, 창에 붙이면
+/// Claude Code 의 자체 compact 가 먼저 돈다.
+pub const WINDOW_CAP: f64 = 0.9;
+
+/// 턴 끝 기준을 넘은 탭은 이만큼 조용할 때 현행화를 연다 — 일하는 중에 끼어들지 않는다.
+pub const AUTO_QUIET: Duration = Duration::from_secs(60);
+
+/// 기준을 이만큼 넘게 넘으면 조용해지기를 기다리지 않는다 — 다음 판정에서 바로 연다.
+pub const AUTO_URGENT_OVER: f64 = 200_000.0;
+
+/// 유휴 현행화를 캐시 만료보다 이만큼 먼저 연다 — 현행화 턴이 아직 살아 있는 캐시를 읽게.
+pub const IDLE_LEAD: Duration = Duration::from_secs(60);
+
+/// 프롬프트 캐시 수명 — API 키 · 추가 사용량은 5분, 구독(플랜 포함 사용량)의 메인 대화는 1시간이다.
+pub const CACHE_TTL_5M: Duration = Duration::from_secs(300);
+pub const CACHE_TTL_1H: Duration = Duration::from_secs(3600);
+
+/// 쉬는 탭이 이만큼 쉬면 회수 · 캐시 만료 전에 현행화한다 — 그 세션의 캐시 수명에서 [`IDLE_LEAD`]
+/// 를 뺀 값(5분 캐시 → 4분, 1시간 캐시 → 59분). 캐시 종류를 모르면 5분으로 본다(ADR-0377).
+pub fn idle_wait(u: &Usage) -> Duration {
+    let ttl = if u.cache_1h == Some(true) {
+        CACHE_TTL_1H
+    } else {
+        CACHE_TTL_5M
+    };
+    ttl.saturating_sub(IDLE_LEAD)
+}
+
+/// 같은 세션의 자동 수행 사이 최소 간격.
+pub const COOLDOWN: Duration = Duration::from_secs(600);
+
+/// 누가 시작했나.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Auto,
+    Manual,
+    /// 쉬는 탭의 캐시가 식기 전([`idle_wait`]) — 임계 초과 자동(`Auto`)과 따로 센다.
+    Idle,
+}
+
+/// 진행 단계.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Phase {
+    #[default]
+    Idle,
+    /// 현행화 턴을 보냈다 — 그 턴의 보낸 말(`Turn::sent`)로 끝을 찾는다.
+    Syncing { prompt: String, mode: Mode },
+    /// compact 제어 턴이 도는 중 — 세션은 바쁘다(`activity::is_busy`).
+    Compacting { mode: Mode },
+}
+
+/// 탭 하나의 현행화 상태. 저장하지 않는다 — 다시 뜬 탭은 다음 턴 끝에서 다시 판정한다.
+#[derive(Debug)]
+pub struct SyncState {
+    pub phase: Phase,
+    /// 마지막 턴 끝의 판정 — 넘었나.
+    pub over: bool,
+    /// 자동 수행을 쏠 수 있나. 실패·바닥값에서 꺼지고, 아래로 내려가면 다시 켜진다.
+    pub armed: bool,
+    /// 넘었고, 한가해지면 자동으로 시작한다.
+    pub pending_auto: bool,
+    /// compact 가 끝났다 — 다음 턴 끝에서 바닥값을 본다.
+    pub verify: bool,
+    /// 직전 자동 수행 시작 시각(쿨다운).
+    pub last_auto: Option<Instant>,
+    /// 직전 실패 사유 — 상태줄 툴팁 · 알림 줄.
+    pub failed: Option<String>,
+    /// 턴 끝 줄(`result`)을 원문 구독이 방금 반영했다 — 다음 [`crate::SupervisorPlugin::run_pending_syncs`] 가 판정하고 거둔다.
+    pub result_seen: bool,
+    /// 마지막 턴 끝(`result`)을 본 시각 — 쉰 시간을 여기서 잰다. plugin 이 다시 뜨면 비어 있어 다음
+    /// 턴 끝까지는 유휴 현행화를 안 한다.
+    pub last_result: Option<Instant>,
+    /// 이번 쉼에서 유휴 현행화를 이미 시작했다 — 사용자가 다음 말을 보내야(`begin_turn`) 풀린다.
+    /// compact 뒤에도 기준을 넘는 바닥값 세션이 4분마다 되풀이하지 않게 한다.
+    pub idle_spent: bool,
+    /// 기준을 [`AUTO_URGENT_OVER`] 넘게 넘었다 — [`AUTO_QUIET`] 를 기다리지 않는다.
+    pub urgent: bool,
+    /// 데몬이 이 세션을 회수했다(행의 `reclaimed` · `stopped`) — 현행화 · ping · 회수 예고를 하지 않는다.
+    /// 활동 폴링이 주기마다 채운다(`activity::Activity::note_agent_sessions`).
+    pub reclaimed: bool,
+    /// 이번 턴은 원문 `result` 줄로 이미 판정했다 — 턴 끝(`finished`)이 한 번 더 판정하지 않게 한다.
+    /// 턴 시작(`started`)에서 내린다.
+    pub turn_judged: bool,
+    /// 데몬 행이 실은 마지막 호출의 컨텍스트(`context_tokens`) — 탭이 못 잰 때 예고 판정이 본다.
+    pub row_context: Option<u64>,
+}
+
+impl Default for SyncState {
+    fn default() -> Self {
+        Self {
+            phase: Phase::Idle,
+            over: false,
+            armed: true,
+            pending_auto: false,
+            verify: false,
+            last_auto: None,
+            failed: None,
+            result_seen: false,
+            last_result: None,
+            idle_spent: false,
+            urgent: false,
+            reclaimed: false,
+            turn_judged: false,
+            row_context: None,
+        }
+    }
+}
+
+impl SyncState {
+    /// compact 제어 턴이 도는 중 — 탭이 연 턴이라 바쁨·자기 턴 판정에 들어간다.
+    pub fn compacting(&self) -> bool {
+        matches!(self.phase, Phase::Compacting { .. })
+    }
+
+    /// 현행화 또는 compact 가 진행 중.
+    pub fn running(&self) -> bool {
+        self.phase != Phase::Idle
+    }
+}
+
+/// 설정 묶음 — 사용자가 안 건드린 칸(호스트가 `null`)·빈 칸은 기본값이다.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Knobs {
+    /// 턴 끝 기준(토큰) — 0 이면 끔.
+    pub turn_tokens: f64,
+    /// 유휴 현행화 기준(토큰) — 0 이면 끔.
+    pub idle_tokens: f64,
+    pub prompt: String,
+    pub compact: String,
+}
+
+fn setting<H: HostCall>(host: &H, key: &str) -> Option<Value> {
+    host.call("settings.get_plugin_setting", json!({ "storage_key": key }))
+        .ok()?
+        .get("value")
+        .cloned()
+        .filter(|v| !v.is_null())
+}
+
+fn text_or<H: HostCall>(host: &H, key: &str, default: &str) -> String {
+    setting(host, key)
+        .and_then(|v| v.as_str().map(str::trim).map(str::to_string))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| default.to_string())
+}
+
+/// 설정을 읽는다. 두 기준 모두 토큰이고 0 은 끔이다.
+pub fn read_knobs<H: HostCall>(host: &H) -> Knobs {
+    let turn_tokens = setting(host, THRESHOLD_KEY)
+        .and_then(|v| v.as_f64())
+        .filter(|n| n.is_finite())
+        .unwrap_or(DEFAULT_THRESHOLD_TOKENS)
+        .clamp(0.0, IDLE_TOKENS_MAX);
+    let idle_tokens = setting(host, IDLE_KEY)
+        .and_then(|v| v.as_f64())
+        .filter(|n| n.is_finite())
+        .unwrap_or(DEFAULT_IDLE_TOKENS)
+        .clamp(0.0, IDLE_TOKENS_MAX);
+    Knobs {
+        turn_tokens,
+        idle_tokens,
+        prompt: text_or(host, PROMPT_KEY, &default_sync_prompt()),
+        compact: text_or(host, COMPACT_KEY, &default_compact_prompt()),
+    }
+}
+
+/// 설정을 다시 묻기까지 — 호스트는 설정 변경을 plugin 에 알리지 않으므로 바꾼 값은 이만큼
+/// 늦게 반영된다. 현행화는 분 단위로 판정하므로 몇 초 늦는 것은 결과를 안 바꾼다.
+pub const KNOBS_TTL: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// [`read_knobs`] 의 짧은 수명 캐시.
+///
+/// 판정 자리(`run_idle_syncs` · 턴 끝 · 현행화 시작)는 흐름 이벤트마다 돈다. 캐시 수명이 지난
+/// 쉬는 탭이 기준 토큰 미만이면 쉼이 끝날 때까지 후보로 남아, 그동안 이벤트마다 설정 4칸을
+/// 다시 읽었다 — 실측 2026-10-26: 10분에 `settings.get_plugin_setting` 8,499 회(supervisor 가
+/// 부른 IPC 의 89%). 값은 [`KNOBS_TTL`] 안에서 한 번만 읽는다.
+#[derive(Default)]
+pub struct KnobCache {
+    held: Option<(Instant, Knobs)>,
+}
+
+impl KnobCache {
+    /// 수명 안이면 들고 있는 값, 지났으면 호스트에 다시 묻는다.
+    pub fn get<H: HostCall>(&mut self, host: &H, now: Instant) -> Knobs {
+        if let Some((at, k)) = &self.held {
+            if now.saturating_duration_since(*at) < KNOBS_TTL {
+                return k.clone();
+            }
+        }
+        let k = read_knobs(host);
+        self.held = Some((now, k.clone()));
+        k
+    }
+}
+
+/// 현행화 턴의 입력 — 문구 뒤에 **누가 시작했나**를 한 줄 붙인다.
+///
+/// 꼬리표는 `[sync-compact:auto]` · `[sync-compact:manual]` 고정 식별자로 시작한다(문구는
+/// 로케일을 따른다). 대화 기록(세션 jsonl)만 보고 자동 · 수동 · 사람이 친 현행화를 가르려는
+/// 것이다 — 텔레메트리는 최근 이벤트만 남아 지난 수행을 못 가른다(ADR-0364 개정).
+/// 턴은 보낸 말 그대로 찾으므로([`sync_turn`]) 이 값을 [`Phase::Syncing`] 에 그대로 둔다.
+///
+/// `base` 는 자동이면 임계(%), 유휴면 기준 토큰 수다.
+pub fn sync_input(prompt: &str, mode: Mode, usage: &Usage, base: f64) -> String {
+    let tag = match mode {
+        Mode::Auto => {
+            let used = usage
+                .context_used
+                .map_or_else(|| "?".to_string(), |n| format!("{}k", n / 1000));
+            let bar = effective_threshold(usage, base).unwrap_or(base);
+            i18n::tn(
+                "sup.sync.tag_auto",
+                &[&used, &format!("{:.0}k", bar / 1000.0)],
+            )
+        }
+        Mode::Manual => i18n::t("sup.sync.tag_manual"),
+        Mode::Idle => {
+            let used = usage
+                .context_used
+                .map_or_else(|| "?".to_string(), |n| format!("{}k", n / 1000));
+            i18n::tn(
+                "sup.sync.tag_idle",
+                &[&used, &format!("{:.0}k", base / 1000.0)],
+            )
+        }
+    };
+    format!("{prompt}\n\n{tag}")
+}
+
+/// compact 제어 턴의 입력.
+pub fn compact_input(prompt: &str) -> String {
+    format!("/compact {prompt}")
+}
+
+/// 실제로 견줄 턴 끝 기준 — 창을 알면 그 [`WINDOW_CAP`] 을 넘지 않게 끌어내린다. 0 이면 끔(`None`).
+pub fn effective_threshold(u: &Usage, tokens: f64) -> Option<f64> {
+    if tokens <= 0.0 {
+        return None;
+    }
+    Some(match u.context_window.filter(|w| *w > 0) {
+        Some(w) => tokens.min(w as f64 * WINDOW_CAP),
+        None => tokens,
+    })
+}
+
+/// 컨텍스트를 턴 끝 기준에 견준 비 — 1.0 이상이면 넘었다. 컨텍스트를 모르거나 끈 기준이면 없다.
+pub fn threshold_ratio(u: &Usage, tokens: f64) -> Option<f64> {
+    let used = u.context_used?;
+    Some(used as f64 / effective_threshold(u, tokens)?)
+}
+
+/// 기준을 [`AUTO_URGENT_OVER`] 넘게 넘었나.
+pub fn urgent(u: &Usage, tokens: f64) -> bool {
+    match (u.context_used, effective_threshold(u, tokens)) {
+        (Some(used), Some(bar)) => used as f64 >= bar + AUTO_URGENT_OVER,
+        _ => false,
+    }
+}
+
+/// 턴 끝(`result`) 하나를 판정한다 — 자동 수행 가드는 전부 여기 있다.
+///
+/// `pct` 는 0..=95. 0 이면 판정·알림·자동이 모두 없다.
+pub fn judge(s: &mut SyncState, ratio: Option<f64>, pct: f64, now: Instant) {
+    if pct <= 0.0 {
+        s.over = false;
+        s.pending_auto = false;
+        return;
+    }
+    let Some(r) = ratio else {
+        return;
+    };
+    let over_now = r >= pct / 100.0;
+    if s.verify {
+        // compact 뒤 첫 턴 끝 — 여전히 넘으면 바닥값이다. 쏘아도 안 준다.
+        s.verify = false;
+        if over_now {
+            s.armed = false;
+            s.pending_auto = false;
+            s.failed = Some(i18n::t("sup.sync.still_over"));
+            s.over = true;
+            return;
+        }
+    }
+    if !over_now {
+        s.armed = true;
+        s.pending_auto = false;
+    } else if !s.over && s.armed && !s.running() {
+        let cooled = s
+            .last_auto
+            .is_none_or(|t| now.duration_since(t) >= COOLDOWN);
+        if cooled {
+            s.pending_auto = true;
+        }
+    }
+    s.over = over_now;
+}
+
+/// 보낸 현행화 턴이 지금 어떤가.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SyncTurn {
+    Pending,
+    Ok,
+    Failed(String),
+    Stopped,
+    /// 대화에서 그 턴을 못 찾았다(비우기 등).
+    Missing,
+}
+
+/// 대화에서 가장 늦게 보낸 그 문구의 턴을 찾는다 — 보관으로 `older` 로 갔으면 거기서.
+pub fn sync_turn(c: &Convo, prompt: &str) -> SyncTurn {
+    if let Some(at) = c.turns.iter().rposition(|t| t.sent == prompt) {
+        let t = &c.turns[at];
+        if t.pending {
+            return SyncTurn::Pending;
+        }
+        if c.stopped.contains(&at) {
+            return SyncTurn::Stopped;
+        }
+        return match &t.error {
+            Some(e) => SyncTurn::Failed(e.clone()),
+            None => SyncTurn::Ok,
+        };
+    }
+    match c.older.iter().rev().find(|t| t.sent == prompt) {
+        Some(t) if t.pending => SyncTurn::Pending,
+        Some(t) => match &t.error {
+            Some(e) => SyncTurn::Failed(e.clone()),
+            None => SyncTurn::Ok,
+        },
+        None => SyncTurn::Missing,
+    }
+}
+
+/// 자동 시작이 지금 가능한가 — 탭이 연 턴·대기열·물음·비우기가 모두 없고, [`AUTO_QUIET`] 동안
+/// 조용했을 때(기준을 크게 넘었으면 바로). 회수된 세션은 열지 않는다.
+pub fn ready_for_auto(c: &Convo, busy: bool, now: Instant) -> bool {
+    let quiet = c.sync.urgent
+        || c.sync
+            .last_result
+            .is_some_and(|t| now.saturating_duration_since(t) >= AUTO_QUIET);
+    c.sync.pending_auto
+        && quiet
+        && !c.sync.reclaimed
+        && !c.sync.running()
+        && !busy
+        && !c.clearing
+        && c.queued.is_empty()
+        && c.needs_input.is_none()
+        && c.session_id.is_some()
+}
+
+/// 쉬는 탭을 회수 전에 현행화할 때인가 — 한가하고, [`idle_wait`] 만큼 쉬었고, 이번 쉼에 아직 안
+/// 했고, 컨텍스트가 기준(`min_tokens`, 0 = 끔) 이상일 때. 기준은 넘는 순간이 아니라 **지금 값**으로
+/// 본다 — 쉬는 동안에는 점유가 안 바뀐다. 비율이 아니라 토큰 수인 것은 분당 입력 한도(429)가 절대
+/// 토큰으로 걸리기 때문이다(ADR-0377).
+pub fn ready_for_idle(c: &Convo, busy: bool, now: Instant, min_tokens: f64) -> bool {
+    min_tokens > 0.0
+        && !c.sync.idle_spent
+        && !c.sync.reclaimed
+        && !c.sync.running()
+        && !busy
+        && !c.clearing
+        && c.queued.is_empty()
+        && c.needs_input.is_none()
+        && c.session_id.is_some()
+        && c.sync
+            .last_result
+            .is_some_and(|t| now.saturating_duration_since(t) >= idle_wait(&c.usage))
+        && c.usage.context_used.is_some_and(|n| n as f64 >= min_tokens)
+}
+
+/// 지금 이 탭에서 할 다음 일.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Step {
+    Nothing,
+    /// 현행화 턴이 잘 끝났다 — compact 를 보낸다.
+    Compact(Mode),
+    /// 현행화가 안 끝났다 — compact 없이 멈춘다(사유).
+    Fail(String),
+    /// 넘었고 한가하다 — 자동 현행화를 시작한다.
+    StartAuto,
+}
+
+/// 탭 하나의 다음 일을 정한다 — **현행화 턴이 성공으로 끝났을 때만 compact** 가 여기서 정해진다.
+pub fn next_step(c: &Convo, busy: bool, now: Instant) -> Step {
+    match &c.sync.phase {
+        Phase::Syncing { prompt, mode } => match sync_turn(c, prompt) {
+            SyncTurn::Pending => Step::Nothing,
+            // 답은 왔는데 데몬이 아직 턴을 돈다고 하면 다음 판정까지 기다린다.
+            SyncTurn::Ok if busy => Step::Nothing,
+            SyncTurn::Ok => Step::Compact(*mode),
+            SyncTurn::Failed(why) => Step::Fail(i18n::t1("sup.sync.sync_failed", &why)),
+            SyncTurn::Stopped => Step::Fail(i18n::t("sup.sync.stopped")),
+            SyncTurn::Missing => Step::Fail(i18n::t("sup.sync.lost")),
+        },
+        Phase::Compacting { .. } => Step::Nothing,
+        Phase::Idle if ready_for_auto(c, busy, now) => Step::StartAuto,
+        Phase::Idle => Step::Nothing,
+    }
+}
+
+/// 상태줄 토큰 — (값 i18n 키, 색 class, 툴팁 i18n 키). 없으면 그리지 않는다.
+pub fn status_label(s: &SyncState) -> Option<(&'static str, &'static str, &'static str)> {
+    if s.running() {
+        Some(("sup.sync.running", "wait", "sup.sync.running_hint"))
+    } else if s.failed.is_some() {
+        Some(("sup.sync.failed", "bad", "sup.sync.failed_hint"))
+    } else if s.over {
+        Some(("sup.sync.over", "wait", "sup.sync.over_hint"))
+    } else {
+        None
+    }
+}
+
+/// 끝난 compact 의 결과 — `(surface, Ok | 사유)`.
+pub fn parse_done(params: &Value) -> Option<(u32, Result<(), String>)> {
+    let sid = params.get("surface_id")?.as_u64()? as u32;
+    let ok = params.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    let why = params
+        .get("error")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    Some((sid, if ok { Ok(()) } else { Err(why) }))
+}
+
+/// 진행 중인 현행화의 출처 — 쉬는 중이면 `None`.
+fn phase_mode(p: &Phase) -> Option<Mode> {
+    match p {
+        Phase::Syncing { mode, .. } | Phase::Compacting { mode } => Some(*mode),
+        _ => None,
+    }
+}
+
+/// 탭 쪽 처리 — 대화 · 활동 · 보내기를 함께 만지므로 plugin 의 메서드로 둔다.
+impl crate::SupervisorPlugin {
+    /// 현행화를 시작한다 — 거절이면 그 사유. 보내는 길은 사용자 턴과 같다(`send_turn`).
+    pub(crate) fn start_sync(
+        &mut self,
+        host: &HostHandle,
+        sid: u32,
+        mode: Mode,
+    ) -> Result<(), String> {
+        let knobs = self.knobs.get(&SdkHost(host), Instant::now());
+        let Some(c) = self.convos.get_mut(&sid) else {
+            return Err(i18n::t("sup.sync.need_tab"));
+        };
+        let busy = self.activity.is_busy(c);
+        if busy || c.clearing || c.sync.running() || !c.queued.is_empty() {
+            return Err(i18n::t("sup.sync.busy"));
+        }
+        if c.session_id.is_none() {
+            return Err(i18n::t("sup.err.clear_no_session"));
+        }
+        let base = if mode == Mode::Idle {
+            knobs.idle_tokens
+        } else {
+            knobs.turn_tokens
+        };
+        let sent = sync_input(&knobs.prompt, mode, &c.usage, base);
+        c.sync.phase = Phase::Syncing {
+            prompt: sent.clone(),
+            mode,
+        };
+        c.sync.pending_auto = false;
+        c.sync.failed = None;
+        if mode == Mode::Auto {
+            c.sync.last_auto = Some(Instant::now());
+        }
+        let metric = match mode {
+            Mode::Auto => "sync_compact_auto",
+            Mode::Manual => "sync_compact_manual",
+            Mode::Idle => "sync_compact_idle",
+        };
+        let before = c.usage.context_used.unwrap_or(0) as f64;
+        if let Err(e) = crate::surface_link::record_metric(&SdkHost(host), sid, metric, before) {
+            tracing::debug!("[agent_session] surface={sid}: 현행화 텔레메트리 실패: {e:?}");
+        }
+        tracing::info!("[agent_session] surface={sid}: 현행화를 보낸다({mode:?})");
+        self.send_turn(host, sid, &sent, None);
+        Ok(())
+    }
+
+    /// IPC · CLI — 거절 사유는 탭의 알림 줄에도 보인다.
+    pub(crate) fn sync_from_tab(&mut self, host: &HostHandle, sid: u32) -> Result<(), String> {
+        let got = self.start_sync(host, sid, Mode::Manual);
+        let note = got.as_ref().err().map(String::as_str);
+        session_surface::patch(&SdkHost(host), sid, &clear::note_script(note));
+        got
+    }
+
+    /// `agent_session.sync_compact` — 대화 탭에서만 돈다(compact 의 끝을 탭이 받아야 한다).
+    pub(crate) fn sync_by_ipc(&mut self, params: &Value) -> Result<Value, IpcMethodError> {
+        let host = self
+            .host
+            .clone()
+            .ok_or_else(|| IpcMethodError::new(i18n::t("sup.err.worker_spawn")))?;
+        let (sid, _session) = crate::ipc::session_for(&SdkHost(&host), params)?;
+        if !self.convos.contains_key(&sid) {
+            return Err(IpcMethodError::new(i18n::t("sup.sync.need_tab")));
+        }
+        self.sync_from_tab(&host, sid)
+            .map_err(IpcMethodError::new)?;
+        Ok(json!({ "surface_id": sid, "started": true }))
+    }
+
+    /// 턴 끝에서 임계치를 다시 판정한다 — 설정은 이때 읽는다(턴당 한 번).
+    pub(crate) fn judge_after_result(&mut self, host: &HostHandle, sid: u32) {
+        let knobs = self.knobs.get(&SdkHost(host), Instant::now());
+        let Some(c) = self.convos.get_mut(&sid) else {
+            return;
+        };
+        let now = Instant::now();
+        // 캐시 재작성 감지(ADR-0380) — 쉰 시간은 직전 턴 끝부터 이번 턴 시작까지. compact 뒤 첫
+        // 턴과 비우기 턴은 대화가 바뀐 자리라 판정하지 않는다.
+        let gap = crate::cache_watch::gap_since(c.sync.last_result, now, c.usage.turn_ms);
+        if c.sync.verify || c.clearing {
+            c.cache.skip_next = true;
+        }
+        c.sync.last_result = Some(now);
+        let on = if knobs.turn_tokens > 0.0 { 100.0 } else { 0.0 };
+        judge(
+            &mut c.sync,
+            threshold_ratio(&c.usage, knobs.turn_tokens),
+            on,
+            now,
+        );
+        c.sync.urgent = urgent(&c.usage, knobs.turn_tokens);
+        self.watch_cache(host, sid, gap);
+    }
+
+    /// `flush_queues` 의 끝 — 끝난 현행화 턴을 compact 로 잇고, 한가해진 탭의 자동 수행을 연다.
+    pub(crate) fn run_pending_syncs(&mut self) {
+        let Some(host) = self.host.clone() else {
+            return;
+        };
+        let seen: Vec<u32> = self
+            .convos
+            .iter_mut()
+            .filter_map(|(&sid, c)| std::mem::take(&mut c.sync.result_seen).then_some(sid))
+            .collect();
+        for sid in seen {
+            self.judge_after_result(&host, sid);
+        }
+        let now = Instant::now();
+        let mut compact = Vec::new();
+        let mut fail = Vec::new();
+        let mut auto = Vec::new();
+        for (&sid, c) in &self.convos {
+            match next_step(c, self.activity.is_busy(c), now) {
+                Step::Nothing => {}
+                Step::Compact(mode) => compact.push((sid, mode)),
+                Step::Fail(why) => fail.push((sid, why)),
+                Step::StartAuto => auto.push(sid),
+            }
+        }
+        for (sid, why) in fail {
+            self.sync_failed(&host, sid, why);
+        }
+        for (sid, mode) in compact {
+            self.start_compact(&host, sid, mode);
+        }
+        for sid in auto {
+            if let Err(why) = self.start_sync(&host, sid, Mode::Auto) {
+                tracing::info!("[agent_session] surface={sid}: 자동 현행화를 미룬다: {why}");
+            }
+        }
+        self.run_idle_syncs(&host);
+    }
+
+    /// 쉬는 탭을 캐시가 식기 전에 현행화한다 — 설정은 후보가 있을 때만 읽는다(2초마다 도는 자리라서).
+    fn run_idle_syncs(&mut self, host: &HostHandle) {
+        let now = Instant::now();
+        let waited = |c: &Convo| {
+            !c.sync.idle_spent
+                && c.sync
+                    .last_result
+                    .is_some_and(|t| now.saturating_duration_since(t) >= idle_wait(&c.usage))
+        };
+        if !self.convos.values().any(waited) {
+            return;
+        }
+        let min_tokens = self.knobs.get(&SdkHost(host), Instant::now()).idle_tokens;
+        let idle: Vec<u32> = self
+            .convos
+            .iter()
+            .filter(|(_, c)| ready_for_idle(c, self.activity.is_busy(c), now, min_tokens))
+            .map(|(&sid, _)| sid)
+            .collect();
+        for sid in idle {
+            // 시작이 거절돼도 이번 쉼에는 다시 안 쏜다 — 2초마다 같은 거절을 되풀이하지 않게.
+            if let Some(c) = self.convos.get_mut(&sid) {
+                c.sync.idle_spent = true;
+            }
+            if let Err(why) = self.start_sync(host, sid, Mode::Idle) {
+                tracing::info!("[agent_session] surface={sid}: 유휴 현행화를 못 열었다: {why}");
+            }
+        }
+    }
+
+    fn sync_failed(&mut self, host: &HostHandle, sid: u32, why: String) {
+        let Some(c) = self.convos.get_mut(&sid) else {
+            return;
+        };
+        tracing::warn!("[agent_session] surface={sid}: 현행화를 멈춘다: {why}");
+        if let Some(mode) = phase_mode(&c.sync.phase) {
+            crate::session_log::record(&SdkHost(host), sid, c, mode, Some(&why));
+        }
+        c.sync.phase = Phase::Idle;
+        c.sync.armed = false;
+        c.sync.pending_auto = false;
+        session_surface::patch(&SdkHost(host), sid, &clear::note_script(Some(&why)));
+        c.sync.failed = Some(why);
+        self.activity.refresh_status(&SdkHost(host), sid, c);
+    }
+
+    /// compact 제어 턴 — 보내는 것은 워커가 하고 끝은 [`METHOD`] 로 온다(`clear::begin` 과 같은 길).
+    fn start_compact(&mut self, host: &HostHandle, sid: u32, mode: Mode) {
+        let knobs = self.knobs.get(&SdkHost(host), Instant::now());
+        let Some(c) = self.convos.get_mut(&sid) else {
+            return;
+        };
+        let Some(session) = c.session_id.clone() else {
+            return;
+        };
+        c.sync.phase = Phase::Compacting { mode };
+        // 제어 턴은 대화 턴으로 안 그린다 — 대신 어느 설정이 보냈는지 `[system]` 줄로 남긴다.
+        let line = crate::sys_note::open(c, crate::sys_note::compact_text(mode));
+        if let Some(js) = crate::sys_note::script(c, line) {
+            session_surface::patch(&SdkHost(host), sid, &js);
+        }
+        // 이 탭이 연 턴이다 — 그 끝 줄이 "에이전트가 이어서" 로 붙지 않게(`own_turns`).
+        c.own_turns.opened();
+        let input = compact_input(&knobs.compact);
+        let worker_host = host.clone();
+        let spawned = std::thread::Builder::new()
+            .name(format!("agent-session-compact-{sid}"))
+            .spawn(move || {
+                use crate::supervisor::Supervisor;
+                let (ok, error) =
+                    match crate::supervisor::LocalSupervisor::new().send_input(&session, &input) {
+                        Ok(_) => (true, String::new()),
+                        Err(e) => (false, e.to_string()),
+                    };
+                // 되던지기가 실패하면 plugin 이 내려가는 중이다 — 로그만 남긴다.
+                if let Err(e) = worker_host.self_invoke(
+                    METHOD,
+                    json!({ "surface_id": sid, "ok": ok, "error": error }),
+                ) {
+                    tracing::debug!("[agent_session] surface={sid}: compact 끝을 못 알렸다: {e:?}");
+                }
+            });
+        if spawned.is_err() {
+            c.own_turns.closed(Instant::now());
+            let why = i18n::t("sup.err.worker_spawn");
+            self.sync_failed(host, sid, why);
+            return;
+        }
+        tracing::info!("[agent_session] surface={sid}: compact 를 보냈다");
+        if let Some(c) = self.convos.get(&sid) {
+            self.activity.refresh_status(&SdkHost(host), sid, c);
+        }
+    }
+
+    /// compact 가 끝났다 — 대화는 그대로 두고, 다음 턴 끝에서 바닥값을 본다.
+    pub(crate) fn sync_done(&mut self, sid: u32, got: Result<(), String>) {
+        let Some(host) = self.host.clone() else {
+            return;
+        };
+        let Some(c) = self.convos.get_mut(&sid) else {
+            return;
+        };
+        c.own_turns.closed(Instant::now());
+        match got {
+            Ok(()) => {
+                tracing::info!("[agent_session] surface={sid}: compact 끝");
+                if let Some(mode) = phase_mode(&c.sync.phase) {
+                    crate::session_log::record(&SdkHost(&host), sid, c, mode, None);
+                }
+                c.sync.phase = Phase::Idle;
+                c.sync.verify = true;
+                let line = crate::sys_note::settle(c, crate::sys_note::State::Done);
+                if let Some(js) = line.and_then(|i| crate::sys_note::script(c, i)) {
+                    session_surface::patch(&SdkHost(&host), sid, &js);
+                }
+                c.sync.failed = None;
+                self.activity.refresh_status(&SdkHost(&host), sid, c);
+            }
+            Err(why) => {
+                let line = crate::sys_note::settle(c, crate::sys_note::State::Failed(why.clone()));
+                if let Some(js) = line.and_then(|i| crate::sys_note::script(c, i)) {
+                    session_surface::patch(&SdkHost(&host), sid, &js);
+                }
+                let why = i18n::t1("sup.sync.compact_failed", &why);
+                self.sync_failed(&host, sid, why);
+            }
+        }
+        self.flush_queues();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session_surface::Turn;
+
+    fn at(secs: u64) -> Instant {
+        // 기준 시각에서 secs 뒤 — 시험마다 같은 기준을 쓴다.
+        thread_local!(static BASE: Instant = Instant::now());
+        BASE.with(|b| *b + Duration::from_secs(secs))
+    }
+
+    fn usage(used: u64, window: u64) -> Usage {
+        Usage {
+            context_used: Some(used),
+            context_window: Some(window),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_token_threshold_is_inclusive_and_capped_by_the_window() {
+        // U1: 기준 토큰 정확히는 넘은 것이다(1M 창이라 400k 그대로).
+        assert_eq!(
+            threshold_ratio(&usage(400_000, 1_000_000), 400_000.0),
+            Some(1.0)
+        );
+        let mut s = SyncState::default();
+        judge(
+            &mut s,
+            threshold_ratio(&usage(400_000, 1_000_000), 400_000.0),
+            100.0,
+            at(0),
+        );
+        assert!(s.over && s.pending_auto, "U1: 기준 정확히는 넘은 것이다");
+        let mut s = SyncState::default();
+        judge(
+            &mut s,
+            threshold_ratio(&usage(399_999, 1_000_000), 400_000.0),
+            100.0,
+            at(0),
+        );
+        assert!(!s.over && !s.pending_auto, "U2: 바로 아래는 아니다");
+        // 창이 작으면 그 90% 로 끌어내린다 — 200k 창에서 400k 는 영영 안 넘으므로 180k.
+        assert_eq!(
+            effective_threshold(&usage(0, 200_000), 400_000.0),
+            Some(180_000.0)
+        );
+        assert_eq!(
+            threshold_ratio(&usage(180_000, 200_000), 400_000.0),
+            Some(1.0)
+        );
+        // 창을 모르면 기준 그대로 · 0 은 끔 · 컨텍스트를 모르면 판정 안 함.
+        let no_window = Usage {
+            context_used: Some(400_000),
+            ..Default::default()
+        };
+        assert_eq!(threshold_ratio(&no_window, 400_000.0), Some(1.0));
+        assert_eq!(threshold_ratio(&usage(900_000, 1_000_000), 0.0), None);
+        assert_eq!(threshold_ratio(&Usage::default(), 400_000.0), None);
+        let mut s = SyncState::default();
+        judge(
+            &mut s,
+            threshold_ratio(&usage(900_000, 1_000_000), 0.0),
+            0.0,
+            at(0),
+        );
+        assert!(!s.over && !s.pending_auto, "U3: 0 은 끔");
+    }
+
+    #[test]
+    fn a_large_overshoot_is_urgent() {
+        assert!(!urgent(&usage(599_999, 1_000_000), 400_000.0));
+        assert!(urgent(&usage(600_000, 1_000_000), 400_000.0));
+        assert!(
+            !urgent(&usage(900_000, 1_000_000), 0.0),
+            "끈 기준은 급하지 않다"
+        );
+    }
+
+    #[test]
+    fn auto_fires_once_when_the_ratio_crosses() {
+        // U11: 69 → 71 → 73 → 75 — 넘는 순간 한 번만.
+        let mut s = SyncState::default();
+        let mut fired = 0;
+        for (i, pct) in [69u64, 71, 73, 75].into_iter().enumerate() {
+            judge(&mut s, Some(pct as f64 / 100.0), 70.0, at(i as u64));
+            if s.pending_auto {
+                fired += 1;
+                // 시작했다고 치고 다음 판정으로.
+                s.pending_auto = false;
+                s.last_auto = Some(at(i as u64));
+            }
+        }
+        assert_eq!(fired, 1);
+    }
+
+    #[test]
+    fn still_over_after_compact_disarms_until_it_drops() {
+        // U13: compact 뒤에도 71% — 해제, 73% 에서도 다시 안 쏜다. 내려갔다 넘으면 다시.
+        let mut s = SyncState {
+            over: true,
+            verify: true,
+            ..Default::default()
+        };
+        judge(&mut s, Some(0.71), 70.0, at(0));
+        assert!(!s.armed && !s.pending_auto && s.failed.is_some());
+        judge(&mut s, Some(0.73), 70.0, at(700));
+        assert!(!s.pending_auto, "해제된 채로 계속 넘는 동안은 0");
+        judge(&mut s, Some(0.50), 70.0, at(800));
+        assert!(s.armed, "아래로 내려가면 다시 장전");
+        judge(&mut s, Some(0.72), 70.0, at(900));
+        assert!(s.pending_auto, "다시 넘으면 1회");
+    }
+
+    #[test]
+    fn a_compact_that_worked_clears_the_verify_without_disarming() {
+        let mut s = SyncState {
+            over: true,
+            verify: true,
+            ..Default::default()
+        };
+        judge(&mut s, Some(0.12), 70.0, at(0));
+        assert!(s.armed && !s.verify && !s.over && s.failed.is_none());
+    }
+
+    #[test]
+    fn staying_over_does_not_fire_again_past_the_cooldown() {
+        // G1: 넘는 **순간**에만 — 쿨다운이 지나도 계속 넘는 동안은 다시 안 쏜다.
+        let mut s = SyncState::default();
+        judge(&mut s, Some(0.71), 70.0, at(0));
+        assert!(s.pending_auto);
+        s.pending_auto = false;
+        s.last_auto = Some(at(0));
+        judge(&mut s, Some(0.73), 70.0, at(700));
+        assert!(!s.pending_auto);
+    }
+
+    #[test]
+    fn compact_follows_only_a_sync_turn_that_ended_well() {
+        // U5 · U6 · U17 — 다음 일이 compact 인 것은 성공한 현행화 턴뿐이다.
+        let p = &default_sync_prompt();
+        let syncing = |turns: Vec<Turn>| {
+            let mut c = convo_with(turns);
+            c.sync.phase = Phase::Syncing {
+                prompt: p.into(),
+                mode: Mode::Auto,
+            };
+            c
+        };
+        assert_eq!(
+            next_step(&syncing(vec![turn(p, true, None)]), false, at(0)),
+            Step::Nothing
+        );
+        assert_eq!(
+            next_step(&syncing(vec![turn(p, false, None)]), false, at(0)),
+            Step::Compact(Mode::Auto)
+        );
+        assert_eq!(
+            next_step(&syncing(vec![turn(p, false, None)]), true, at(0)),
+            Step::Nothing,
+            "데몬이 아직 바쁘면 기다린다"
+        );
+        assert!(matches!(
+            next_step(&syncing(vec![turn(p, false, Some("boom"))]), false, at(0)),
+            Step::Fail(_)
+        ));
+        let mut stopped = syncing(vec![turn(p, false, Some("aborted"))]);
+        stopped.stopped.push(0);
+        assert!(matches!(next_step(&stopped, false, at(0)), Step::Fail(_)));
+        assert!(matches!(
+            next_step(&syncing(vec![]), false, at(0)),
+            Step::Fail(_)
+        ));
+        let mut compacting = convo_with(vec![]);
+        compacting.sync.phase = Phase::Compacting { mode: Mode::Manual };
+        assert_eq!(next_step(&compacting, false, at(0)), Step::Nothing);
+    }
+
+    #[test]
+    fn an_idle_tab_starts_auto_only_when_it_was_asked_to() {
+        // U8 · U15: 넘지 않았거나 끈 탭(pending_auto 가 안 섰다)은 아무 일도 없다.
+        let mut c = convo_with(vec![]);
+        c.sync.last_result = Some(at(0));
+        assert_eq!(next_step(&c, false, at(600)), Step::Nothing);
+        c.sync.pending_auto = true;
+        // 일하는 중에 끼어들지 않는다 — 턴 끝에서 AUTO_QUIET 가 지나야 연다.
+        assert_eq!(next_step(&c, false, at(59)), Step::Nothing);
+        assert_eq!(next_step(&c, false, at(60)), Step::StartAuto);
+        assert_eq!(next_step(&c, true, at(60)), Step::Nothing);
+        // 기준을 크게 넘었으면 기다리지 않는다.
+        c.sync.urgent = true;
+        assert_eq!(next_step(&c, false, at(1)), Step::StartAuto);
+        // 회수된 세션은 열지 않는다.
+        c.sync.reclaimed = true;
+        assert_eq!(next_step(&c, false, at(600)), Step::Nothing);
+    }
+
+    #[test]
+    fn a_reclaimed_session_gets_no_idle_sync() {
+        let mut c = idle_tab(400_000);
+        c.sync.reclaimed = true;
+        assert!(!ready_for_idle(&c, false, at(3600), BAR));
+    }
+
+    #[test]
+    fn the_cooldown_holds_a_second_crossing() {
+        // U14: 직전 자동 수행 5분 뒤 다시 넘음 → 0, 11분 뒤 넘음 → 1.
+        let mut s = SyncState {
+            last_auto: Some(at(0)),
+            ..Default::default()
+        };
+        judge(&mut s, Some(0.75), 70.0, at(300));
+        assert!(!s.pending_auto);
+        judge(&mut s, Some(0.40), 70.0, at(400));
+        judge(&mut s, Some(0.75), 70.0, at(660));
+        assert!(s.pending_auto);
+    }
+
+    #[test]
+    fn a_run_in_progress_does_not_queue_another() {
+        let mut s = SyncState {
+            phase: Phase::Compacting { mode: Mode::Auto },
+            ..Default::default()
+        };
+        judge(&mut s, Some(0.9), 70.0, at(0));
+        assert!(!s.pending_auto);
+    }
+
+    #[test]
+    fn a_failure_disarms_until_the_next_crossing() {
+        // U16: 실패 뒤 계속 넘는 동안 재시도 0, 내려갔다 넘으면 1.
+        let mut s = SyncState {
+            over: true,
+            armed: false,
+            failed: Some("x".into()),
+            ..Default::default()
+        };
+        judge(&mut s, Some(0.8), 70.0, at(0));
+        assert!(!s.pending_auto);
+        judge(&mut s, Some(0.3), 70.0, at(1));
+        judge(&mut s, Some(0.8), 70.0, at(2));
+        assert!(s.pending_auto);
+    }
+
+    fn convo_with(turns: Vec<Turn>) -> Convo {
+        Convo {
+            session_id: Some("s".into()),
+            turns,
+            ..Default::default()
+        }
+    }
+
+    fn turn(sent: &str, pending: bool, error: Option<&str>) -> Turn {
+        Turn {
+            sent: sent.into(),
+            got: String::new(),
+            pending,
+            error: error.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn the_sync_turn_is_found_by_what_was_sent() {
+        let p = &default_sync_prompt();
+        assert_eq!(
+            sync_turn(&convo_with(vec![turn(p, true, None)]), p),
+            SyncTurn::Pending
+        );
+        assert_eq!(
+            sync_turn(&convo_with(vec![turn(p, false, None)]), p),
+            SyncTurn::Ok
+        );
+        assert_eq!(
+            sync_turn(&convo_with(vec![turn(p, false, Some("boom"))]), p),
+            SyncTurn::Failed("boom".into())
+        );
+        let mut stopped = convo_with(vec![turn(p, false, Some("aborted"))]);
+        stopped.stopped.push(0);
+        assert_eq!(
+            sync_turn(&stopped, p),
+            SyncTurn::Stopped,
+            "U17: 중단은 실패와 다르다"
+        );
+        // 같은 문구를 예전에 보낸 적이 있으면 가장 늦은 것을 본다.
+        let two = convo_with(vec![
+            turn(p, false, Some("old")),
+            turn("x", false, None),
+            turn(p, true, None),
+        ]);
+        assert_eq!(sync_turn(&two, p), SyncTurn::Pending);
+        assert_eq!(sync_turn(&convo_with(vec![]), p), SyncTurn::Missing);
+        let mut archived = convo_with(vec![]);
+        archived.older.push(turn(p, false, None));
+        assert_eq!(
+            sync_turn(&archived, p),
+            SyncTurn::Ok,
+            "보관된 턴에서도 찾는다"
+        );
+    }
+
+    #[test]
+    fn auto_waits_for_an_idle_tab() {
+        // U12: 넘은 순간 턴이 돌면 그 턴이 끝난 뒤.
+        let mut c = convo_with(vec![]);
+        c.sync.pending_auto = true;
+        c.sync.last_result = Some(at(0));
+        assert!(!ready_for_auto(&c, true, at(60)), "턴이 도는 중");
+        c.queued.push("다음".into());
+        assert!(!ready_for_auto(&c, false, at(60)), "대기열이 있다");
+        c.queued.clear();
+        c.clearing = true;
+        assert!(!ready_for_auto(&c, false, at(60)), "비우는 중");
+        c.clearing = false;
+        assert!(ready_for_auto(&c, false, at(60)));
+        c.session_id = None;
+        assert!(!ready_for_auto(&c, false, at(60)), "세션 없음");
+    }
+
+    #[test]
+    fn the_status_token_follows_the_state() {
+        let mut s = SyncState::default();
+        assert_eq!(status_label(&s), None);
+        s.over = true;
+        assert_eq!(status_label(&s).map(|t| t.0), Some("sup.sync.over"));
+        s.failed = Some("x".into());
+        assert_eq!(status_label(&s).map(|t| t.0), Some("sup.sync.failed"));
+        s.phase = Phase::Compacting { mode: Mode::Manual };
+        assert_eq!(status_label(&s).map(|t| t.0), Some("sup.sync.running"));
+    }
+
+    #[test]
+    fn the_sync_input_tags_who_started_it() {
+        let p = &default_sync_prompt();
+        let u = usage(742_000, 1_000_000);
+        let auto = sync_input(p, Mode::Auto, &u, 400_000.0);
+        let manual = sync_input(p, Mode::Manual, &u, 400_000.0);
+        // 문구가 앞에 그대로 있어야 현행화 스킬이 트리거된다.
+        assert!(auto.starts_with(&format!("{p}\n\n")), "{auto}");
+        assert!(manual.starts_with(&format!("{p}\n\n")), "{manual}");
+        assert_ne!(auto, manual, "자동과 수동이 같은 말로 나간다");
+        assert!(auto.contains("742k") && auto.contains("400k"), "{auto}");
+        // 작은 창은 그 90% 로 끌어내린 기준을 적는다.
+        let small = sync_input(p, Mode::Auto, &usage(190_000, 200_000), 400_000.0);
+        assert!(small.contains("180k"), "{small}");
+        assert!(sync_input(p, Mode::Auto, &Usage::default(), 400_000.0).contains('?'));
+    }
+
+    #[test]
+    fn the_tagged_sync_turn_is_still_found() {
+        let sent = sync_input(
+            &default_sync_prompt(),
+            Mode::Auto,
+            &usage(710_000, 1_000_000),
+            70.0,
+        );
+        let mut c = convo_with(vec![turn(&sent, false, None)]);
+        c.sync.phase = Phase::Syncing {
+            prompt: sent,
+            mode: Mode::Auto,
+        };
+        assert_eq!(next_step(&c, false, at(0)), Step::Compact(Mode::Auto));
+    }
+
+    /// 보내는 말과 턴을 찾는 말이 같은 값이다 — 하나만 꼬리표 없는 문구로 돌아가면
+    /// 현행화 턴을 못 찾아(`lost`) compact 가 영영 안 나간다.
+    #[test]
+    fn start_sync_sends_and_tracks_the_same_tagged_text() {
+        let src = include_str!("sync_compact.rs");
+        let body = src
+            .split("fn start_sync(")
+            .nth(1)
+            .and_then(|s| s.split("\n    }\n").next())
+            .expect("start_sync 가 없다");
+        assert!(
+            body.contains("let sent = sync_input("),
+            "꼬리표를 안 만든다"
+        );
+        assert!(
+            body.contains("prompt: sent.clone(),"),
+            "꼬리표 없는 말로 턴을 찾는다"
+        );
+        assert!(
+            body.contains("self.send_turn(host, sid, &sent, None);"),
+            "꼬리표 없는 말을 보낸다"
+        );
+    }
+
+    /// 꼬리표는 로케일과 무관한 식별자로 시작한다 — 대화 기록을 그 식별자로 가른다.
+    #[test]
+    fn every_locale_starts_the_tag_with_the_fixed_marker() {
+        for (name, src) in [
+            ("en", include_str!("../lang/en.toml")),
+            ("ko", include_str!("../lang/ko.toml")),
+            ("ja", include_str!("../lang/ja.toml")),
+        ] {
+            for (key, marker) in [
+                ("tag_auto", "[sync-compact:auto] "),
+                ("tag_manual", "[sync-compact:manual] "),
+                ("tag_idle", "[sync-compact:idle] "),
+            ] {
+                let want = format!("{key} = \"{marker}");
+                assert_eq!(src.matches(&want).count(), 1, "{name}: {want}");
+            }
+        }
+    }
+
+    /// 쉰 탭 — 마지막 턴 끝이 기준 시각, 점유 `used`/1M, 캐시 종류 모름(5분으로 본다).
+    fn idle_tab(used: u64) -> Convo {
+        let mut c = convo_with(vec![turn("앞의 일", false, None)]);
+        c.usage = usage(used, 1_000_000);
+        c.sync.last_result = Some(at(0));
+        c
+    }
+
+    const BAR: f64 = 300_000.0;
+
+    #[test]
+    fn an_idle_tab_is_synced_before_reclaim_only_past_the_wait_and_the_bar() {
+        let after = 240; // 5분 캐시 − 1분
+        let c = idle_tab(300_000);
+        // 기준 이상 · 4분 쉼 → 연다. 기준은 포함이다(토큰 수, 창 크기와 무관).
+        assert!(ready_for_idle(&c, false, at(after), BAR));
+        // 아직 덜 쉬었다.
+        assert!(!ready_for_idle(&c, false, at(after - 1), BAR));
+        // 기준 아래.
+        assert!(!ready_for_idle(&idle_tab(299_999), false, at(after), BAR));
+        // 끔 · 바쁨.
+        assert!(!ready_for_idle(&c, false, at(after), 0.0));
+        assert!(!ready_for_idle(&c, true, at(after), BAR));
+        // 이번 쉼에 이미 했다 — 바닥값 세션이 되풀이하지 않는다.
+        let mut spent = idle_tab(900_000);
+        spent.sync.idle_spent = true;
+        assert!(!ready_for_idle(&spent, false, at(after * 3), BAR));
+        // 턴 끝을 본 적이 없다(plugin 이 막 다시 떴다).
+        let mut fresh = idle_tab(900_000);
+        fresh.sync.last_result = None;
+        assert!(!ready_for_idle(&fresh, false, at(after * 3), BAR));
+        // 현행화가 이미 도는 중.
+        let mut running = idle_tab(900_000);
+        running.sync.phase = Phase::Compacting { mode: Mode::Idle };
+        assert!(!ready_for_idle(&running, false, at(after), BAR));
+    }
+
+    /// 1시간 캐시 세션은 59분을 기다린다 — 5분 쉼마다 끼어들지 않는다.
+    #[test]
+    fn a_one_hour_cache_waits_until_a_minute_before_it_expires() {
+        let mut c = idle_tab(400_000);
+        c.usage.cache_1h = Some(true);
+        assert_eq!(idle_wait(&c.usage), Duration::from_secs(3540));
+        assert!(!ready_for_idle(&c, false, at(240), BAR));
+        assert!(!ready_for_idle(&c, false, at(3539), BAR));
+        assert!(ready_for_idle(&c, false, at(3540), BAR));
+        c.usage.cache_1h = Some(false);
+        assert_eq!(idle_wait(&c.usage), Duration::from_secs(240));
+        c.usage.cache_1h = None;
+        assert_eq!(
+            idle_wait(&c.usage),
+            Duration::from_secs(240),
+            "모르면 5분으로 본다"
+        );
+    }
+
+    /// 사람이 다음 말을 보내면 새 쉼이다 — 다시 열린다. 현행화 턴 자신은 풀지 않는다.
+    #[test]
+    fn a_new_message_reopens_the_idle_sync_but_the_sync_turn_does_not() {
+        let mut c = idle_tab(900_000);
+        c.sync.idle_spent = true;
+        c.sync.phase = Phase::Syncing {
+            prompt: "p".into(),
+            mode: Mode::Idle,
+        };
+        session_surface::begin_turn(&mut c, "p");
+        assert!(c.sync.idle_spent, "현행화 턴이 유휴 표시를 풀었다");
+        c.sync.phase = Phase::Idle;
+        session_surface::begin_turn(&mut c, "다음 일");
+        assert!(
+            !c.sync.idle_spent,
+            "사람의 말이 유휴 현행화를 다시 열지 않았다"
+        );
+    }
+
+    #[test]
+    fn the_idle_sync_tag_names_the_bar() {
+        let u = usage(384_500, 1_000_000);
+        let t = sync_input(&default_sync_prompt(), Mode::Idle, &u, BAR);
+        assert!(
+            t.starts_with(&format!("{}\n\n", default_sync_prompt())),
+            "{t}"
+        );
+        assert!(t.contains("384k") && t.contains("300k"), "{t}");
+        assert_ne!(t, sync_input(&default_sync_prompt(), Mode::Auto, &u, 70.0));
+    }
+
+    /// 2초 폴링 자리가 유휴 현행화를 부르고, 시작 전에 이번 쉼을 쓴 것으로 적고, 턴 끝이 시각을 남긴다.
+    #[test]
+    fn the_poll_runs_idle_syncs_and_turn_ends_stamp_the_time() {
+        let src = include_str!("sync_compact.rs");
+        let body = |name: &str| {
+            src.split(name)
+                .nth(1)
+                .and_then(|s| s.split("\n    }\n").next())
+                .unwrap_or_else(|| panic!("{name} 가 없다"))
+                .to_string()
+        };
+        assert!(body("fn run_pending_syncs(").contains("self.run_idle_syncs(&host);"));
+        let idle = body("fn run_idle_syncs(");
+        assert!(idle.contains("ready_for_idle("), "판정을 안 거친다");
+        assert!(
+            idle.contains("c.sync.idle_spent = true;"),
+            "쉼을 쓴 것으로 안 적는다"
+        );
+        assert!(idle.contains("Mode::Idle"), "유휴로 안 연다");
+        assert!(body("fn judge_after_result(").contains("c.sync.last_result = Some(now);"));
+        // 유휴 현행화의 꼬리표는 유휴 기준을 적는다 — 임계 초과 기준(70%)과 섞이면 기록이 틀린다.
+        assert!(
+            body("fn start_sync(").contains("knobs.idle_tokens"),
+            "유휴 기준을 안 쓴다"
+        );
+    }
+
+    #[test]
+    fn the_compact_input_carries_the_prompt() {
+        assert_eq!(compact_input("요지만"), "/compact 요지만");
+    }
+
+    struct Settings(Vec<(&'static str, Value)>);
+    impl HostCall for Settings {
+        fn call(&self, method: &str, params: Value) -> Result<Value, String> {
+            assert_eq!(method, "settings.get_plugin_setting");
+            let key = params["storage_key"].as_str().unwrap_or_default();
+            let v = self
+                .0
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| v.clone())
+                .unwrap_or(Value::Null);
+            Ok(json!({ "value": v }))
+        }
+    }
+
+    /// 수명 안에서는 호스트에 다시 묻지 않고, 수명이 지나면 바뀐 값을 읽는다.
+    #[test]
+    fn the_knob_cache_asks_the_host_once_per_ttl() {
+        struct Counting(std::cell::Cell<u32>, std::cell::Cell<f64>);
+        impl HostCall for Counting {
+            fn call(&self, _: &str, params: Value) -> Result<Value, String> {
+                self.0.set(self.0.get() + 1);
+                let v = if params["storage_key"] == IDLE_KEY {
+                    json!(self.1.get())
+                } else {
+                    Value::Null
+                };
+                Ok(json!({ "value": v }))
+            }
+        }
+        let host = Counting(std::cell::Cell::new(0), std::cell::Cell::new(100_000.0));
+        let mut cache = KnobCache::default();
+        let t0 = Instant::now();
+        assert_eq!(cache.get(&host, t0).idle_tokens, 100_000.0);
+        let per_read = host.0.get();
+        assert!(per_read > 0);
+        host.1.set(200_000.0);
+        for i in 0..50 {
+            cache.get(&host, t0 + std::time::Duration::from_millis(i * 100));
+        }
+        assert_eq!(host.0.get(), per_read, "수명 안에서 다시 물었다");
+        assert_eq!(cache.get(&host, t0 + KNOBS_TTL).idle_tokens, 200_000.0);
+        assert_eq!(host.0.get(), per_read * 2);
+    }
+
+    /// 탭 쪽 판정 자리는 모두 캐시를 거친다 — 하나라도 호스트에 바로 물으면 그 자리가 다시
+    /// 흐름 이벤트마다 설정을 읽는다. 시험 모듈 앞까지만 본다.
+    #[test]
+    fn the_tab_side_reads_settings_through_the_cache() {
+        let src = include_str!("sync_compact.rs");
+        let shipped = &src[..src.find("#[cfg(test)]").unwrap()];
+        let tab_side = &shipped[shipped.find("impl crate::SupervisorPlugin").unwrap()..];
+        assert!(
+            !tab_side.contains("read_knobs("),
+            "판정 자리가 캐시를 건너뛴다"
+        );
+        assert!(tab_side.matches("self.knobs.get(").count() >= 4);
+    }
+
+    #[test]
+    fn untouched_and_empty_settings_fall_back_to_defaults() {
+        let k = read_knobs(&Settings(vec![]));
+        assert_eq!(k.turn_tokens, DEFAULT_THRESHOLD_TOKENS);
+        assert_eq!(k.idle_tokens, DEFAULT_IDLE_TOKENS);
+        assert_eq!(k.prompt, default_sync_prompt());
+        assert_eq!(k.compact, default_compact_prompt());
+        let k = read_knobs(&Settings(vec![
+            (PROMPT_KEY, json!("   ")),
+            (THRESHOLD_KEY, json!(5_000_000.0)),
+            (COMPACT_KEY, json!("요지만")),
+        ]));
+        assert_eq!(k.prompt, default_sync_prompt(), "빈 칸은 기본값");
+        assert_eq!(k.turn_tokens, IDLE_TOKENS_MAX, "위 끝으로 끌어온다");
+        assert_eq!(k.compact, "요지만");
+    }
+
+    #[test]
+    fn the_done_call_carries_the_surface_and_the_reason() {
+        assert_eq!(
+            parse_done(&json!({ "surface_id": 7, "ok": true, "error": "" })),
+            Some((7, Ok(())))
+        );
+        assert_eq!(
+            parse_done(&json!({ "surface_id": 7, "ok": false, "error": "boom" })),
+            Some((7, Err("boom".into())))
+        );
+    }
+
+    /// 매니페스트 기본값 ↔ 코드 기본값 — 어긋나면 설정 창이 보이는 값과 실제로 쓰는 값이 갈린다.
+    /// 칸 하나를 `[[contributes.settings_pages.items]]` 블록 단위로 잘라 읽는다.
+    fn manifest_field(key: &str, field: &str) -> String {
+        let m = include_str!("../tasty-plugin.toml");
+        let block = m
+            .split("[[contributes.settings_pages.items]]")
+            .find(|b| b.contains(&format!("storage_key = \"{key}\"")))
+            .unwrap_or_else(|| panic!("매니페스트에 {key} 칸이 없다"));
+        block
+            .lines()
+            .find_map(|l| l.trim().strip_prefix(&format!("{field} = ")))
+            .unwrap_or_else(|| panic!("{key} 칸에 {field} 가 없다"))
+            .trim()
+            .trim_matches('"')
+            .to_string()
+    }
+
+    #[test]
+    fn manifest_defaults_match_the_code() {
+        let num = |k: &str, f: &str| manifest_field(k, f).parse::<f64>().expect("number");
+        assert_eq!(num(THRESHOLD_KEY, "default"), DEFAULT_THRESHOLD_TOKENS);
+        assert_eq!(num(THRESHOLD_KEY, "max"), IDLE_TOKENS_MAX);
+        // 문구 칸(`sync_prompt` · `compact_prompt`)은 매니페스트에 없다 — 호스트 설정 칸에 글 칸이 없어
+        // 코드 기본값을 쓴다. 다른 길로 값이 들어오면 그것을 따른다(`text_or`).
+        assert!(
+            !include_str!("../tasty-plugin.toml")
+                .contains(&format!("storage_key = \"{PROMPT_KEY}\""))
+        );
+        assert_eq!(num(IDLE_KEY, "default"), DEFAULT_IDLE_TOKENS);
+        assert_eq!(num(IDLE_KEY, "max"), IDLE_TOKENS_MAX);
+    }
+
+    /// [현행화] 단추와 그 표시 설정은 없앴다 — 매니페스트에 칸이 남으면 설정 창에 아무것도
+    /// 안 하는 스위치가 보인다.
+    #[test]
+    fn the_manifest_no_longer_offers_a_sync_button_switch() {
+        let m = include_str!("../tasty-plugin.toml");
+        assert!(!m.contains("storage_key = \"sync_button\""));
+    }
+
+    /// 첫 턴 안내에 덧붙일 한 줄은 없앴다 — CLAUDE.md 와 스킬이 같은 일을 한다(ADR-0389).
+    #[test]
+    fn the_manifest_no_longer_offers_a_brief_extra_line() {
+        let m = include_str!("../tasty-plugin.toml");
+        assert!(!m.contains("storage_key = \"brief_extra\""));
+        assert!(!include_str!("start.rs").contains("brief_extra"));
+    }
+
+    /// 설정 라벨은 80자 이하다 — 라벨은 줄바꿈 없이 그려지고 라벨 열이 가장 긴 라벨에 맞춰 넓어져, 길면 값 칸이
+    /// 창 밖으로 밀려 하나도 안 보인다(VM 실측 2026-10-26: en 157자 라벨에서 값 칸 전부 사라짐 · en 80자 · ko 53자에서
+    /// 전부 보임). 단위(`_suffix`) · 안내(`_hint`)는 라벨 열에 안 들어가 뺀다(ADR-0389).
+    #[test]
+    fn settings_labels_fit_the_label_column() {
+        for (lang, src) in [
+            ("ko", include_str!("../lang/ko.toml")),
+            ("en", include_str!("../lang/en.toml")),
+            ("ja", include_str!("../lang/ja.toml")),
+        ] {
+            let sec = src
+                .split("[sup.settings]")
+                .nth(1)
+                .and_then(|s| s.split("\n[").next())
+                .unwrap_or_else(|| panic!("{lang}: [sup.settings] 가 없다"));
+            let mut seen = 0;
+            for line in sec.lines().filter(|l| l.contains(" = \"")) {
+                let (key, val) = line.split_once(" = ").unwrap_or_default();
+                if key.ends_with("_suffix") || key.ends_with("_hint") {
+                    continue;
+                }
+                seen += 1;
+                let n = val.trim_matches('"').chars().count();
+                assert!(n <= 80, "{lang} {key}: {n}자 — 값 칸이 창 밖으로 밀린다");
+            }
+            assert_eq!(seen, 6, "{lang}: 라벨 수가 칸 수와 다르다");
+        }
+    }
+
+    /// 유휴 체크 라벨이 적은 고정 만료가 코드의 판정 시각과 같다 — 칸이 없어 화면에서 고칠 수 없으므로
+    /// 라벨이 틀리면 사용자는 틀린 값을 믿는다(ADR-0389).
+    #[test]
+    fn the_idle_label_states_the_fixed_expiry_the_code_uses() {
+        let short = CACHE_TTL_5M.saturating_sub(IDLE_LEAD).as_secs();
+        let long = CACHE_TTL_1H.saturating_sub(IDLE_LEAD).as_secs();
+        assert_eq!((short, long), (240, 3540));
+        let grouped = format!("{},{:03}", long / 1000, long % 1000);
+        // 앞뒤가 숫자 · 쉼표가 아닌 자리 — `1240` · `3,5400` 같은 다른 수의 일부를 일치로 안 센다.
+        let standalone = |line: &str, n: &str| {
+            line.match_indices(n).any(|(i, _)| {
+                let edge = |c: Option<char>| !c.is_some_and(|c| c.is_ascii_digit() || c == ',');
+                edge(line[..i].chars().next_back()) && edge(line[i + n.len()..].chars().next())
+            })
+        };
+        for (lang, src) in [
+            ("ko", include_str!("../lang/ko.toml")),
+            ("en", include_str!("../lang/en.toml")),
+            ("ja", include_str!("../lang/ja.toml")),
+        ] {
+            let line = src
+                .lines()
+                .find(|l| l.starts_with("idle_sync = "))
+                .unwrap_or_else(|| panic!("{lang}: idle_sync 라벨이 없다"));
+            assert!(standalone(line, &short.to_string()), "{lang}: {line}");
+            assert!(standalone(line, &grouped), "{lang}: {line}");
+        }
+    }
+}

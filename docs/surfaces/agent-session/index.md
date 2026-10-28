@@ -1,0 +1,89 @@
+# 에이전트 세션 (`agent_session`)
+
+- **Status**: Implemented
+- **kind**: `agent_session` — 번들 plugin `com.tasty.agent-session` (`bundle = false`)
+- **렌더 경로**: webview
+- **주체**: 로컬 사용자 / AI Agent
+- **코드**: `crates/tasty-plugin-agent-session/`
+- **화면**: 아래 [화면](#화면) 절
+
+## 목적·지원 범위
+
+Claude Code 를 터미널 TUI 가 아니라 stream-json 모드로 띄우고, 그 대화를 턴 기록으로 보여 주는 대화 탭이다. 쉘 탭처럼 입력하고 답을 받지만 자식에 TTY 가 없어 화면 격자·커서·키 입력은 없다.
+
+- 지원: 새 세션 시작 · 기존 세션 잇기 · 턴 입력과 답 · 도는 턴 취소 · 권한 확인과 질문(`AskUserQuestion`)에 탭에서 답하기 · 추가 작업 폴더 · `/clear` · 현행화 후 compact · 체크리스트 게이트 · 상태줄(모델 · 컨텍스트 · 사용량).
+- 지원하지 않음: claude 외 에이전트(`kind` 가 `claude` 가 아닌 프로필은 거절한다) · 모델 목록 조회(별칭과 프로필의 `model` 을 보인다) · 유휴 자동 회수.
+
+### agent 프로필
+
+세션은 agent 프로필로 띄운다. 프로필은 `$TASTY_PLUGIN_DATA_DIR/profiles/<이름>.json` 파일 하나이고 파일 이름이 프로필 이름이다. 폴더가 비면 기본 프로필 `claude` 하나를 쓴다.
+
+| 칸 | 뜻 | claude 인자 |
+|---|---|---|
+| `kind` | `claude` 만 받는다 | — |
+| `command` | 실행 파일과 앞붙이 인자(공백 분리, 기본 `claude`) | — |
+| `cwd` | 기본 작업 폴더 | 자식의 cwd |
+| `env` | 자식 환경에 더할 값(예: `CLAUDE_CONFIG_DIR`) | — |
+| `model` | 기본 모델 | `--model` |
+| `permission_mode` | 기본 권한 모드 | `--permission-mode` |
+| `settings` | JSON 객체 | `--settings` |
+| `add_dirs` | 늘 붙일 추가 폴더 | `--add-dir` 반복 |
+| `args` | 맨 뒤에 붙일 인자 | 그대로 |
+
+자식 환경에서는 `TASTY_*` · `CLAUDE_CODE_*` · `CLAUDE_PID` · `CLAUDECODE` 를 뺀다 — 자식의 hook 이 tasty 를 부모로 오인하지 않게 한다.
+
+## 상태 소유자
+
+- 구조 트리의 leaf: `SurfaceDescriptor`(kind `agent_session`). surface meta `agent-session-id` 가 이 탭에 이어진 세션 id 다.
+- 실행 자원: claude 자식 프로세스는 plugin 프로세스가 띄우고 쥔다. plugin 이 내려가면 자식도 내린다.
+- 세션 기록: `$TASTY_PLUGIN_DATA_DIR/sessions.json` — 세션 id · 프로필 이름 · claude 세션 id(재개 좌표) · cwd · 모델 · 권한 모드 · 추가 폴더.
+- View 상태: 턴 기록과 입력 중인 글은 plugin 이 그린 webview 문서 안에 있다. 증분 갱신은 `webview.eval_js` 로 하고, 문서 전체 교체는 `webview.set_url` 로 한다.
+
+## 생성·갱신·종료
+
+- 생성: 탭 만들기(preset 칸 `session_id` · `agent` · `cwd` · `model` · `name` · `prompt`) 또는 `tasty agent-session start`. 세션이 없으면 시작 폼을 그린다.
+- 시작: `claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --session-id <id>` 에 프로필과 폼 값을 붙인다. 대화 탭에서 띄운 세션은 `--permission-prompt-tool stdio` 로 권한 확인을 탭이 받는다.
+- 턴: stdin 에 `user` 메시지를 쓰고 `result` 줄에서 턴을 닫는다. 취소는 `control_request{subtype: interrupt}` 다.
+- 재개: 멈춘 세션에 턴을 보내면 `--resume <claude 세션 id>` 로 다시 띄운다. `/clear` 뒤 claude 가 새 세션 id 를 내면 그것을 좌표로 바꿔 적는다.
+- 추가 폴더: 바뀌면 자식을 내리고 `--resume` 으로 다시 띄운다(대화는 그대로). 턴 중에는 거절한다.
+- 종료: 탭을 닫으면 그 세션의 자식을 내린다. 기록은 남아 다시 이을 수 있다.
+
+## 저장·복원
+
+- 저장: 탭 스냅샷에 세션 id 와 턴 기록 일부, 게이트 상태를 싣는다. 세션 기록은 plugin 데이터 폴더에 따로 남는다.
+- 복원: 탭이 복원되면 같은 세션 id 로 다시 잇는다. 자식은 첫 턴에 `--resume` 으로 뜬다.
+- 실패: 세션 기록이 없으면 시작 폼을 그린다.
+
+## IPC·CLI
+
+네임스페이스는 `agent_session.*`, CLI 는 `tasty agent-session <명령>` 이다. 탭을 고르는 명령은 `--surface` 를 생략하면 호출자의 `TASTY_SURFACE_ID` 를 쓴다.
+
+- 세션: `start` · `tell` · `abort` · `sleep` · `status` · `output` · `watch` · `broadcast` · `delete` · `list` · `clear` · `add-dir` · `remove-dir`
+- 탭 연결: `link-add` · `link-of` · `link-remove` · `link-siblings` · `link-list` · `sync`
+- 대화 탭: `sync-compact` · `gate`
+- 프로필: `profile-list` · `profile-show --name` · `profile-set --name --json` · `profile-remove --name`
+
+`tell` 은 답을 응답에 싣고 최대 2분 기다린다. 더 긴 턴은 완료 전략 `agent-session-tell-wait` 가 `status` 의 `turn` 칸으로 끝을 잡는다.
+
+## headless·원격 제약
+
+kind 는 헤드리스에서도 등록된다(webview kind 공통 규칙, [작업 영역](../../features/work-area/index.md#surface-종류)). 대화 문서는 GUI WebView 에서만 그려진다. `webview.eval_js` 는 GUI 빌드에서만 실행된다.
+
+## 검증 기준
+
+- Given 프로필 폴더가 비어 있다 When `tasty agent-session profile-list` Then 기본 프로필 `claude` 하나가 `builtin: true` 로 온다.
+- Given 프로필 `work` 에 `model` 과 `env` 가 있다 When 그 프로필로 세션을 시작한다 Then claude 인자에 `--model` 이 붙고 자식 환경에 그 `env` 가 들어간다.
+- Given 세션이 멈춰 있다 When 대화 탭에서 말을 보낸다 Then `--resume` 으로 다시 떠 이전 대화를 이어 답한다.
+- Given 턴이 도는 중이다 When 중지 단추를 누른다 Then 자식에 interrupt 가 가고 세션은 살아 다음 말을 받는다.
+- Given 권한 확인이 필요한 도구를 claude 가 쓰려 한다 When 탭의 허용 단추를 누른다 Then 그 도구가 실행되고 턴이 이어진다.
+
+## 화면
+
+### 트리거
+
+탭 만들기 메뉴의 agent session 항목 · `tasty agent-session start` · 탭 복원.
+
+### UI 요소 인벤토리
+
+- 시작 폼: 프로필 선택(kind 로 묶음) · 작업 폴더(폴더 찾기 단추) · 모델(별칭 · 직접 입력) · 권한 모드 · 이름 · 첫 말 · 이어 붙을 기존 세션 목록(검색 · 선택 삭제 · 새로고침).
+- 대화 화면: 턴 기록 · 입력칸(Enter 보내기 · Alt+Enter 게이트 켜고 보내기) · 중지 단추 · 물음 카드(허용 · 거절 · 선택지) · 하위 에이전트 패널 · 상태줄.

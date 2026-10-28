@@ -1,0 +1,814 @@
+//! IPC 메서드의 몸통 — `handle_ipc_method` 가 이름으로 골라 부른다.
+//!
+//! 처리기는 plugin 상태를 갖지 않는다. 호스트와 데몬을 인자로 받으므로(`HostCall` ·
+//! `Supervisor`) 시험이 가짜를 넣어 잰다.
+
+use super::*;
+
+/// **어느 세션이 자원을 물고 있고, 어느 것이 재워졌나.**
+///
+/// # 왜 이 표면인가
+///
+/// 그쪽 제품의 목적이 유휴 자원 관리인데, 회수는 **화면에 안 보인다**.
+/// 사용자는 세션이 재워진 줄 모르고 어느 것이 살아 있는지도 모른다.
+///
+/// # state 하나로는 셋을 못 가른다
+///
+/// `stopped` 는 **회수·명시 정지·자식 사망**을 전부 덮는다. 그래서
+/// `reclaimed` 를 함께 봐야 *"우리가 재웠다"* 와 *"죽었다"* 가 갈린다.
+/// 여기서 그 셋을 **미리 접지 않는다** — 원값을 그대로 내고 분류는
+/// 소비자가 한다. 접으면 그쪽이 상태를 늘릴 때 우리가 조용히 틀린다.
+///
+/// ⚠️ **살아 있는 수를 함께 센다.** 목록만 내면 47건 중 2건만 active 인
+/// 상황에서 사람이 그것을 눈으로 세야 한다.
+pub(crate) fn handle_list(sup: &impl Supervisor) -> Result<Value, IpcMethodError> {
+    match sup.list() {
+        Ok((rows, unreadable)) => {
+            let live = rows.iter().filter(|r| r.state == "running").count();
+            let reclaimed = rows.iter().filter(|r| r.reclaimed).count();
+            let sessions: Vec<Value> = rows
+                .iter()
+                .map(|r| {
+                    json!({
+                        "id": r.id,
+                        "state": r.state,
+                        "agent_name": r.agent_name,
+                        "resumable": r.resumable,
+                        "reclaimed": r.reclaimed,
+                        // 원본을 함께 낸다 — 그쪽이 필드를 늘리면 우리 칸이
+                        // 아니라 **여기서** 보인다. 버리면 늘어난 것을
+                        // 아무도 모르고, 그때 이 plugin 을 고칠 계기가 없다.
+                        "raw": r.raw(),
+                    })
+                })
+                .collect();
+            Ok(json!({
+                "store": sup.endpoint(),
+                "total": rows.len(),
+                "running": live,
+                "reclaimed": reclaimed,
+                // **못 읽은 행을 숨기지 않는다** — 0 이 아니면 목록이
+                // 짧아진 것이고, 조용히 빼면 아무도 모른다.
+                "unreadable": unreadable,
+                "sessions": sessions,
+            }))
+        }
+        Err(e) => Err(to_ipc_error(e)),
+    }
+}
+
+/// **세션을 surface 에 잇는다.**
+///
+/// 이으면 그 탭이 어느 supervisor 세션인지 양방향으로 찾을 수 있다 —
+/// 화면에서 세션을 짚고, 세션에서 화면을 짚는다.
+pub(crate) fn handle_link(
+    host: &impl surface_link::HostCall,
+    sup: &impl Supervisor,
+    params: &Value,
+) -> Result<Value, IpcMethodError> {
+    let surface_id = require_surface(params)?;
+    let session = params
+        .get("session_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| IpcMethodError::new(i18n::t("sup.err.need_session_id_full")))?;
+
+    // 존재하지 않는 세션에 이으면 조용히 끊긴 짝이 생긴다 — 먼저 확인한다.
+    // 앞부분만 적었으면 하나뿐일 때 전체 id 로 푼다(탭 만들기와 같은 판정).
+    let (rows, _) = sup.list().map_err(to_ipc_error)?;
+    let session = session_resolve::resolve(&rows, session).map_err(IpcMethodError::new)?;
+    let session = session.as_str();
+
+    surface_link::link(host, surface_id, session)
+        .map_err(|e| IpcMethodError::new(e.to_string()))?;
+    Ok(json!({ "surface_id": surface_id, "session_id": session }))
+}
+
+/// **이 surface 는 어느 세션인가.**
+pub(crate) fn handle_of_surface(
+    host: &impl surface_link::HostCall,
+    params: &Value,
+) -> Result<Value, IpcMethodError> {
+    let surface_id = require_surface(params)?;
+    match surface_link::session_of_surface(host, surface_id) {
+        Ok(session) => Ok(json!({ "surface_id": surface_id, "session_id": session })),
+        // 안 이어진 것은 **결함이 아니다** — 대부분의 surface 가 그렇다.
+        Err(e) => Err(IpcMethodError::new(e.to_string())),
+    }
+}
+
+/// **짝을 끊는다** — 세션도 surface 도 안 건드린다.
+///
+/// tasty 의 `terminal.release` 와 같은 자리다: 관리를 그만두는 길이
+/// 파괴뿐이면 그 탭의 사용자 작업이 함께 죽는다.
+pub(crate) fn handle_unlink(
+    host: &impl surface_link::HostCall,
+    params: &Value,
+) -> Result<Value, IpcMethodError> {
+    let surface_id = require_surface(params)?;
+    surface_link::unlink(host, surface_id).map_err(|e| IpcMethodError::new(e.to_string()))?;
+    Ok(json!({ "surface_id": surface_id, "unlinked": true }))
+}
+
+/// **같은 자리를 쓰는 다른 세션들** — tasty `terminal.parent` 의 이쪽 판본.
+///
+/// 그쪽은 *"누가 띄웠나"* 를 묻지만 우리 세션에는 계층이 없다. 대신 이미
+/// 있는 짝 정보로 답할 수 있는 물음으로 바꿨다 — *"이 세션과 같은
+/// surface 를 쓰는 다른 세션"*. 한 탭에서 세션을 갈아 끼운 이력이 보인다.
+///
+/// 빈 결과가 정상이다 — 대부분의 세션은 형제가 없다.
+pub(crate) fn handle_siblings(
+    host: &impl surface_link::HostCall,
+    params: &Value,
+) -> Result<Value, IpcMethodError> {
+    let session = params
+        .get("session_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| IpcMethodError::new(i18n::t("sup.err.need_session_id")))?;
+    let rows = surface_link::siblings_of_session(host, session)
+        .map_err(|e| IpcMethodError::new(e.to_string()))?;
+    Ok(json!({
+        "session_id": session,
+        "total": rows.len(),
+        "siblings": rows
+            .iter()
+            .map(|(sid, s)| json!({ "surface_id": sid, "session_id": s }))
+            .collect::<Vec<_>>(),
+    }))
+}
+
+/// **이어진 짝 전부.**
+pub(crate) fn handle_links(host: &impl surface_link::HostCall) -> Result<Value, IpcMethodError> {
+    let (pairs, unreadable) =
+        surface_link::surfaces_by_session(host).map_err(|e| IpcMethodError::new(e.to_string()))?;
+    // 자리를 못 읽어도 목록은 낸다 — 이름이 없는 것이 목록을 막을 이유는
+    // 아니다. 그때는 종전처럼 숫자만 나간다.
+    let places = surface_link::places_by_surface(host).unwrap_or_default();
+    let links: Vec<Value> = pairs
+        .iter()
+        .map(|(sid, sess)| {
+            let p = places.get(sid).cloned().unwrap_or_default();
+            json!({
+                "surface_id": sid,
+                "session_id": sess,
+                "tab_name": p.tab_name,
+                "pane_id": p.pane_id,
+                "workspace_id": p.workspace_id,
+                "workspace_name": p.workspace_name,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "total": links.len(),
+        // 못 읽은 항목을 숨기지 않는다 — 0 이 아니면 목록이 짧아진 것이다.
+        "unreadable": unreadable,
+        "links": links,
+    }))
+}
+
+// ────────────────────────────────────────────────────────────────────────
+// surface 를 **기준으로** 세션에 작용한다 — 이 plugin 의 값이 여기서 난다.
+//
+// 세션 id 를 손으로 옮겨 적을 필요가 없다: 지금 보고 있는 탭이 어느 세션인지
+// 이미 `surface.meta` 가 안다. 아래 셋은 전부 *"이 surface 의 세션"* 에 건다.
+// ────────────────────────────────────────────────────────────────────────
+
+/// surface 로 세션을 찾는다 — 안 이어져 있으면 **다음 행동을 말한다**.
+pub(crate) fn session_for(
+    host: &impl surface_link::HostCall,
+    params: &Value,
+) -> Result<(u32, String), IpcMethodError> {
+    let surface_id = require_surface(params)?;
+    // 사유는 그대로 올린다 — `session_of_surface` 가 이미 다음 행동을 말한다.
+    // 여기서 한 번 더 붙이면 같은 문장이 두 번 나온다(실측으로 그랬다).
+    let session = surface_link::session_of_surface(host, surface_id)
+        .map_err(|e| IpcMethodError::new(e.to_string()))?;
+    Ok((surface_id, session))
+}
+
+/// 이 surface 의 세션이 **지금 어떤 상태인가**.
+///
+/// 회수(`reclaimed`)는 화면에 안 드러나는 상태다 — 사용자는 세션이 재워진
+/// 줄 모른 채 답을 기다린다. 그것을 묻는 자리다.
+/// 작업 그래프가 읽는 턴 상태 — 데몬 상태 행에서 정한다.
+///
+/// | 값 | 조건 | 완료 전략 |
+/// |---|---|---|
+/// | `needs_input` | 행에 물음이 있다(protocol 13) — 그동안 `turn_active` 는 참이다 | 끝(사람이 답하면 이어진다) |
+/// | `running` | `turn_active` | 기다림 |
+/// | `exited` | 끝났거나(`finished`) 실패했거나(`failed`) 회수가 아닌 이유로 멈췄다(`stopped`) | 실패 |
+/// | `idle` | 그 밖 — 회수돼 쉬는 세션 포함(다음 말에 되살아난다) | 끝 |
+///
+/// 터미널 claude 의 `tell-wait` 가 hook 이 쓴 `idle`·`needs_input`·`exited` 를 보는 것과 같은 축이다 —
+/// 대화 탭은 hook 없이 데몬 행만으로 낸다.
+pub(crate) fn turn_state(st: &Value) -> &'static str {
+    if st.get("needs_input").is_some_and(|n| !n.is_null()) {
+        return "needs_input";
+    }
+    if st.get("turn_active").and_then(Value::as_bool) == Some(true) {
+        return "running";
+    }
+    let reclaimed = st.get("reclaimed").and_then(Value::as_bool) == Some(true);
+    match st.get("state").and_then(Value::as_str) {
+        Some("finished" | "failed") => "exited",
+        Some("stopped") if !reclaimed => "exited",
+        _ => "idle",
+    }
+}
+
+pub(crate) fn handle_status(
+    host: &impl surface_link::HostCall,
+    sup: &impl Supervisor,
+    params: &Value,
+) -> Result<Value, IpcMethodError> {
+    let (surface_id, session) = session_for(host, params)?;
+    let st = sup
+        .status(&session)
+        .map_err(|e| IpcMethodError::new(e.to_string()))?;
+    // 화면 표시도 함께 낸다 — **세션 상태와 표시가 어긋났는지**를 한 번에
+    // 본다. 둘을 따로 물으면 어긋남이 눈에 안 띈다.
+    let attention = surface_link::attention_of(host, surface_id).ok().flatten();
+    // 턴의 상태를 **최상위 칸**으로도 낸다 — 작업 그래프의 완료 판정(`supervisor-tell-wait`)은
+    // 응답의 최상위 칸만 읽는다([`turn_state`]).
+    let turn = turn_state(&st);
+    Ok(json!({
+        "surface_id": surface_id,
+        "session_id": session,
+        "status": st,
+        "attention": attention,
+        "turn": turn,
+    }))
+}
+
+/// 이 surface 의 세션을 **재운다** — 좌표는 남는다.
+///
+/// 유휴 임계(기본 600초)를 기다리지 않고 **지금** 자원을 놓게 한다.
+/// 회수는 파괴가 아니다: 다음 `tell` 이 자동으로 되살린다.
+pub(crate) fn handle_sleep(
+    host: &impl surface_link::HostCall,
+    sup: &impl Supervisor,
+    params: &Value,
+) -> Result<Value, IpcMethodError> {
+    let (surface_id, session) = session_for(host, params)?;
+    sup.stop(&session)
+        .map_err(|e| IpcMethodError::new(e.to_string()))?;
+    // 화면에 드러낸다. 실패해도 재운 것 자체는 성공이므로 **사유만 싣고
+    // 계속 간다** — 표시를 못 켰다고 회수를 되돌리면 자원이 다시 물린다.
+    let marked = surface_link::mark_reclaimed(host, surface_id);
+    Ok(json!({
+        "surface_id": surface_id,
+        "session_id": session,
+        "slept": true,
+        "marked": marked.is_ok(),
+        "mark_error": marked.err().map(|e| e.to_string()),
+        "note": i18n::t("sup.note.coordinate_kept"),
+    }))
+}
+
+/// 이 surface 의 세션에 **턴을 넣고 답을 받는다**.
+///
+/// 재워 둔 세션이면 그쪽이 자동 재개하므로 여기서 `resume` 을 먼저 부르지
+/// 않는다 — 같은 검사를 두 곳에 두면 한쪽이 죽은 조건이 된다.
+pub(crate) fn handle_tell(
+    host: &impl surface_link::HostCall,
+    sup: &impl Supervisor,
+    params: &Value,
+) -> Result<Value, IpcMethodError> {
+    let (surface_id, session) = session_for(host, params)?;
+    let text = params
+        .get("text")
+        .and_then(Value::as_str)
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| IpcMethodError::new(i18n::t("sup.err.need_text")))?;
+    let out = sup
+        .send_input(&session, text)
+        .map_err(|e| IpcMethodError::new(e.to_string()))?;
+    // 턴이 돌았으면 깨어 있다 — 회수 표시를 거둔다. 안 거두면 하이라이트가 남아
+    // *"아직 재워져 있다"* 고 거짓말한다. 그 턴이 켠 완료 표시는 남긴다(`clear_reclaimed_mark`).
+    let cleared = surface_link::clear_reclaimed_mark(host, surface_id);
+    Ok(json!({
+        "surface_id": surface_id,
+        "session_id": session,
+        "result": out,
+        "cleared": matches!(cleared, Ok(true)),
+    }))
+}
+
+/// 이어진 **모든** surface 의 표시를 실제 세션 상태에 맞춘다.
+///
+/// # 왜 따로 필요한가
+///
+/// `sleep`·`tell` 은 **이 plugin 을 거친** 변화만 안다. 그런데 회수의
+/// 주인공은 **데몬의 유휴 스윕**이다 — 600초가 지나 스스로 재운 것은
+/// 아무도 화면에 안 알린다. 그 간극을 메우는 자리다.
+///
+/// 표시를 켜는 것만큼 **거두는 것**도 한다. 한쪽만 하면 하이라이트가
+/// 쌓이기만 하고, 쌓인 표시는 아무것도 뜻하지 않게 된다.
+///
+/// 회수 표시는 **잠들 때 한 번만** 켠다. `reclaim_marked` 는 이번 잠에 이미 표시를 켠 탭이다 — 매 주기 다시
+/// 켜면, 사용자가 그 탭을 읽어 표시를 지워도 30초 안에 다시 떠서 "읽지 않음" 이 사라지지 않았다
+/// (실측 2026-10-21: 멈춘 세션의 탭 7개에 `needs_input` 이 주기마다 다시 켜졌다). 깨어나면 지운다.
+pub(crate) fn handle_sync(
+    host: &impl surface_link::HostCall,
+    sup: &impl Supervisor,
+    reclaim_marked: &mut std::collections::BTreeSet<u32>,
+) -> Result<Value, IpcMethodError> {
+    let (pairs, unreadable) =
+        surface_link::surfaces_by_session(host).map_err(|e| IpcMethodError::new(e.to_string()))?;
+    let mut marked = Vec::new();
+    let mut cleared = Vec::new();
+    let mut failed = Vec::new();
+
+    for (surface_id, session) in pairs {
+        // 상태를 못 물어본 세션은 **건너뛴다** — 모르는 것을 표시로
+        // 단정하면 거짓이 화면에 남는다.
+        let st = match sup.status(&session) {
+            Ok(v) => v,
+            Err(e) => {
+                failed.push(json!({ "surface_id": surface_id, "reason": e.to_string() }));
+                continue;
+            }
+        };
+        let asleep = st
+            .get("reclaimed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            || st.get("state").and_then(Value::as_str) == Some("stopped");
+
+        // 깨어 있으면 **회수 표시만** 거둔다 — 턴이 끝나 켠 완료 표시는 사용자가 볼 때까지 남는다.
+        // 물음을 기다리는 세션(protocol 13 `needs_input`)의 `needs_input` 표시는 회수 표시가 아니다.
+        if !asleep {
+            reclaim_marked.remove(&surface_id);
+        }
+        let r = if asleep && reclaim_marked.contains(&surface_id) {
+            // 이번 잠에 이미 켰다 — 사용자가 지웠으면 그대로 둔다.
+            continue;
+        } else if asleep {
+            surface_link::mark_reclaimed(host, surface_id).map(|()| {
+                reclaim_marked.insert(surface_id);
+                true
+            })
+        } else if st.get("needs_input").is_some() {
+            Ok(false)
+        } else {
+            surface_link::clear_reclaimed_mark(host, surface_id)
+        };
+        match r {
+            Ok(_) if asleep => marked.push(surface_id),
+            Ok(true) => cleared.push(surface_id),
+            Ok(false) => {}
+            Err(e) => failed.push(json!({ "surface_id": surface_id, "reason": e.to_string() })),
+        }
+    }
+
+    Ok(json!({
+        "marked": marked,
+        "cleared": cleared,
+        "failed": failed,
+        "unreadable_surfaces": unreadable,
+    }))
+}
+
+/// 이 surface 세션의 **도는 턴만 취소한다** — 세션은 살려 둔다.
+///
+/// `sleep` 과 다르다: 저쪽은 프로세스를 놓고, 이쪽은 **답을 그만 기다린다**.
+/// 긴 답이 잘못 가고 있을 때 쓰는 자리다.
+pub(crate) fn handle_abort(
+    host: &impl surface_link::HostCall,
+    sup: &impl Supervisor,
+    params: &Value,
+) -> Result<Value, IpcMethodError> {
+    let (surface_id, session) = session_for(host, params)?;
+    sup.abort(&session)
+        .map_err(|e| IpcMethodError::new(e.to_string()))?;
+    Ok(json!({ "surface_id": surface_id, "session_id": session, "aborted": true }))
+}
+
+/// 세션 레코드를 **지운다 — 되돌릴 수 없다**(2026-09-28).
+///
+/// # 왜 단추가 없나
+///
+/// 좌표가 사라져 **그 대화로 돌아갈 길이 없어진다**. 실수로 누를 수
+/// 있는 자리에 두지 않는다 — 부르려면 의도가 분명해야 한다.
+///
+/// # 왜 `session_for` 를 안 쓰나
+///
+/// 다른 명령은 **surface 에 물린 세션**을 대상으로 하지만, 지우는 것은
+/// 대개 **탭에 없는** 세션이다(탭이 있으면 먼저 닫는다). surface 를
+/// 요구하면 정작 정리해야 할 것을 못 지운다.
+///
+/// 상대는 살아 있는 세션을 거절한다 — 먼저 `agent_session.stop` 한다.
+pub(crate) fn handle_delete(
+    sup: &impl Supervisor,
+    params: &Value,
+) -> Result<Value, IpcMethodError> {
+    let id = params
+        .get("session_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| IpcMethodError::new(i18n::t("sup.err.need_session_id")))?;
+    sup.delete(id)
+        .map_err(|e| IpcMethodError::new(e.to_string()))?;
+    Ok(json!({ "session_id": id, "deleted": true }))
+}
+
+/// 세션을 새로 띄우고 **이 surface 에 바로 잇는다**.
+///
+/// # 왜 한 번에 하나
+///
+/// `spawn` 뒤에 `link` 를 따로 치게 하면 그 사이에 실패할 자리가 생기고,
+/// 그때 세션은 떠 있는데 아무 탭도 그것을 모른다 — **자원만 물린 유령**이다.
+///
+/// 이미 이어져 있으면 **거절한다**. surface 는 세션 하나만 들 수 있어
+/// (`surface.meta` 가 1:1 이다) 덮어쓰면 앞 세션이 조용히 미아가 된다.
+pub(crate) fn handle_start(
+    host: &impl surface_link::HostCall,
+    sup: &impl Supervisor,
+    params: &Value,
+) -> Result<Value, IpcMethodError> {
+    let surface_id = require_surface(params)?;
+    let agent = params
+        .get("agent")
+        .and_then(Value::as_str)
+        .filter(|a| !a.is_empty())
+        .ok_or_else(|| IpcMethodError::new(i18n::t("sup.err.need_agent")))?;
+
+    if let Ok(existing) = surface_link::session_of_surface(host, surface_id) {
+        return Err(IpcMethodError::new(i18n::tn(
+            "sup.err.surface_has_session",
+            &[&surface_id.to_string(), existing.as_str()],
+        )));
+    }
+
+    let cwd = params.get("cwd").and_then(Value::as_str);
+    // 복제(`--copy-of`)는 호출부가 원본 설정을 평평한 칸으로 얹어 둔다(`copy_from::apply_to`).
+    let add_dirs = crate::copy_from::add_dirs_of(params);
+    let sess = sup
+        .spawn(&supervisor::SpawnOpts {
+            agent,
+            cwd,
+            model: params.get("model").and_then(Value::as_str),
+            add_dirs: &add_dirs,
+            permission_mode: params.get("permission_mode").and_then(Value::as_str),
+            // 이 surface 의 대화 탭이 물음에 답한다(`prompts`) — 데몬이 protocol 13 일 때만 실린다.
+            permission_prompts: true,
+            ..Default::default()
+        })
+        .map_err(|e| IpcMethodError::new(e.to_string()))?;
+    let id = sess.get("id").and_then(Value::as_str).ok_or_else(|| {
+        IpcMethodError::new(i18n::t1("sup.err.spawned_without_id", &sess.to_string()))
+    })?;
+
+    // 못 이으면 **띄운 것을 되돌린다** — 이어지지 않은 세션은 아무도 못 찾고
+    // 자원만 문다.
+    if let Err(e) = surface_link::link(host, surface_id, id) {
+        // 되돌리기의 실패는 삼킨다 — 이미 오류를 내는 길이고, 여기서 또
+        // 실패하면 원래 사유(잇지 못했다)가 덜 중요한 것에 가린다.
+        let _ = sup.stop(id);
+        return Err(IpcMethodError::new(i18n::tn(
+            "sup.err.spawn_link_rolled_back",
+            &[id, &e.to_string()],
+        )));
+    }
+    Ok(json!({ "surface_id": surface_id, "session_id": id, "session": sess }))
+}
+
+/// 프로필 이름 인자 — 비었거나 파일 이름이 될 수 없으면 거절한다.
+fn profile_name(params: &Value) -> Result<&str, IpcMethodError> {
+    let name = params
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|n| !n.is_empty())
+        .ok_or_else(|| IpcMethodError::new(i18n::t("sup.profile.need_name")))?;
+    if !agents::valid_name(name) {
+        return Err(IpcMethodError::new(i18n::t1("sup.profile.bad_name", name)));
+    }
+    Ok(name)
+}
+
+/// 프로필 폴더 — plugin 데이터 폴더가 없으면 쓰기를 거절한다.
+fn profile_dir() -> Result<std::path::PathBuf, IpcMethodError> {
+    agents::default_dir().ok_or_else(|| IpcMethodError::new(i18n::t("sup.profile.no_dir")))
+}
+
+fn profile_json(p: &agents::AgentProfile) -> Value {
+    let mut v = p.to_json();
+    v["name"] = Value::String(p.name.clone());
+    v
+}
+
+/// 프로필 명부 — 폴더가 비었으면 기본 프로필 하나가 온다(`builtin: true`).
+pub(crate) fn handle_profile_list(sup: &impl Supervisor) -> Result<Value, IpcMethodError> {
+    let all = sup.agent_list().map_err(to_ipc_error)?;
+    let dir = agents::default_dir();
+    let saved = |name: &str| {
+        dir.as_ref()
+            .is_some_and(|d| d.join(format!("{name}.json")).is_file())
+    };
+    let profiles: Vec<Value> = all
+        .iter()
+        .map(|p| {
+            let mut v = profile_json(p);
+            v["builtin"] = Value::Bool(!saved(&p.name));
+            v
+        })
+        .collect();
+    Ok(json!({
+        "dir": dir.map(|d| d.display().to_string()),
+        "profiles": profiles,
+    }))
+}
+
+pub(crate) fn handle_profile_show(
+    sup: &impl Supervisor,
+    params: &Value,
+) -> Result<Value, IpcMethodError> {
+    let name = profile_name(params)?;
+    sup.agent_list()
+        .map_err(to_ipc_error)?
+        .iter()
+        .find(|p| p.name == name)
+        .map(profile_json)
+        .ok_or_else(|| IpcMethodError::new(i18n::t1("sup.err.unknown_profile", name)))
+}
+
+/// 프로필을 통째로 쓴다 — `json` 은 프로필 파일 본문(칸은 [`agents`] 머리글)이다.
+pub(crate) fn handle_profile_set(params: &Value) -> Result<Value, IpcMethodError> {
+    let name = profile_name(params)?;
+    let body = params
+        .get("json")
+        .and_then(Value::as_str)
+        .ok_or_else(|| IpcMethodError::new(i18n::t("sup.profile.need_json")))?;
+    let v: Value = serde_json::from_str(body)
+        .map_err(|e| IpcMethodError::new(i18n::t1("sup.profile.bad_json", &e.to_string())))?;
+    let p = agents::AgentProfile::from_json(name, &v).map_err(IpcMethodError::new)?;
+    if p.kind != "claude" {
+        return Err(IpcMethodError::new(i18n::t1(
+            "sup.err.kind_unsupported",
+            &p.kind,
+        )));
+    }
+    if let Some(m) = p.permission_mode.as_deref()
+        && !crate::local::PERMISSION_MODES.contains(&m)
+    {
+        return Err(IpcMethodError::new(i18n::t1(
+            "sup.err.bad_permission_mode",
+            m,
+        )));
+    }
+    let path = agents::save(&profile_dir()?, &p).map_err(IpcMethodError::new)?;
+    Ok(json!({ "saved": path.display().to_string(), "profile": profile_json(&p) }))
+}
+
+pub(crate) fn handle_profile_remove(params: &Value) -> Result<Value, IpcMethodError> {
+    let name = profile_name(params)?;
+    agents::remove(&profile_dir()?, name).map_err(IpcMethodError::new)?;
+    Ok(json!({ "removed": name }))
+}
+
+/// 같은 agent 로 띄운 세션 **전부**에 같은 입력을 보낸다.
+///
+/// tasty 의 `terminal.broadcast` 는 *부모의 자식들*을 고르지만 우리 세션에는
+/// 부모가 없다 — **agent 이름으로 고른다**(같은 프로필로 띄운 것이 한 묶음).
+/// `agent` 를 생략하면 살아 있는 전부다.
+///
+/// **일부 실패가 전체를 취소하지 않는다** — `sent`·`failed` 를 나눠 낸다.
+pub(crate) fn handle_broadcast(
+    sup: &impl Supervisor,
+    params: &Value,
+) -> Result<Value, IpcMethodError> {
+    // **host 를 안 받는다** — 대상이 agent 이름이라 어느 탭에서 불러도
+    // 같다. 인터페이스로 묶으면서 **안 쓰는 인자가 드러났다**(종전에는
+    // `let _ = host` 로 받아만 두고 있었다).
+    let text = params
+        .get("text")
+        .and_then(Value::as_str)
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| IpcMethodError::new(i18n::t("sup.err.need_text")))?;
+    let agent = params.get("agent").and_then(Value::as_str);
+    let out = sup
+        .broadcast(text, agent)
+        .map_err(|e| IpcMethodError::new(e.to_string()))?;
+    Ok(out)
+}
+
+/// 이 surface 세션의 턴을 **지켜본다** — 이벤트를 모아서 낸다.
+///
+/// `tell` 은 답만 주고 중간을 안 보여 준다. 다른 곳에서 들어간 턴이 지금
+/// 무엇을 하고 있는지는 이 길로만 보인다.
+///
+/// 이 plugin 의 `tell` 이 넣은 턴도 지켜볼 수 있다 — `tell` 은 답을 미루고 곧바로
+/// 루프를 비운다(실측 2026-10-13: 20 초 턴의 `tell` 2 초 뒤 `watch` 가 `started` 부터
+/// 이벤트 12 개를 받았다). 반대로 **`watch` 는 루프를 점유한다** — 도는 동안
+/// (최대 `seconds`) 이 plugin 의 다른 호출은 줄을 선다(같은 실측: `links` 가 9 초 기다렸다).
+///
+/// 회수는 이 채널에 **안 온다**(실측) — 그것은 `sync` 몫이다.
+pub(crate) fn handle_watch(
+    host: &impl surface_link::HostCall,
+    sup: &impl Supervisor,
+    params: &Value,
+) -> Result<Value, IpcMethodError> {
+    let (surface_id, session) = session_for(host, params)?;
+    // 한도가 없으면 plugin 호출이 영영 안 돌아온다. 기본은 한 턴이다.
+    let max = params
+        .get("max_events")
+        .and_then(Value::as_u64)
+        .map_or(200, |v| v.clamp(1, 2000) as usize);
+    let until_finished = params
+        .get("until_finished")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+
+    // 호스트 ping(15초)보다 **넉넉히 짧게**. 길게 잡으면 그 동안 이 plugin 의
+    // 다른 명령이 전부 막히고, 60초를 넘기면 호스트가 죽인다(실측).
+    let budget = std::time::Duration::from_secs(
+        params
+            .get("seconds")
+            .and_then(Value::as_u64)
+            .unwrap_or(5)
+            .clamp(1, 10),
+    );
+    let (events, finished) = sup
+        .watch(&session, max, until_finished, budget)
+        .map_err(|e| IpcMethodError::new(e.to_string()))?;
+    Ok(json!({
+        "surface_id": surface_id,
+        "session_id": session,
+        "count": events.len(),
+        // 셋을 **가른다** — 턴이 끝난 것 · 한도에 걸린 것 · 시간이 다 된 것.
+        // 뭉뚱그리면 잘린 목록을 완결로 읽는다.
+        "finished": finished,
+        "hit_limit": events.len() >= max,
+        "events": events,
+    }))
+}
+
+/// 이 surface 세션이 **최근에 무슨 말을 했나** — 구독 전 것도 보인다.
+///
+/// `watch` 와 다른 축이다: 저쪽은 **지금부터** 흐르는 것을 보고, 이것은
+/// **이미 지나간 것**을 당긴다. 탭을 열어 두지 않았어도 답한다.
+///
+/// 재워진 세션도 답한다 — *"무슨 말을 하다 잠들었나"* 를 볼 수 있다.
+pub(crate) fn handle_output(
+    host: &impl surface_link::HostCall,
+    sup: &impl Supervisor,
+    params: &Value,
+) -> Result<Value, IpcMethodError> {
+    let (surface_id, session) = session_for(host, params)?;
+    let lines = params
+        .get("lines")
+        .and_then(Value::as_u64)
+        .map(|v| v.clamp(1, 1000) as usize);
+    let tail = sup
+        .output(&session, lines)
+        .map_err(|e| IpcMethodError::new(e.to_string()))?;
+    Ok(json!({ "surface_id": surface_id, "session_id": session, "output": tail }))
+}
+
+/// 고른 세션을 지운다 — **하나가 실패해도 나머지를 보낸다**.
+///
+/// `broadcast` 와 같은 축이다. 중간에 멈추면 사용자는 **어디까지
+/// 지워졌는지 모른다** — 되돌릴 수 없는 조작이라 그 모름이 특히 나쁘다.
+///
+/// 돌려주는 값은 `(성공, 실패)`.
+pub(crate) fn delete_sessions(sup: &impl supervisor::Supervisor, ids: &[String]) -> (usize, usize) {
+    let (mut done, mut failed) = (0usize, 0usize);
+    for id in ids {
+        match sup.delete(id) {
+            Ok(()) => {
+                done += 1;
+                tracing::info!("[agent_session] 세션 삭제 {id}");
+            }
+            // 실패를 삼키지 않는다 — 목록에서 사라지지 않은 이유가
+            // 로그에만 남아도, 없는 것보다는 갈린다.
+            Err(e) => {
+                failed += 1;
+                tracing::warn!("[agent_session] 세션 {id} 삭제 실패: {e}");
+            }
+        }
+    }
+    if ids.len() > 1 {
+        tracing::info!("[agent_session] 일괄 삭제 {done}건 성공 · {failed}건 실패");
+    }
+    (done, failed)
+}
+
+/// 세션이 **자기 자리**를 알게 하는 첫 턴 문면.
+///
+/// 쉘 surface 는 PTY env 로 받는다(`TASTY_SURFACE_ID` 등 — `tasty-terminal`
+/// 이 꽂는다). 이 세션은 **데몬이** 띄우므로 그 경로가 없고, 데몬의
+/// `session.spawn` 에는 `env` 가 아예 없다(실측). 그래서 같은 사실을
+/// **문면으로** 준다.
+///
+/// ⚠️ **없는 것을 적지 않는다.** 바이너리 경로·포트처럼 이 플러그인이
+/// 확신할 수 없는 값은 빼고, 에이전트가 `tasty` 로 직접 물어보게 한다 —
+/// 틀린 경로를 적어 주면 그것을 믿고 쓰다 실패한다.
+pub(crate) fn session_brief(
+    surface_id: u32,
+    session_id: &str,
+    agent: &str,
+    cwd: Option<&str>,
+) -> String {
+    let t = crate::i18n::t;
+    let t1 = crate::i18n::t1;
+    let mut lines = vec![
+        t("sup.brief.intro"),
+        t1("sup.brief.surface", &surface_id.to_string()),
+        t1("sup.brief.session", session_id),
+        t1("sup.brief.agent", agent),
+    ];
+    if let Some(c) = cwd {
+        lines.push(t1("sup.brief.cwd", c));
+    }
+    format!("{}\n\n{}\n", lines.join("\n"), t("sup.brief.outro"))
+}
+
+/// 이 말이 탭이 숨겨 보낸 안내([`session_brief`])인가 — 대화 기록을 되읽을 때 거른다.
+///
+/// 로케일이 바뀌어도 알아보도록 문면이 아니라 세 언어에 공통인 표지를 본다: 첫 줄이 `[tasty] ` 로
+/// 시작하고 `agent-session` 을 담는다(`sup.brief.intro`). 안 거르면 숨긴 턴이 이전 대화로 보인다
+/// (실측 2026-10-21: 복원 · 이어받기 뒤 첫 턴에 안내문과 그 답이 떴다).
+pub(crate) fn is_brief(sent: &str) -> bool {
+    let first = sent.lines().next().unwrap_or_default();
+    first.starts_with("[tasty] ") && first.contains("agent-session")
+}
+
+#[cfg(test)]
+mod brief_marker_tests {
+    use super::*;
+
+    /// 세 로케일의 실제 안내문이 모두 표지에 걸리고, 보통 말은 안 걸린다.
+    #[test]
+    fn every_locale_brief_is_recognized() {
+        for body in [
+            include_str!("../lang/en.toml"),
+            include_str!("../lang/ko.toml"),
+            include_str!("../lang/ja.toml"),
+        ] {
+            let sec = body
+                .split("[sup.brief]")
+                .nth(1)
+                .expect("[sup.brief] 절이 없다");
+            let intro = sec
+                .lines()
+                .find_map(|l| l.strip_prefix("intro = \""))
+                .and_then(|l| l.strip_suffix('"'))
+                .expect("intro 가 없다");
+            assert!(
+                is_brief(&format!("{intro}\n- x")),
+                "안내문을 못 알아본다: {intro}"
+            );
+        }
+        assert!(is_brief(&session_brief(7, "s", "cc", None)));
+        assert!(!is_brief("[tasty] 다른 이야기"));
+        assert!(!is_brief("agent-session 탭에 대해 묻는다"));
+    }
+}
+
+#[cfg(test)]
+mod turn_state_tests {
+    use super::turn_state;
+    use serde_json::json;
+
+    #[test]
+    fn the_turn_state_covers_question_run_exit_and_idle() {
+        // U-G2
+        assert_eq!(
+            turn_state(&json!({"turn_active": true, "needs_input": {"request_id": "r"}})),
+            "needs_input"
+        );
+        assert_eq!(
+            turn_state(&json!({"turn_active": true, "needs_input": null})),
+            "running"
+        );
+        assert_eq!(
+            turn_state(&json!({"state": "stopped", "reclaimed": false})),
+            "exited"
+        );
+        assert_eq!(turn_state(&json!({"state": "failed"})), "exited");
+        assert_eq!(turn_state(&json!({"state": "finished"})), "exited");
+        assert_eq!(
+            turn_state(&json!({"state": "stopped", "reclaimed": true})),
+            "idle",
+            "회수는 쉬는 것이다"
+        );
+        assert_eq!(
+            turn_state(&json!({"state": "running", "turn_active": false})),
+            "idle"
+        );
+    }
+
+    /// 매니페스트의 완료 전략이 위 값을 끝·실패로 나눈다 — 한쪽만 바뀌면 노드가 안 끝나거나 실패를 성공으로 친다.
+    #[test]
+    fn the_manifest_strategy_ends_on_question_and_fails_on_exit() {
+        let m = include_str!("../tasty-plugin.toml");
+        let spec = m
+            .split("id = \"agent-session-tell-wait\"")
+            .nth(1)
+            .expect("전략");
+        let spec = spec.split("[[contributes.cli]]").next().unwrap_or_default();
+        assert!(spec.contains(r#"terminal_states = ["idle", "needs_input"]"#));
+        assert!(spec.contains(r#"failure_states = ["exited"]"#));
+    }
+}

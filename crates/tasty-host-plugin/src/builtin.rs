@@ -71,6 +71,11 @@ pub(crate) const BUILTINS: &[BuiltinSpec] = &[
         crate_dir: "tasty-plugin-agent-stream",
         bin_name: "tasty-plugin-agent-stream.exe",
     },
+    BuiltinSpec {
+        id: "com.tasty.agent-session",
+        crate_dir: "tasty-plugin-agent-session",
+        bin_name: "tasty-plugin-agent-session.exe",
+    },
 ];
 
 #[cfg(not(windows))]
@@ -119,6 +124,11 @@ pub(crate) const BUILTINS: &[BuiltinSpec] = &[
         id: "com.tasty.agent-stream",
         crate_dir: "tasty-plugin-agent-stream",
         bin_name: "tasty-plugin-agent-stream",
+    },
+    BuiltinSpec {
+        id: "com.tasty.agent-session",
+        crate_dir: "tasty-plugin-agent-session",
+        bin_name: "tasty-plugin-agent-session",
     },
 ];
 

@@ -14,6 +14,71 @@ const LANGS: &[&str] = &tasty_i18n::BUILTIN_CODES;
 
 /// 영어와 같은 값이 필요한 키·언어·사유다. 기호·약어 등 형태로 인정하는 값은 따로 등록하지 않는다.
 const SAME_AS_ENGLISH_ALLOWLIST: &[(&str, &[&str], &str)] = &[
+    (
+        "sup.line.cc",
+        &["ko", "ja"],
+        "statusline 축약 라벨 — Claude Code statusline 표기를 그대로 쓴다",
+    ),
+    (
+        "sup.line.cost",
+        &["ko", "ja"],
+        "statusline 축약 라벨 — Claude Code statusline 표기를 그대로 쓴다",
+    ),
+    (
+        "sup.line.five",
+        &["ko", "ja"],
+        "statusline 축약 라벨 — Claude Code statusline 표기를 그대로 쓴다",
+    ),
+    (
+        "sup.line.lat",
+        &["ko", "ja"],
+        "statusline 축약 라벨 — Claude Code statusline 표기를 그대로 쓴다",
+    ),
+    (
+        "sup.line.mem",
+        &["ko", "ja"],
+        "statusline 축약 라벨 — Claude Code statusline 표기를 그대로 쓴다",
+    ),
+    (
+        "sup.line.plugin",
+        &["ko", "ja"],
+        "statusline 축약 라벨 — Claude Code statusline 표기를 그대로 쓴다",
+    ),
+    (
+        "sup.line.sess",
+        &["ko", "ja"],
+        "statusline 축약 라벨 — Claude Code statusline 표기를 그대로 쓴다",
+    ),
+    (
+        "sup.line.seven",
+        &["ko", "ja"],
+        "statusline 축약 라벨 — Claude Code statusline 표기를 그대로 쓴다",
+    ),
+    (
+        "sup.line.style",
+        &["ko", "ja"],
+        "statusline 축약 라벨 — Claude Code statusline 표기를 그대로 쓴다",
+    ),
+    (
+        "sup.line.surface",
+        &["ko", "ja"],
+        "statusline 축약 라벨 — Claude Code statusline 표기를 그대로 쓴다",
+    ),
+    (
+        "sup.line.total",
+        &["ko", "ja"],
+        "statusline 축약 라벨 — Claude Code statusline 표기를 그대로 쓴다",
+    ),
+    (
+        "sup.line.turns",
+        &["ko", "ja"],
+        "statusline 축약 라벨 — Claude Code statusline 표기를 그대로 쓴다",
+    ),
+    (
+        "sup.line.up",
+        &["ko", "ja"],
+        "statusline 축약 라벨 — Claude Code statusline 표기를 그대로 쓴다",
+    ),
     ("settings.number.unit_pt", &["ko", "ja"], "단위 기호"),
     ("settings.number.unit_s", &["ko", "ja"], "단위 기호"),
     (

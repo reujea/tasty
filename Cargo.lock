@@ -6422,6 +6422,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tasty-plugin-agent-session"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tasty-plugin-sdk",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "tasty-plugin-agent-stream"
 version = "0.1.166"
 dependencies = [
