@@ -454,4 +454,4 @@ denied = "The user denied this"
 [sup.default]
 gate_prompt = "Before ending the turn, check: 1) Does the result actually meet what was asked, rather than only the easy part? 2) If you changed code or settings, did you actually verify it (build, test, run) instead of assuming it works? 3) Is follow-up work left? If so, say what it is; if not, say so. Only if all three are truly met, include exactly this string somewhere in your answer: [[TASTY-CHECKLIST-DONE]] Otherwise keep working."
 sync_prompt = "project sync"
-compact_prompt = "Keep in-progress work, next steps and identifiers (paths, IDs, numbers) from the resume-point document verbatim, and summarize the exploration."
+compact_prompt = "Keep in-progress work, next steps and identifiers (paths, IDs, numbers) from the resume-point document verbatim, and summarize the exploration. Write the summary in English, the language of this sentence."

@@ -303,4 +303,25 @@ mod tests {
             }
         }
     }
+
+    /// compact 문구가 **요약 언어를 못박는가**. 한국어 문구로 compact 해도
+    /// 요약이 영어로 나온 사례가 있다 — 문구가 언어를 말하지 않으면 모델은
+    /// 대화 일부(도구 출력·코드)의 언어를 따라간다.
+    #[test]
+    fn the_compact_prompt_names_the_summary_language() {
+        for (locale, body, phrase) in [
+            ("ko", include_str!("../lang/ko.toml"), "같은 한국어로 쓴다"),
+            ("en", include_str!("../lang/en.toml"), "in English"),
+            ("ja", include_str!("../lang/ja.toml"), "同じ日本語で書く"),
+        ] {
+            let line = body
+                .lines()
+                .find(|l| l.starts_with("compact_prompt ="))
+                .unwrap_or_else(|| panic!("{locale}.toml 에 compact_prompt 가 없다"));
+            assert!(
+                line.contains(phrase),
+                "{locale}.toml compact_prompt 에 요약 언어 지시({phrase})가 없다: {line}"
+            );
+        }
+    }
 }
