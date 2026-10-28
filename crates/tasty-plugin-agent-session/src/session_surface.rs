@@ -96,6 +96,8 @@ pub struct Attachable {
     /// 이름은 데몬 행의 `name`, 없으면 대화 기록의 이름 줄(`session_info::fill_names`).
     pub agent_session_id: Option<String>,
     pub agent_session_name: Option<String>,
+    /// 남은 일 — 결정 대기 · 미커밋 · 마지막 활동(`remaining`).
+    pub remaining: crate::remaining::Remaining,
 }
 
 /// 한 턴 — 사람이 넣은 것과 에이전트가 답한 것.
@@ -1524,6 +1526,7 @@ mod tests {
             taken_by: None,
             agent_session_id: None,
             agent_session_name: None,
+            remaining: Default::default(),
         };
         let h = render_start(&[], std::slice::from_ref(&a), &[], "", None);
         let script = h.split("<script").nth(1).expect("스크립트가 없다");
@@ -1581,6 +1584,7 @@ mod tests {
             taken_by: None,
             agent_session_id: None,
             agent_session_name: None,
+            remaining: Default::default(),
         };
         let h = render_start(&[], std::slice::from_ref(&a), &[], "", None);
         // 표의 id 칸에 통째로 있어야 한다(링크 href 말고 **본문**에).
@@ -1603,6 +1607,7 @@ mod tests {
             taken_by: None,
             agent_session_id: None,
             agent_session_name: None,
+            remaining: Default::default(),
         };
         let h = render_start(&[], std::slice::from_ref(&a), &[], "", None);
         let css = h.split("<style").nth(1).expect("CSS 가 없다");
@@ -1674,12 +1679,14 @@ mod tests {
             taken_by: Some(7),
             agent_session_id: None,
             agent_session_name: None,
+            remaining: Default::default(),
         };
         let free = Attachable {
             id: "free-2".into(),
             taken_by: None,
             agent_session_id: None,
             agent_session_name: None,
+            remaining: Default::default(),
             ..taken.clone()
         };
         let h = render_start(&[], &[taken, free], &[], "", None);
@@ -1716,6 +1723,7 @@ mod tests {
             taken_by: None,
             agent_session_id: None,
             agent_session_name: None,
+            remaining: Default::default(),
         };
         let h = render_start(&[], std::slice::from_ref(&a), &[], "", None);
         assert!(h.contains(r##"id="refresh""##), "새로고침 단추가 없다");
@@ -2662,6 +2670,7 @@ mod start_form_tests {
             taken_by: None,
             agent_session_id: None,
             agent_session_name: None,
+            remaining: Default::default(),
         }
     }
 
@@ -2750,6 +2759,7 @@ mod start_form_tests {
                 taken_by: None,
                 agent_session_id: None,
                 agent_session_name: None,
+                remaining: Default::default(),
             })
             .collect()
     }
@@ -2941,6 +2951,7 @@ mod start_form_tests {
             taken_by: None,
             agent_session_id: None,
             agent_session_name: None,
+            remaining: Default::default(),
         };
         let h = render_start(&[], std::slice::from_ref(&a), &[], "", None);
 
@@ -2980,6 +2991,7 @@ mod start_form_tests {
             taken_by: None,
             agent_session_id: None,
             agent_session_name: None,
+            remaining: Default::default(),
         };
         let running = render_start(&[], &[mk("running")], &[], "", None);
         let stopped = render_start(&[], &[mk("stopped")], &[], "", None);
@@ -3323,7 +3335,7 @@ mod start_form_tests {
         );
     }
 
-    /// 행의 칸 순서 — 상태 · 프로필 · 폴더 · supervisor id · 에이전트 세션 id(이름) · 붙기/삭제(한 칸).
+    /// 행의 칸 순서 — 상태 · 프로필 · 폴더 · 남은 일 · supervisor id · 에이전트 세션 id(이름) · 붙기/삭제(한 칸).
     #[test]
     fn a_row_shows_the_agent_session_and_one_action_cell() {
         let a = Attachable {
@@ -3335,6 +3347,7 @@ mod start_form_tests {
             taken_by: None,
             agent_session_id: Some("conv-2222".into()),
             agent_session_name: Some("ideabank-33".into()),
+            remaining: Default::default(),
         };
         let h = render_start(&[], std::slice::from_ref(&a), &[], "", None);
         let row = h
@@ -3348,7 +3361,7 @@ mod start_form_tests {
         };
         assert!(at("dev") < at("/w/proj") && at("/w/proj") < at("sup-1111"));
         assert!(at("sup-1111") < at("conv-2222") && at("conv-2222") < at("(ideabank-33)"));
-        assert_eq!(row.matches("<td").count(), 7, "칸 수가 다르다: {row}");
+        assert_eq!(row.matches("<td").count(), 8, "칸 수가 다르다: {row}");
         let acts = &row[at(r#"<td class="acts">"#)..];
         assert!(
             acts.contains("agent-attach=1") && acts.contains("agent-del=1"),
@@ -3362,6 +3375,7 @@ mod start_form_tests {
         // 이름을 모르면 id 만, id 도 없으면 `-`.
         let bare = Attachable {
             agent_session_name: None,
+            remaining: Default::default(),
             ..a.clone()
         };
         let h = render_start(&[], std::slice::from_ref(&bare), &[], "", None);
@@ -3420,6 +3434,27 @@ mod start_form_tests {
         assert!(h.contains("도는 중"));
         assert!(h.contains("재워짐"));
         assert!(h.contains("failed"), "죽은 것의 사유가 사라졌다");
+    }
+
+    /// 목록 한 줄에 **남은 일**이 보인다 — 결정 대기 · 응답 대기 · 미커밋 · 마지막 활동.
+    #[test]
+    fn the_list_shows_what_is_left_per_session() {
+        let mut busy = att("a1", "stopped", false);
+        busy.remaining = crate::remaining::Remaining {
+            questions: Some(2),
+            asking: true,
+            dirty: Some(3),
+            idle_secs: Some(7200),
+        };
+        let h = render_start(&[], &[busy, att("b2", "stopped", false)], &[], "", None);
+        for want in ["결정 2", "응답 대기", "미커밋 3", "2시간 전"] {
+            assert!(h.contains(want), "{want} 가 목록에 없다");
+        }
+        assert_eq!(
+            h.matches(r#"<td class="rem">"#).count(),
+            2,
+            "모르는 행도 칸은 낸다(`-`) — 칸이 빠지면 열이 어긋난다"
+        );
     }
 
     /// 붙을 것이 없으면 **그렇다고 적는다** — 빈 표를 주지 않는다.
@@ -3695,6 +3730,7 @@ mod spec_conformance {
             taken_by: None,
             agent_session_id: None,
             agent_session_name: None,
+            remaining: Default::default(),
         };
         let h = render_start(&[], &[att], &[], "", None);
         assert!(h.contains("이미 있는 세션에 붙기"), "그 절이 없다");

@@ -45,6 +45,7 @@ mod models;
 mod overdue;
 mod own_turns;
 mod prompts;
+mod remaining;
 mod retry_429;
 mod send_queue;
 mod session_info;
@@ -1903,6 +1904,7 @@ mod user_scenarios {
             taken_by: None,
             agent_session_id: None,
             agent_session_name: None,
+            remaining: Default::default(),
         };
         let form = session_surface::render_start(&[], std::slice::from_ref(&att), &[], "", None);
 

@@ -200,6 +200,7 @@ pub fn pick_for_form(
             taken_by: taken.get(&r.id).copied(),
             agent_session_id: r.agent_session_id().map(str::to_string),
             agent_session_name: crate::session_info::name_of_row(r.raw()),
+            remaining: crate::remaining::of_row(r.cwd(), r.raw()),
         })
         .collect();
     (agents, all)

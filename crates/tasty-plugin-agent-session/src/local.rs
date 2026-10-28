@@ -403,6 +403,10 @@ fn view(inner: &Inner) -> Value {
             o.insert(k.into(), Value::String(s.clone()));
         }
     }
+    // 마지막 이벤트 뒤 지난 초 — 세션 목록의 "마지막 활동"(`remaining`).
+    if let Some(t) = inner.last_event {
+        o.insert("idle_secs".into(), json!(t.elapsed().as_secs()));
+    }
     if inner.turn_active
         && let Some(t) = inner.last_event
     {

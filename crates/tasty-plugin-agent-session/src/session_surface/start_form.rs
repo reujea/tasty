@@ -156,6 +156,7 @@ pub fn render_start_with(
  /* 시작 실패 — 폼 위에 남긴다. 사용자가 무엇이 잘못됐는지 알아야 한다. */
  .start-err{background:#2a1f21;border:1px solid #5a3438;color:#e06c75;
             border-radius:4px;padding:9px 12px;margin:12px 0}
+ .rem{color:#d8a33c;white-space:nowrap}
 </style>
 "##,
     );
@@ -793,6 +794,7 @@ document.addEventListener('click',function(e){{
             h.push_str(&format!(
                 r##"<tr data-k="{}"><td>{}</td><td><span class="dot {cls}"></span>{}</td>
                     <td class="mono">{}</td><td class="path">{}</td>
+                    <td class="rem">{}</td>
                     <td class="mono">{}</td>
                     <td class="mono">{}</td>
                     <td class="acts">{} {}</td></tr>"##,
@@ -801,6 +803,8 @@ document.addEventListener('click',function(e){{
                 escape(&label),
                 escape(&a.agent),
                 cwd,
+                // 남은 일 — 결정 대기 · 미커밋 · 마지막 활동. 모르면 `-`.
+                escape(&crate::remaining::label(&a.remaining)),
                 // 세션 id 는 **통째로** 싣는다(2026-10-02 · 상태줄과 같은 축).
                 // 오류 문면이 전체 id 로 오므로 앞 8자만 보이면 대조하려고
                 // CLI 를 따로 띄워야 한다.
