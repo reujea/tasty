@@ -92,7 +92,9 @@ copy_no_profile = "The session of surface {} does not record which agent profile
 need_session_id = "session_id is required"
 need_session_id_full = "session_id is required (the session id)"
 need_surface_id = "surface_id is required (u32)"
-need_text = "text is required"
+need_text = "nothing to send — give it as `tasty agent-session tell \"text\"` or `--text \"text\"`"
+text_twice = "the text was given twice — use either the positional argument or `--text`"
+stale_link = "surface {} is tied to session {}, which no longer exists (it was deleted) — untie it with `tasty agent-session link-remove --surface {}` and start a new one, or `link-add` a live session"
 no_such_session = "No such session: {} — check with `agent-session list`"
 ambiguous_session = "{} matches the start of {} sessions — type more of the id"
 adopt_not_resumable = "Session {} holds agent session {} but cannot be resumed (state: {})"
@@ -171,6 +173,7 @@ slept = "asleep"
 [sup.tell]
 still_running = "The turn is still running — once it ends, `tasty agent-session output` shows the answer (a chat tab also shows it)"
 tab_closed = "The tab was closed before the answer arrived"
+queued_behind_question = "this tab is waiting for an answer to a question or permission prompt — the text was queued and does not answer it. Answer the prompt in the tab"
 
 [sup.ask]
 question_title = "The agent is asking"
@@ -330,6 +333,9 @@ help = "Session id"
 
 [sup.cli.arg.tell_args.surface_id]
 help = "Surface whose session to talk to (defaults to the caller's TASTY_SURFACE_ID)"
+
+[sup.cli.arg.tell_args.message]
+help = "The turn to send (same as --text; give only one)"
 
 [sup.cli.arg.tell_args.text]
 help = "The turn to send"

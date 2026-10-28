@@ -420,14 +420,8 @@ impl SupervisorPlugin {
             reply(Err(IpcMethodError::new(i18n::t("sup.err.worker_spawn"))));
             return;
         };
-        let target = session_for(&SdkHost(&hh), params).and_then(|(sid, session)| {
-            let text = params
-                .get("text")
-                .and_then(Value::as_str)
-                .filter(|t| !t.is_empty())
-                .ok_or_else(|| IpcMethodError::new(i18n::t("sup.err.need_text")))?;
-            Ok((sid, session, text.to_string()))
-        });
+        let target = session_for(&SdkHost(&hh), params)
+            .and_then(|(sid, session)| Ok((sid, session, ipc::tell_text(params)?)));
         let (sid, session, text) = match target {
             Ok(t) => t,
             Err(e) => {
@@ -440,6 +434,18 @@ impl SupervisorPlugin {
             return;
         };
         let busy = self.activity.is_busy(c);
+        // 물음(권한·AskUserQuestion)을 기다리는 탭이면 이 말은 대기열로 들어갈 뿐 물음을 풀지 못한다.
+        // 답을 기다리게 두면 보낸 쪽은 상한까지 서 있다가 "도는 중" 만 받는다 — 곧바로 그렇게 답한다.
+        if tell::waits_on_question(c) {
+            c.queued.push(text);
+            reply(Ok(tell::queued_behind_question(sid, &session)));
+            session_surface::patch(
+                &SdkHost(&hh),
+                sid,
+                &send_queue::settle_script(None, &c.queued, None),
+            );
+            return;
+        }
         self.tells.park(sid, session, reply, tell::BUDGET);
         match send_queue::take_or_queue(c, &text, busy) {
             Some(batch) => self.send_turn(&hh, sid, &batch, None),
@@ -1557,6 +1563,48 @@ mod handler_tests {
             manifest.contains(r#"state_field = "turn""#)
                 && manifest.contains(r#"poll_method = "agent_session.status""#)
         );
+    }
+
+    /// `tell` 의 본문은 위치 인자(`message`)나 `--text` 중 하나다 — 둘 다 없거나 둘 다 있으면 거절한다.
+    #[test]
+    fn tell_takes_the_text_either_way_but_not_twice() {
+        assert_eq!(
+            ipc::tell_text(&json!({ "message": "가" })).expect("위치"),
+            "가"
+        );
+        assert_eq!(
+            ipc::tell_text(&json!({ "text": "나" })).expect("플래그"),
+            "나"
+        );
+        let twice = ipc::tell_text(&json!({ "message": "가", "text": "나" })).expect_err("둘 다");
+        assert!(twice.message.contains("--text"), "{}", twice.message);
+        let none = ipc::tell_text(&json!({ "text": "" })).expect_err("없음");
+        assert!(
+            none.message.contains("agent-session tell"),
+            "사용법이 없다: {}",
+            none.message
+        );
+    }
+
+    /// 탭이 가리키는 세션이 지워졌으면 **연결이 낡았다**고 말하고 끊는 법을 준다.
+    #[test]
+    fn telling_a_deleted_session_names_the_stale_link() {
+        let mut sup = FakeSupervisor::new();
+        sup.fail = Some(supervisor::ClientError::Daemon {
+            kind: "not_found".into(),
+            detail: "그런 세션이 없다".into(),
+        });
+        let host = surface_link::tests_support::FakeHost::linked(7, "지운세션");
+        let e = handle_tell(&host, &sup, &json!({ "surface_id": 7, "text": "안녕" }))
+            .expect_err("지워진 세션");
+        let m = e.message;
+        assert!(m.contains("지운세션") && m.contains("--surface 7"), "{m}");
+
+        // 다른 거절은 그대로 올린다 — 낡은 연결로 둔갑시키지 않는다.
+        let busy = FakeSupervisor::failing("소켓 없음");
+        let e = handle_tell(&host, &busy, &json!({ "surface_id": 7, "text": "안녕" }))
+            .expect_err("데몬 없음");
+        assert!(!e.message.contains("link-remove"), "{}", e.message);
     }
 
     /// `tell` 이 거두는 것은 회수 표시뿐이다 — 그 턴이 켠 완료 표시는 남는다.

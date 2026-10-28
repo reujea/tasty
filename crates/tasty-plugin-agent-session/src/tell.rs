@@ -157,6 +157,24 @@ pub fn still_running(sid: u32, session: &str) -> Value {
     })
 }
 
+/// 탭이 물음(권한·질문)에 답을 기다릴 때의 모양 — 말은 대기열에 들어갔고 물음은 그대로다.
+///
+/// 보낸 말이 물음의 답이 된다고 여기면 상대는 풀리지 않은 물음 앞에서 계속 기다린다. 물음은 탭에서 답한다.
+pub fn queued_behind_question(sid: u32, session: &str) -> Value {
+    json!({
+        "surface_id": sid,
+        "session_id": session,
+        "answered": false,
+        "queued": true,
+        "warning": crate::i18n::t("sup.tell.queued_behind_question"),
+    })
+}
+
+/// 탭이 물음(권한 요청 · `AskUserQuestion`)에 답을 기다리는가 — 그동안 보낸 말은 물음을 풀지 못한다.
+pub fn waits_on_question(c: &crate::session_surface::Convo) -> bool {
+    c.needs_input.is_some() || c.hookless.ask.is_some()
+}
+
 /// 답할 권리를 칸에 넣고 상한 감시를 붙인다.
 fn watched(reply: Reply, sid: u32, session: String, budget: Duration) -> Slot {
     let slot: Slot = Arc::new(Mutex::new(Some(reply)));
@@ -259,5 +277,27 @@ mod tests {
         t.park(7, "s1".into(), reply, LONG);
         t.drop_surface(7);
         assert!(rx.try_recv().expect("답이 안 왔다").is_err());
+    }
+
+    /// 물음을 기다리는 탭 — 권한 요청(데몬 `needs_input`)도 `AskUserQuestion`(hookless)도 같은 축이다.
+    #[test]
+    fn a_tab_waiting_on_a_question_is_told_apart() {
+        let mut c = crate::session_surface::Convo::default();
+        assert!(!waits_on_question(&c), "물음이 없는데 기다린다고 했다");
+        c.hookless.ask = Some("tu1".into());
+        assert!(waits_on_question(&c), "AskUserQuestion 대기를 놓쳤다");
+        c.hookless.ask = None;
+        c.needs_input = Some(crate::prompts::Pending {
+            request_id: "r".into(),
+            kind: "permission".into(),
+            tool: "Bash".into(),
+            input: Value::Null,
+        });
+        assert!(waits_on_question(&c), "권한 요청 대기를 놓쳤다");
+
+        let v = queued_behind_question(3, "s");
+        assert_eq!(v["queued"], true);
+        assert_eq!(v["answered"], false);
+        assert!(v["warning"].as_str().is_some_and(|w| !w.is_empty()));
     }
 }

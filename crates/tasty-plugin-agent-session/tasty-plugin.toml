@@ -297,10 +297,15 @@ flags = [
     { name = "session_id", type = "string", flag = "--session", required = true, help = "Session id", help_i18n_key = "sup.cli.arg.session_args.session_id.help" },
 ]
 
+# 본문은 위치 인자나 `--text` 중 하나 — claude plugin 의 `tell` 이 위치 인자로 받아서, 그 형태로 부르다
+# `--text` 누락으로 실패하는 일이 잦았다. 둘 다 없거나 둘 다 있으면 plugin 이 사용법을 담아 거절한다.
 [contributes.cli.arg_groups.tell_args]
+positional = [
+    { name = "message", type = "string", required = false, help = "The turn to send (same as --text; give only one)", help_i18n_key = "sup.cli.arg.tell_args.message.help" },
+]
 flags = [
     { name = "surface_id", type = "u32", flag = "--surface", required = false, help = "Surface whose session to talk to (defaults to the caller's TASTY_SURFACE_ID)", help_i18n_key = "sup.cli.arg.tell_args.surface_id.help" },
-    { name = "text", type = "string", flag = "--text", required = true, help = "The turn to send", help_i18n_key = "sup.cli.arg.tell_args.text.help" },
+    { name = "text", type = "string", flag = "--text", required = false, help = "The turn to send", help_i18n_key = "sup.cli.arg.tell_args.text.help" },
 ]
 
 [contributes.cli.arg_groups.output_args]

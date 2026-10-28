@@ -266,6 +266,44 @@ pub(crate) fn handle_sleep(
     }))
 }
 
+/// `tell` 로 보낼 말 — 위치 인자(`message`)나 `--text`(`text`) 중 하나.
+///
+/// claude plugin 의 `tell` 은 본문을 위치 인자로 받는다. 같은 이름의 명령이 본문을 다르게 받으면
+/// 에이전트가 한쪽 형태로 다른 쪽을 부르다 실패한다(`--text` 누락) — 둘 다 받는다.
+pub(crate) fn tell_text(params: &Value) -> Result<String, IpcMethodError> {
+    let pick = |k: &str| {
+        params
+            .get(k)
+            .and_then(Value::as_str)
+            .filter(|t| !t.is_empty())
+    };
+    match (pick("message"), pick("text")) {
+        (Some(_), Some(_)) => Err(IpcMethodError::new(i18n::t("sup.err.text_twice"))),
+        (Some(t), None) | (None, Some(t)) => Ok(t.to_string()),
+        (None, None) => Err(IpcMethodError::new(i18n::t("sup.err.need_text"))),
+    }
+}
+
+/// 탭에 이어진 세션에 대한 오류 — 그 세션이 없으면 **연결이 낡았다**고 말한다.
+///
+/// `그런 세션이 없다` 만으로는 id 를 잘못 친 것인지 탭이 지워진 세션을 가리키는 것인지
+/// 모른다. 여기서는 id 를 surface 의 meta 에서 읽었으므로 후자다 — 끊고 다시 잇는 법을 준다.
+pub(crate) fn linked_error(
+    surface_id: u32,
+    session: &str,
+    e: supervisor::ClientError,
+) -> IpcMethodError {
+    match &e {
+        supervisor::ClientError::Daemon { kind, .. } if kind == "not_found" => {
+            IpcMethodError::new({
+                let s = surface_id.to_string();
+                i18n::tn("sup.err.stale_link", &[&s, session, &s])
+            })
+        }
+        _ => IpcMethodError::new(e.to_string()),
+    }
+}
+
 /// 이 surface 의 세션에 **턴을 넣고 답을 받는다**.
 ///
 /// 재워 둔 세션이면 그쪽이 자동 재개하므로 여기서 `resume` 을 먼저 부르지
@@ -276,14 +314,10 @@ pub(crate) fn handle_tell(
     params: &Value,
 ) -> Result<Value, IpcMethodError> {
     let (surface_id, session) = session_for(host, params)?;
-    let text = params
-        .get("text")
-        .and_then(Value::as_str)
-        .filter(|t| !t.is_empty())
-        .ok_or_else(|| IpcMethodError::new(i18n::t("sup.err.need_text")))?;
+    let text = tell_text(params)?;
     let out = sup
-        .send_input(&session, text)
-        .map_err(|e| IpcMethodError::new(e.to_string()))?;
+        .send_input(&session, &text)
+        .map_err(|e| linked_error(surface_id, &session, e))?;
     // 턴이 돌았으면 깨어 있다 — 회수 표시를 거둔다. 안 거두면 하이라이트가 남아
     // *"아직 재워져 있다"* 고 거짓말한다. 그 턴이 켠 완료 표시는 남긴다(`clear_reclaimed_mark`).
     let cleared = surface_link::clear_reclaimed_mark(host, surface_id);

@@ -64,6 +64,9 @@ Claude Code 를 터미널 TUI 가 아니라 stream-json 모드로 띄우고, 그
 - 프로필: `profile-list` · `profile-show --name` · `profile-set --name --json` · `profile-remove --name`
 
 `tell` 은 답을 응답에 싣고 최대 2분 기다린다. 더 긴 턴은 완료 전략 `agent-session-tell-wait` 가 `status` 의 `turn` 칸으로 끝을 잡는다.
+본문은 위치 인자나 `--text` 중 하나로 준다. 둘 다 없거나 둘 다 있으면 사용법을 담아 거절한다.
+탭이 가리키는 세션이 지워졌으면 연결이 낡았다고 알리고 `link-remove` 로 끊는 법을 준다.
+탭이 권한 확인이나 질문에 답을 기다리는 중이면 말을 대기열에 넣고 곧바로 `queued: true` 와 경고를 돌려준다 — 그 말은 물음을 풀지 않는다.
 
 ## headless·원격 제약
 

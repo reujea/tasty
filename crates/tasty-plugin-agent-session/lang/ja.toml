@@ -92,7 +92,9 @@ copy_no_profile = "surface {} のセッションにどの agent プロファイ�
 need_session_id = "session_id が必要です"
 need_session_id_full = "session_id が必要です(セッション id)"
 need_surface_id = "surface_id が必要です(u32)"
-need_text = "text が必要です"
+need_text = "送る内容がない — `tasty agent-session tell \"内容\"` または `--text \"内容\"` で渡す"
+text_twice = "送る内容が二重に渡された — 位置引数と `--text` のどちらか一方だけを使う"
+stale_link = "surface {} に結ばれたセッション {} はもう存在しない(削除された) — `tasty agent-session link-remove --surface {}` で解除して新しく始めるか、`link-add` で生きているセッションに結び直す"
 no_such_session = "そのセッションがありません: {} — `agent-session list` で確認します"
 ambiguous_session = "{} で始まるセッションが {} 件あります — id をもっと長く入力します"
 adopt_not_resumable = "セッション {} はエージェントセッション {} を持っていますが再開できません(状態: {})"
@@ -171,6 +173,7 @@ slept = "休止"
 [sup.tell]
 still_running = "ターンはまだ実行中 — 終わったら `tasty agent-session output` で回答を確認できる(チャットタブにも表示される)"
 tab_closed = "回答が届く前にタブが閉じられた"
+queued_behind_question = "このタブは質問・権限確認への回答を待っている — 送った内容はキューに入り、質問は解けない。質問はタブで答える"
 
 [sup.ask]
 question_title = "エージェントが質問しています"
@@ -328,6 +331,9 @@ help = "セッション id"
 
 [sup.cli.arg.tell_args.surface_id]
 help = "話しかけるセッションの surface（省略時は呼び出し元の TASTY_SURFACE_ID）"
+
+[sup.cli.arg.tell_args.message]
+help = "送るターン(`--text` と同じ。どちらか一方だけ)"
 
 [sup.cli.arg.tell_args.text]
 help = "送るターン"
