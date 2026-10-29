@@ -43,9 +43,11 @@ pub fn of_row(cwd: Option<&str>, raw: &serde_json::Value) -> Remaining {
     }
 }
 
+/// 폴더별 `(잰 시각, 열린 질문 수, 미커밋 파일 수)`.
+type FolderCache = HashMap<PathBuf, (Instant, Option<usize>, Option<usize>)>;
+
 fn folder(cwd: &Path) -> (Option<usize>, Option<usize>) {
-    static CACHE: Mutex<Option<HashMap<PathBuf, (Instant, Option<usize>, Option<usize>)>>> =
-        Mutex::new(None);
+    static CACHE: Mutex<Option<FolderCache>> = Mutex::new(None);
     let mut g = CACHE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
