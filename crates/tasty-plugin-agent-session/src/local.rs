@@ -46,7 +46,6 @@ use serde_json::{Value, json};
 
 use crate::supervisor::{ClientError, SessionRow, SpawnOpts, Supervisor};
 
-pub use turns::progress_of;
 use turns::{apply_line, settle_exit};
 
 /// 원문 구독 프레임의 `format`.
@@ -738,7 +737,7 @@ impl Supervisor for LocalSupervisor {
                 (g.rec.created_unix, view(&g))
             })
             .collect();
-        views.sort_by(|a, b| a.0.cmp(&b.0));
+        views.sort_by_key(|a| a.0);
         let mut rows = Vec::new();
         let mut bad = 0;
         for (_, v) in views {
@@ -1019,6 +1018,7 @@ impl LocalSupervisor {
 
 #[cfg(test)]
 mod tests {
+    use super::turns::progress_of;
     use super::*;
 
     fn line(v: Value) -> String {
@@ -1110,8 +1110,10 @@ mod tests {
     /// 자가 턴 도중 쓴 입력은 자가 턴의 `result` 를 받지 않고 제 턴의 답을 받는다.
     #[test]
     fn a_self_opened_turn_does_not_take_a_pending_reply() {
-        let mut g = Inner::default();
-        g.lifecycle_seen = true;
+        let mut g = Inner {
+            lifecycle_seen: true,
+            ..Default::default()
+        };
         apply_line(
             &mut g,
             &line(json!({"type":"system","subtype":"task_notification"})),

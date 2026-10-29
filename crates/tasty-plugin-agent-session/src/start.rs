@@ -115,6 +115,10 @@ impl SupervisorPlugin {
         if let Err(e) = surface_link::link(host, surface_id, &id) {
             tracing::warn!("agent_session surface {surface_id}: 못 이었다: {e}");
             if spawned {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "A rollback failure would hide the link error that is being returned."
+                )]
                 let _ = sup.stop(&id); // 되돌리기 실패는 삼킨다 — 원래 사유가 더 중요하다
             }
             return Err(e.to_string());
@@ -174,6 +178,7 @@ impl SupervisorPlugin {
                     tracing::warn!("agent_session surface {sid}: 맥락 전달 실패: {e}");
                 }
                 // 되던지기가 실패하면 plugin 이 내려가는 중이다 — 조용히 끝낸다.
+                #[expect(clippy::let_underscore_must_use, reason = "A failed self-invoke means the plugin is shutting down; nobody is left to tell.")]
                 let _ = worker_host.self_invoke(BRIEF_DONE, json!({ "surface_id": sid }));
             })
             .is_ok();

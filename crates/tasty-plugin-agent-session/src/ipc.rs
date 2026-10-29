@@ -499,6 +499,10 @@ pub(crate) fn handle_start(
     if let Err(e) = surface_link::link(host, surface_id, id) {
         // 되돌리기의 실패는 삼킨다 — 이미 오류를 내는 길이고, 여기서 또
         // 실패하면 원래 사유(잇지 못했다)가 덜 중요한 것에 가린다.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "A rollback failure would hide the link error that is being returned."
+        )]
         let _ = sup.stop(id);
         return Err(IpcMethodError::new(i18n::tn(
             "sup.err.spawn_link_rolled_back",

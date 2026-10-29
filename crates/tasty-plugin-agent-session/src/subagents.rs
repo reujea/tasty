@@ -23,7 +23,6 @@
 //! 글이 지워진다. 갈아 끼울 때 사람이 펼친 카드와 스크롤 자리는 스크립트가 옮겨 심는다.
 
 use std::collections::HashMap;
-use std::fmt::Write as _;
 use std::io::{Read as _, Seek as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -410,15 +409,14 @@ pub fn html(convo: &Convo) -> String {
     let p = &convo.subs;
     let mut h = String::new();
     // `String` 쓰기는 실패하지 않는다(`session_surface` 의 다른 `write!` 와 같은 축).
-    let _ = write!(
-        h,
+    h.push_str(&format!(
         r#"<div id="subs" class="older"{}>"#,
         if convo.session_id.is_none() {
             " hidden"
         } else {
             ""
         }
-    );
+    ));
     let label = match &p.view {
         View::Loaded(t) if p.open => {
             crate::i18n::t1("sup.chat.subs_link_open", &t.len().to_string())
@@ -427,11 +425,10 @@ pub fn html(convo: &Convo) -> String {
         _ => crate::i18n::t("sup.chat.subs_link"),
     };
     // 위와 같은 축.
-    let _ = write!(
-        h,
+    h.push_str(&format!(
         r##"<a class="more" href="#{MARK}=1">{}</a></div>"##,
         escape(&label)
-    );
+    ));
     h
 }
 
@@ -440,8 +437,7 @@ pub fn panel_html(convo: &Convo) -> String {
     let p = &convo.subs;
     let mut h = String::new();
     // `String` 쓰기는 실패하지 않는다(`session_surface` 의 다른 `write!` 와 같은 축).
-    let _ = write!(
-        h,
+    h.push_str(&format!(
         r##"<aside id="subpanel"{}><div class="sph"><b>{}</b><span class="cnt">{}</span><a href="#{RELOAD_MARK}=1" title="{}">&#x21BB;</a><a href="#{CLOSE_MARK}=1" title="{}">&#x2715;</a></div><div class="spl">"##,
         if convo.session_id.is_some() && p.open {
             ""
@@ -455,24 +451,22 @@ pub fn panel_html(convo: &Convo) -> String {
         )),
         escape(&crate::i18n::t("sup.chat.subs_reload")),
         escape(&crate::i18n::t("sup.chat.subs_close")),
-    );
+    ));
     match &p.view {
         View::Closed => {}
         View::Unavailable => {
             // 위와 같은 축.
-            let _ = write!(
-                h,
+            h.push_str(&format!(
                 r#"<div class="spe">{}</div>"#,
                 escape(&crate::i18n::t("sup.chat.subs_unavailable"))
-            );
+            ));
         }
         View::Loaded(threads) if threads.is_empty() => {
             // 위와 같은 축.
-            let _ = write!(
-                h,
+            h.push_str(&format!(
                 r#"<div class="spe">{}</div>"#,
                 escape(&crate::i18n::t("sup.chat.subs_none"))
-            );
+            ));
         }
         View::Loaded(threads) => {
             let mut order: Vec<usize> = (0..threads.len()).collect();

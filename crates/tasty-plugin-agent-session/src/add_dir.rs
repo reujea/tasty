@@ -128,6 +128,7 @@ impl crate::SupervisorPlugin {
                     }
                 };
                 // 되던지기가 실패하면 plugin 이 내려가는 중이다 — 조용히 끝낸다.
+                #[expect(clippy::let_underscore_must_use, reason = "A failed self-invoke means the plugin is shutting down; nobody is left to tell.")]
                 let _ = worker_host.self_invoke(
                     "agent_session.turn_done",
                     json!({ "surface_id": sid, "at": at, "ok": ok, "text": body }),

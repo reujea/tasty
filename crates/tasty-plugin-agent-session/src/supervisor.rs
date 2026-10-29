@@ -261,6 +261,9 @@ pub(crate) mod fake {
 
     use super::{ClientError, SessionRow, SpawnOpts, Supervisor, Value};
 
+    /// `spawn` 에 실린 `(model, permission_mode, add_dirs)`.
+    pub type SpawnArgs = (Option<String>, Option<String>, Vec<String>);
+
     /// 부른 것을 적어 두고 정해진 답을 주는 가짜 데몬.
     #[derive(Default)]
     pub struct FakeSupervisor {
@@ -291,7 +294,7 @@ pub(crate) mod fake {
         /// `status` 원문에 덧붙일 칸 — 복제가 읽는 기동 설정(`cwd`·`permission_mode`·`add_dirs` 등).
         pub status_extra: RefCell<Option<Value>>,
         /// 마지막 `spawn` 의 `(model, permission_mode, add_dirs)`.
-        pub last_spawn: RefCell<Option<(Option<String>, Option<String>, Vec<String>)>>,
+        pub last_spawn: RefCell<Option<SpawnArgs>>,
     }
 
     impl FakeSupervisor {

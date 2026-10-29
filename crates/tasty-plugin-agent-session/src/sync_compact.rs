@@ -244,10 +244,10 @@ pub struct KnobCache {
 impl KnobCache {
     /// 수명 안이면 들고 있는 값, 지났으면 호스트에 다시 묻는다.
     pub fn get<H: HostCall>(&mut self, host: &H, now: Instant) -> Knobs {
-        if let Some((at, k)) = &self.held {
-            if now.saturating_duration_since(*at) < KNOBS_TTL {
-                return k.clone();
-            }
+        if let Some((at, k)) = &self.held
+            && now.saturating_duration_since(*at) < KNOBS_TTL
+        {
+            return k.clone();
         }
         let k = read_knobs(host);
         self.held = Some((now, k.clone()));

@@ -57,6 +57,10 @@ fn tr() -> Option<&'static Translator> {
 pub fn init(tr: Translator) {
     // 두 번째 호출은 조용히 무시한다(`OnceLock` 계약) — 기동 시 1회가
     // 규약이고, 중복 호출을 오류로 올릴 이유가 없다.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "A second init keeps the first translator by design."
+    )]
     let _ = TR.set(tr);
 }
 

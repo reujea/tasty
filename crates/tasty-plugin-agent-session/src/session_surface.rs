@@ -22,7 +22,6 @@
 mod start_form;
 
 use std::collections::HashMap;
-use std::fmt::Write as _;
 
 #[cfg(test)]
 use crate::supervisor::Supervisor;
@@ -368,32 +367,29 @@ fn older_html(convo: &Convo) -> String {
     let mut h = String::new();
     let remaining = convo.archived.saturating_sub(convo.older.len());
     // `String` 쓰기는 실패하지 않는다(이 파일의 다른 `write!` 와 같은 축).
-    let _ = write!(
-        h,
+    h.push_str(&format!(
         r#"<div id="older" class="older"{}>"#,
         if convo.archived == 0 { " hidden" } else { "" }
-    );
+    ));
     // 링크는 맨 위 — 펼친 턴은 그 아래에 오래된 순으로 붙는다. **아직 안 펼친 수**를 싣고,
     // 다 펼쳤으면 숨긴다(남은 것이 없는데 링크가 있으면 더 있는 줄 안다 — 실측 2026-10-16).
     // 위와 같은 축 — `String` 쓰기는 실패하지 않는다.
-    let _ = write!(
-        h,
+    h.push_str(&format!(
         r##"<a class="more" href="#{OLDER_MARK}={n}"{hidden}>{label} (<span class="n">{remaining}</span>)</a>"##,
         n = convo.older.len() + 1,
         hidden = if remaining == 0 { " hidden" } else { "" },
         label = escape(&crate::i18n::t("sup.chat.older_link")),
-    );
+    ));
     for t in &convo.older {
         let body = match &t.error {
             Some(e) => format!(r#"<div class="err">{}</div>"#, escape(e)),
             None => format!(r#"<div class="got">{}</div>"#, escape(&t.got)),
         };
         // 위와 같은 축 — `String` 쓰기는 실패하지 않는다.
-        let _ = write!(
-            h,
+        h.push_str(&format!(
             r#"<div class="oturn"><div class="sent">{}</div>{body}</div>"#,
             escape(&t.sent)
-        );
+        ));
     }
     h.push_str("</div>");
     h
@@ -435,7 +431,7 @@ pub fn parse_delete_many(url: &str) -> Option<(Vec<String>, bool)> {
         return None;
     }
     // `ok=1` 이 확인이다. 없으면 **묻는 단계**다.
-    let confirmed = fields.iter().any(|kv| *kv == "ok=1");
+    let confirmed = fields.contains(&"ok=1");
     Some((ids, confirmed))
 }
 
@@ -548,12 +544,13 @@ pub(crate) fn percent_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(v);
-                i += 3;
-                continue;
-            }
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16)
+        {
+            out.push(v);
+            i += 3;
+            continue;
         }
         // `+` 는 폼 인코딩의 공백이다.
         out.push(if b[i] == b'+' { b' ' } else { b[i] });
@@ -716,18 +713,16 @@ pub fn render(convo: &Convo, busy: bool) -> String {
 
     if convo.turns.is_empty() {
         // `String` 쓰기는 실패하지 않는다(이 파일의 다른 `write!` 와 같은 축).
-        let _ = write!(
-            h,
+        h.push_str(&format!(
             r#"<p class="empty">{}</p>"#,
             crate::i18n::t("sup.chat.empty")
-        );
+        ));
     }
     for (i, t) in convo.turns.iter().enumerate() {
         h.push_str(&crate::sys_note::html_at(convo, i));
         // `String` 에 쓰는 `write!` 는 실패할 수 없다(`fmt::Error` 는 포매터
         // 구현이 내는 것이고 `String` 은 안 낸다). 이 루프의 셋 다 같은 축이다.
-        let _ = write!(
-            h,
+        h.push_str(&format!(
             r#"<div class="turn{}"><div class="sent{}">{}</div>"#,
             if t.pending { " pending" } else { "" },
             // 보낸 말이 없는 턴 — 에이전트가 스스로 이어 간 것이다(`stream` 모듈).
@@ -737,21 +732,20 @@ pub fn render(convo: &Convo, busy: bool) -> String {
             } else {
                 escape(&t.sent)
             }
-        );
+        ));
         match &t.error {
             // 실패를 조용히 삼키지 않는다 — 답이 안 온 것과 실패한 것은 다르다.
             Some(e) => {
                 // 위와 같은 축 — `String` 쓰기는 실패하지 않는다.
-                let _ = write!(h, r#"<div class="err">{}</div>"#, escape(e));
+                h.push_str(&format!(r#"<div class="err">{}</div>"#, escape(e)));
             }
             // 사용자가 멈춘 턴 — 실패가 아니다(`finish_turn`).
             None if convo.stopped.contains(&i) => {
                 // 위와 같은 축 — `String` 쓰기는 실패하지 않는다.
-                let _ = write!(
-                    h,
+                h.push_str(&format!(
                     r#"<div class="got stopped">{}</div>"#,
                     escape(&crate::i18n::t("sup.chat.stopped"))
-                );
+                ));
             }
             //  아직 답을 기다린다 — **문서를 다시 실어도** 진행 표시가
             // 남아야 한다. 스크립트가 그린 것은 재적재에 사라지므로,
@@ -763,15 +757,14 @@ pub fn render(convo: &Convo, busy: bool) -> String {
                     "sup.chat.thinking"
                 };
                 // `String` 쓰기는 실패하지 않는다(이 파일의 다른 `write!` 와 같은 축).
-                let _ = write!(
-                    h,
+                h.push_str(&format!(
                     r#"<div class="got"><span class="spin"></span><span class="think">{}…</span></div>"#,
                     escape(&crate::i18n::t(key))
-                );
+                ));
             }
             None => {
                 // 위와 같은 축 — `String` 쓰기는 실패하지 않는다.
-                let _ = write!(h, r#"<div class="got">{}</div>"#, escape(&t.got));
+                h.push_str(&format!(r#"<div class="got">{}</div>"#, escape(&t.got)));
             }
         }
         h.push_str("</div>");
@@ -793,11 +786,10 @@ pub fn render(convo: &Convo, busy: bool) -> String {
     h.push_str(&crate::clear::note_html());
     if let Some(w) = convo.start_warning.as_deref() {
         // 위와 같은 축 — `String` 쓰기는 실패하지 않는다.
-        let _ = write!(
-            h,
+        h.push_str(&format!(
             r#"<div class="startwarn">{}</div>"#,
             escape(&crate::i18n::t1("sup.chat.start_warning", w))
-        );
+        ));
     }
     h.push_str(&crate::commands::menu_html());
     // 하위 에이전트 패널 — 창 오른쪽에 붙고, 새 서브에이전트가 보이면 열린다(`subagents`).
@@ -822,8 +814,7 @@ pub fn render(convo: &Convo, busy: bool) -> String {
     //
     // ⚠️ **JS 가 없으면 폼이 그대로 제출된다**(깜빡이되 동작은 한다).
     // 스크립트가 없으면 아무것도 안 되는 화면은 만들지 않는다.
-    let _ = write!(
-        h,
+    h.push_str(&format!(
         r##"<form id="f" method="get" action="#">
  <span class="bar">&#x2503;</span><span class="caret">&gt;</span>
  <textarea name="t" id="t" rows="1" autofocus autocomplete="off" placeholder="{ph}"></textarea>
@@ -1011,7 +1002,7 @@ if(log)log.scrollTop=log.scrollHeight;
         loop_hint_js = js_str(&crate::i18n::t("sup.chat.loop_hint")),
         stop_button = stop_button(),
         clear_button = crate::clear::button_html(),
-    );
+    ));
     h.push_str(&crate::prompts::script_html());
     h.push_str(&crate::clear::script_html());
     h.push_str(&crate::md_table::script_html());

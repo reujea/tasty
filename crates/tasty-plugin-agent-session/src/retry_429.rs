@@ -12,7 +12,7 @@
 use std::time::{Duration, Instant};
 
 use crate::SdkHost;
-use crate::session_surface::{self, Convo};
+use crate::session_surface;
 use crate::{clear, i18n, send_queue};
 
 /// 다시 보내기까지 기다리는 시간 — 분당 한도의 버킷이 다시 차는 폭.
@@ -177,6 +177,7 @@ impl crate::SupervisorPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session_surface::Convo;
 
     const REJECTED: &str = "턴이 실패로 끝났다: success (출력: 먼저 경로를 모읍니다.\n\nAPI Error: Request rejected (429) · This request would exceed your account's rate limit. Please try again later.)";
 

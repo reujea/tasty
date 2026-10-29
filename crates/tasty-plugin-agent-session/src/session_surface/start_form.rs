@@ -162,8 +162,7 @@ pub fn render_start_with(
     // 머리말·라벨은 **번역한다**. 0.1.15 가 53건을 옮길 때 이 절은 빠져
     // 있었고, 그래서 영어 로케일에서 한국어와 섞여 나왔다(실물 확인
     // 2026-09-30 — 화면 절반이 영어, 절반이 한국어였다).
-    let _ = write!(
-        h,
+    h.push_str(&format!(
         r##"<h1>{title}</h1>
 <p class="sub">{sub}</p>
 <div id="starting"><div class="spin"></div><div class="starting-msg" id="starting-msg"></div></div>
@@ -173,17 +172,16 @@ pub fn render_start_with(
         title = escape(&crate::i18n::t("sup.form.title")),
         sub = escape(&crate::i18n::t("sup.form.subtitle")),
         agent = escape(&crate::i18n::t("sup.form.agent_label")),
-    );
+    ));
     // 직전 시작이 실패했으면 **그 사유를 남긴다**. 이것이 없으면 화면이
     // 직전과 똑같아 재적재가 건너뛰어지고, spinner 가 영영 남는다.
     if let Some(e) = start_error {
         // `String` 쓰기는 실패하지 않는다(이 파일의 다른 `write!` 와 같은 축).
-        let _ = write!(
-            h,
+        h.push_str(&format!(
             r##"<div class="start-err">{}: {}</div>"##,
             escape(&crate::i18n::t("sup.form.start_failed")),
             escape(e)
-        );
+        ));
     }
 
     // agent 는 **고르는 것**이다. 명부를 읽었으면 select 로 전부 나열하고,
@@ -191,17 +189,16 @@ pub fn render_start_with(
     // 빈 select 는 아무것도 못 고르게 만들어 폼 자체를 막는다.
     if profiles.is_empty() {
         // `String` 쓰기는 실패하지 않는다(이 파일의 다른 `write!` 와 같은 축).
-        let _ = write!(
-            h,
+        h.push_str(&format!(
             r##" <input id="a" name="a" autofocus autocomplete="off" placeholder="{}">"##,
             escape(&crate::i18n::t("sup.form.agent_hint"))
-        );
+        ));
     } else {
         h.push_str(r##" <select id="a" name="a" autofocus>"##);
         for kind in crate::agents::kinds(profiles) {
             // kind 로 묶는다 — claude 와 pi 를 한 줄에 섞으면 고르기 어렵다.
             // `String` 쓰기는 실패하지 않는다(이 함수의 `write!` 전부 같은 축).
-            let _ = write!(h, r##"<optgroup label="{}">"##, escape(&kind));
+            h.push_str(&format!(r##"<optgroup label="{}">"##, escape(&kind)));
             for a in crate::agents::of_kind(profiles, &kind) {
                 // env 를 라벨에 싣는다 — 이름만으로는 `cc` 와 `cc-sdk` 가
                 // 무엇이 다른지 알 수 없다.
@@ -219,14 +216,13 @@ pub fn render_start_with(
                 // 한쪽만 고쳐지고, 그 낡음은 **틀린 폴더로 세션이 뜨는**
                 // 형태로 나타난다(실제 사고가 있던 축이다 — 에이전트 셋이
                 // 남의 `CLAUDE.md` 를 읽었다).
-                let _ = write!(
-                    h,
+                h.push_str(&format!(
                     r##"<option value="{}" data-cwd="{}">{}{}</option>"##,
                     escape(&a.name),
                     escape(a.cwd.as_deref().unwrap_or_default()),
                     escape(&a.name),
                     escape(&tail)
-                );
+                ));
             }
             h.push_str("</optgroup>");
         }
@@ -234,20 +230,18 @@ pub fn render_start_with(
     }
 
     // `String` 쓰기는 실패하지 않는다(이 파일의 다른 `write!` 와 같은 축).
-    let _ = write!(
-        h,
+    h.push_str(&format!(
         r##"
  <label for="c">{}</label>"##,
         escape(&crate::i18n::t("sup.form.cwd_label"))
-    );
+    ));
     // 고른 폴더를 되싣는다 — 단추를 누르면 이 함수가 다시 돌고, 그때
     // 칸이 비어 있으면 누른 것이 사라진 것처럼 보인다.
-    let _ = write!(
-        h,
+    h.push_str(&format!(
         r##" <input id="c" name="c" autocomplete="off" value="{}" placeholder="{}">"##,
         escape(cwd),
         escape(&crate::i18n::t("sup.form.cwd_hint"))
-    );
+    ));
 
     // **모델·이름·첫 입력** — 셋 다 선택이다(0.1.51 · 사용자 보고).
     //
@@ -277,8 +271,7 @@ pub fn render_start_with(
     //
     // **첫 메시지 칸은 뺀다**(사용자 지정) — 대화창에서 바로 치면 되고,
     // 시작 폼에 두면 같은 일을 두 자리에서 하게 된다.
-    let _ = write!(
-        h,
+    h.push_str(&format!(
         r##"
  <details class="more"><summary>{more}</summary>
  <label for="m">{model_label}</label>
@@ -310,7 +303,7 @@ pub fn render_start_with(
         pm_label = escape(&crate::i18n::t("sup.form.permission_label")),
         pm_options = permission_options(),
         pm_note = escape(&crate::i18n::t("sup.form.permission_note")),
-    );
+    ));
 
     // 폴더는 **치거나 고른다**. 다만 고르는 쪽은 OS 다이얼로그가 아니다 —
     // 호스트의 `file_picker.trigger` 는 확장자 필터를 받는 **파일** 피커라
@@ -320,13 +313,12 @@ pub fn render_start_with(
     // 찾기는 늘 있다 — 명부가 비어도(단추가 하나도 없어도) 폴더를 정할
     // 길이 있어야 한다.
     // `String` 쓰기는 실패하지 않는다(이 함수의 다른 `write!` 와 같은 축).
-    let _ = write!(
-        h,
+    h.push_str(&format!(
         r##" <div class="browse"><a href="#{BROWSE_MARK}=1">{browse}</a>
  <span class="note">{note}</span></div>"##,
         browse = escape(&crate::i18n::t("sup.form.browse")),
         note = escape(&crate::i18n::t("sup.form.browse_note"))
-    );
+    ));
     // **프로필 경로 단추 목록을 없앴다**(0.1.18).
     //
     // 종전에는 폴더 찾기 아래에 프로필들이 쓰는 경로를 단추로 늘어놓았다.
@@ -339,8 +331,7 @@ pub fn render_start_with(
     // **표식을 상수에서 쓴다** — 종전에는 `name="agent-start"` 가
     // 리터럴로 박혀 있었다. 상수를 고쳐도 폼은 안 따라오므로 판정과
     // 렌더가 조용히 갈린다(이 파일이 실제로 밟은 결함의 이웃 자리다).
-    let _ = write!(
-        h,
+    h.push_str(&format!(
         r##"
  <input type="hidden" name="{START}" value="1">
  <div class="row"><button type="submit">{start}</button></div>
@@ -348,7 +339,7 @@ pub fn render_start_with(
 "##,
         START = START_MARK,
         start = escape(&crate::i18n::t("sup.form.start")),
-    );
+    ));
     // **자체 trusted 스크립트**(0.1.18 · JS on 이후).
     //
     // 이 surface 는 `webview_settings_plugin_id` 에 슬롯이 생겨 JS 가
@@ -374,8 +365,7 @@ pub fn render_start_with(
     // 끝으로 옮기면 네 바인딩이 전부 정상이 된다.
     let mut script = String::with_capacity(4096);
     // `String` 쓰기는 실패하지 않는다(이 파일의 다른 `write!` 와 같은 축).
-    let _ = write!(
-        script,
+    script.push_str(&format!(
         r##"<script>
 (function(){{
 var $=function(id){{return document.getElementById(id);}};
@@ -634,7 +624,7 @@ document.addEventListener('click',function(e){{
         picked_n = escape(&crate::i18n::t("sup.form.picked")),
         del_sel = escape(&crate::i18n::t("sup.form.delete_selected")),
         ask_many = escape(&crate::i18n::t("sup.form.delete_ask_many")),
-    );
+    ));
 
     // 명부는 이제 위 select 가 보여 준다 — 여기서는 **고치는 법**만 남긴다.
     if !profiles.is_empty() {
@@ -644,42 +634,37 @@ document.addEventListener('click',function(e){{
         ));
     } else if !known.is_empty() {
         // `String` 쓰기는 실패하지 않는다(이 파일의 다른 `write!` 와 같은 축).
-        let _ = write!(
-            h,
+        h.push_str(&format!(
             r##"<p class="known">{}: "##,
             crate::i18n::t("sup.form.running_now")
-        );
+        ));
         for a in known {
             // 단추도 같은 폼 표식을 쓴다 — 누르면 그 agent 로 바로 시작한다.
-            let _ = write!(
-                h,
+            h.push_str(&format!(
                 r##"<a href="#a={}&amp;{}=1">{}</a>"##,
                 escape(a),
                 START_MARK,
                 escape(a)
-            );
+            ));
         }
         h.push_str("</p>");
     }
     // 기존 세션에 붙는 길 — 새로 띄우는 것과 **나란히** 둔다. 이 목록이
     // 없으면 사용자가 세션 id 를 CLI 로 찾아 손으로 옮겨 적어야 한다.
-    let _ = write!(
-        h,
+    h.push_str(&format!(
         r##"<div class="sect"><h1>{}</h1>"##,
         crate::i18n::t("sup.form.attach_title")
-    );
+    ));
     if attachable.is_empty() {
         // `String` 쓰기는 실패하지 않는다(이 파일의 다른 `write!` 와 같은 축).
-        let _ = write!(
-            h,
+        h.push_str(&format!(
             r##"<p class="none">{}</p>"##,
             crate::i18n::t("sup.form.no_attachable")
-        );
+        ));
     } else {
         // 검색칸 — 목록이 길면 고르는 것이 일이 된다. 필터는 **클라이언트**
         // 가 한다(서버 왕복이 곧 문서 재적재이고, 그것이 깜빡임이다).
-        let _ = write!(
-            h,
+        h.push_str(&format!(
             // **스크립트 변수 이름이 겹치면 안 된다.** 전체선택을
             // 넣으며 `var sel={}` 를 더했는데 위쪽 `var sel=$('a')`
             // (agent 선택 요소)와 **같은 IIFE** 라 덮어썼다. `var` 는
@@ -705,7 +690,7 @@ document.addEventListener('click',function(e){{
             escape(&crate::i18n::t("sup.form.search_placeholder")),
             REFRESH = REFRESH_MARK,
             refresh = escape(&crate::i18n::t("sup.form.refresh")),
-        );
+        ));
         h.push_str(r##"<table id="rows">"##);
         for a in attachable {
             // 셋을 가른다 — 도는 중 / 재워짐 / 죽음. `stopped` 하나로 뭉치면
@@ -805,8 +790,7 @@ document.addEventListener('click',function(e){{
             .join(" ")
             .to_lowercase();
             // `String` 쓰기는 실패하지 않는다(이 파일의 다른 `write!` 와 같은 축).
-            let _ = write!(
-                h,
+            h.push_str(&format!(
                 r##"<tr data-k="{}"><td>{}</td><td><span class="dot {cls}"></span>{}</td>
                     <td class="mono">{}</td><td class="path">{}</td>
                     <td class="mono">{}</td>
@@ -824,12 +808,11 @@ document.addEventListener('click',function(e){{
                 agent_session,
                 attach,
                 del,
-            );
+            ));
         }
         h.push_str("</table>");
         // `String` 쓰기는 실패하지 않는다(이 파일의 다른 `write!` 와 같은 축).
-        let _ = write!(
-            h,
+        h.push_str(&format!(
             // ④ 여러 개 고르기 — **고른 것은 페이지를 넘겨도 남는다**.
             // 체크 상태를 DOM 이 아니라 스크립트의 `sel` 집합이 쥔다.
             // 페이징은 행을 `display:none` 으로 숨길 뿐이라, DOM 질의로
@@ -854,7 +837,7 @@ document.addEventListener('click',function(e){{
             escape(&crate::i18n::t("sup.form.prev")),
             escape(&crate::i18n::t("sup.form.next")),
             escape(&crate::i18n::t("sup.form.no_match"))
-        );
+        ));
     }
     h.push_str("</div>");
     // 스크립트는 **여기서** 붙인다 — 위 마크업이 전부 자리를 잡은 뒤라야

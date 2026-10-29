@@ -4,30 +4,17 @@
 // 빨간불로 잡는다). 출하 경로에는 그 코드가 없다.
 #![cfg_attr(test, allow(clippy::let_underscore_must_use))]
 
-//! Tasty Agent Supervisor plugin — 외부 plugin.
+//! Agent Session plugin — Claude Code 를 stream-json 모드로 띄워 대화 탭(`agent_session`)으로 보인다.
 //!
-//! `agent-supervisor` 데몬이 들고 있는 **에이전트 세션**을 tasty 쪽에서 본다.
-//!
-//! # 무엇을 위한 것인가
-//!
-//! 그쪽 제품의 목적은 *"호스트 PC 한 대에서 여러 에이전트 세션을 돌릴 때
-//! 유휴 자원을 관리한다"* 이다. 세션 하나가 260~550 MB 를 쥐고, 유휴 600초가
-//! 지나면 회수된다(좌표는 남아 다음 입력에 자동 재개).
-//!
-//! ⚠️ **그런데 그 회수는 화면에 안 보인다** — 사용자는 세션이 재워진 줄
-//! 모르고, 어느 세션이 자원을 물고 있는지도 모른다. 이 plugin 이 메우는
-//! 자리가 그것이다.
+//! claude 자식은 이 plugin 프로세스가 직접 띄우고 쥔다([`local`]). 탭은 webview 문서이고 턴 기록은
+//! `webview.eval_js` 로 증분 갱신한다. 실행 설정은 이름별 프로필 파일(`agents`)에서 온다.
+//! 동작 계약은 `docs/surfaces/agent-session/index.md` 에 있다.
 //!
 //! # 이 plugin 이 하지 않는 것
 //!
-//! - **호스트의 `terminal.*` 를 대체하지 않는다.** 그쪽은 *"이 surface 의
-//! 자식"* 을 묻고 이쪽은 *"supervisor 가 든 세션"* 을 묻는다 — **다른
-//! 물음**이라 합치지 않는다. supervisor 세션에는 부모가 없다.
-//!
-//! ⚠️ ADR-0347 는 그 둘을 합쳐 `terminal.*` 를 **전면 교체**하자고 제안했고
-//! **Rejected 됐다**(2026-09-21 — 기존 세션 관리를 유지하기로 했다). 이
-//! plugin 은 그 교체가 아니라 **별도 표면**이다.
-//! - 세션을 띄우거나 입력을 넣지 않는다(P0 범위 — 연결이 서는지부터 본다).
+//! - **호스트의 `terminal.*` 를 대체하지 않는다.** 그쪽은 *"이 surface 의 자식"* 을 묻고
+//!   이쪽은 *"이 plugin 이 띄운 세션"* 을 묻는다 — 다른 물음이라 합치지 않는다.
+//! - claude 가 아닌 에이전트는 띄우지 않는다.
 //!
 //! # 의존 방향
 //!
@@ -350,6 +337,7 @@ impl SupervisorPlugin {
                     Err(e) => (false, false, e.to_string(), Value::Null),
                 };
                 // 되던지기가 실패하면 plugin 이 내려가는 중이다 — 조용히 끝낸다.
+                #[expect(clippy::let_underscore_must_use, reason = "A failed self-invoke means the plugin is shutting down; nobody is left to tell.")]
                 let _ = worker_host.self_invoke(
                     "agent_session.turn_done",
                     json!({ "surface_id": sid, "at": at, "ok": ok, "overdue": overdue, "text": body, "raw": raw }),
@@ -363,19 +351,11 @@ impl SupervisorPlugin {
                 session_surface::finish_turn(c, at, Err(crate::i18n::t("sup.err.worker_spawn")));
             }
             if let Some(c) = self.convos.get(&sid) {
-                session_surface::push(&SdkHost(&host), sid, c, false);
+                session_surface::push(&SdkHost(host), sid, c, false);
             }
         }
     }
 
-    /// 이 surface 를 다시 그린다. host 가 아직 없으면 조용히 넘긴다 —
-    /// `on_start` 전에 surface 가 열릴 수는 없지만, 그때도 **패닉은 아니다**.
-    /// `agent_session` 탭이 열렸다 — 이 탭이 볼 세션을 정하고 그린다.
-    ///
-    /// 세션은 셋 중 하나로 정해진다:
-    /// 1. `params.session_id` 로 지목
-    /// 2. 이 surface 에 이미 이어진 세션(`surface.meta`)
-    /// 3. 없으면 비운다 — 입력하면 "이어진 세션이 없다" 고 답한다
     /// 이 표면을 되살릴 스냅샷 — 이어진 세션 id 하나다.
     ///
     /// **`surface.meta` 만으로는 재시작을 못 넘는다.** 호스트가 복원 직후
@@ -958,10 +938,10 @@ impl Plugin for SupervisorPlugin {
         // (`link-add`) 열 때 캐시한 값은 비어 있다 — 실물에서 "이 탭에 이어진
         // 세션이 없다" 가 그것이었다. 잇기는 언제든 바뀔 수 있으니 **그때
         // 물어보는 것**이 맞다.
-        if let Some(c) = self.convos.get_mut(&sid) {
-            if c.session_id.is_none() {
-                c.session_id = surface_link::session_of_surface(&SdkHost(&host), sid).ok();
-            }
+        if let Some(c) = self.convos.get_mut(&sid)
+            && c.session_id.is_none()
+        {
+            c.session_id = surface_link::session_of_surface(&SdkHost(&host), sid).ok();
         }
         //  **전송을 워커에 넘긴다**(0.1.23).
         //
