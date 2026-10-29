@@ -43,7 +43,8 @@ Claude Code 를 터미널 TUI 가 아니라 stream-json 모드로 띄우고, 그
 
 - 생성: 탭 만들기(preset 칸 `session_id` · `agent` · `cwd` · `model` · `name` · `prompt`) 또는 `tasty agent-session start`. 세션이 없으면 시작 폼을 그린다.
 - 시작: `claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --session-id <id>` 에 프로필과 폼 값을 붙인다. 대화 탭에서 띄운 세션은 `--permission-prompt-tool stdio` 로 권한 확인을 탭이 받는다.
-- 턴: stdin 에 `user` 메시지를 쓰고 `result` 줄에서 턴을 닫는다. 취소는 `control_request{subtype: interrupt}` 다.
+- 턴: stdin 에 `uuid` 꼬리표를 실은 `user` 메시지를 쓰고 `result` 줄에서 턴을 닫는다. 취소는 `control_request{subtype: interrupt}` 다.
+- 자가 턴: 백그라운드 작업이 끝나면 claude 가 입력 없이 턴을 연다(`system/task_notification` → `system/init` → … → `result`). 탭은 이 턴도 도는 턴으로 보이고 답을 기록에 남긴다. 턴 끝의 답은 `command_lifecycle` 에서 `started` 로 보고된 입력에만 간다. 그래서 자가 턴 도중 보낸 입력은 자가 턴이 아니라 제 턴의 답을 받고, 한 턴에 합쳐진 입력들은 모두 같은 답을 받는다. `command_lifecycle` 을 내지 않는 claude 에서는 도착 순서로 짝짓는다.
 - 재개: 멈춘 세션에 턴을 보내면 `--resume <claude 세션 id>` 로 다시 띄운다. `/clear` 뒤 claude 가 새 세션 id 를 내면 그것을 좌표로 바꿔 적는다.
 - 추가 폴더: 바뀌면 자식을 내리고 `--resume` 으로 다시 띄운다(대화는 그대로). 턴 중에는 거절한다.
 - 종료: 탭을 닫으면 그 세션의 자식을 내린다. 기록은 남아 다시 이을 수 있다.

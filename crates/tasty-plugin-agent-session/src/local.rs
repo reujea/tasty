@@ -7,13 +7,23 @@
 //!
 //! | 하는 일 | stdin 에 쓰는 것 / stdout 에서 읽는 것 |
 //! |---|---|
-//! | 턴 입력 | `{"type":"user","message":{"role":"user","content":[{"type":"text","text":…}]}}` |
+//! | 턴 입력 | `{"type":"user","uuid":<꼬리표>,"message":{"role":"user","content":[{"type":"text","text":…}]}}` |
+//! | 입력 수명 | `{"type":"command_lifecycle","command_uuid":<꼬리표>,"state":"started"}` — 그 입력이 실행에 들어갔다 |
 //! | 턴 끝 | `{"type":"result",…}` — `is_error` 로 성패 |
 //! | 턴 취소 | `{"type":"control_request","request_id":…,"request":{"subtype":"interrupt"}}` |
 //! | 권한·질문 | 읽기 `control_request{subtype:"can_use_tool"}` → 답 `control_response{behavior}` |
 //!
 //! 구독자는 줄마다 `{"result":{"event_raw":{"progress":…,"raw":<원문>,"format":"claude-stream-json"}}}`
 //! 를 받는다 — [`crate::stream`] 이 같은 모양을 푼다.
+//!
+//! # 어느 `result` 가 어느 입력의 답인가
+//!
+//! 자식은 입력 없이도 턴을 연다 — 백그라운드 작업이 끝나면 `system/task_notification` →
+//! `system/init` → … → `result` 로 스스로 이어 간다(자가 턴). 턴 끝을 도착 순서로 나눠 주면
+//! 자가 턴 도중 보낸 입력이 자가 턴의 답을 받고 이후 답이 한 칸씩 밀린다. 그래서 입력마다
+//! `uuid` 꼬리표를 싣고, `command_lifecycle` 을 한 번이라도 본 세션은 **`started` 된 입력만**
+//! 턴 끝을 받는다(합쳐진 턴이면 여럿이 같은 답을 받는다). 받을 입력이 없는 턴 끝은 자가 턴이라
+//! 구독자와 출력 기록에만 남는다. 수명 이벤트를 내지 않는 claude 는 도착 순서로 짝짓는다.
 //!
 //! # 상태는 이 프로세스가 쥔다
 //!
@@ -186,6 +196,23 @@ struct Pending {
 /// 턴 하나의 결말 — 답 본문 또는 사유.
 type TurnOutcome = Result<String, ClientError>;
 
+/// 쓴 입력 하나 — 답을 받을 대기표.
+struct Waiter {
+    tag: String,
+    /// `command_lifecycle started` 를 봤다 — 다음 턴 끝이 이 입력의 답이다.
+    started: bool,
+    /// `None` = 쓰고 안 기다린다(spawn 프롬프트·broadcast 가 아닌 자리에서 쓴 줄).
+    reply: Option<Sender<TurnOutcome>>,
+}
+
+impl Waiter {
+    fn wake(&self, outcome: TurnOutcome) {
+        if let Some(tx) = &self.reply {
+            wake(tx, outcome);
+        }
+    }
+}
+
 struct Live {
     child: Child,
     stdin: ChildStdin,
@@ -203,7 +230,9 @@ struct Inner {
     turn_active: bool,
     last_event: Option<Instant>,
     turn_text: Vec<String>,
-    waiters: VecDeque<Sender<TurnOutcome>>,
+    waiters: VecDeque<Waiter>,
+    /// `command_lifecycle` 을 봤다 — 이후 턴 끝은 `started` 된 대기표에만 간다.
+    lifecycle_seen: bool,
     prompts: VecDeque<Pending>,
     output: VecDeque<String>,
     output_total: usize,
@@ -525,6 +554,15 @@ fn apply_line(inner: &mut Inner, line: &str) -> bool {
                 });
             }
         }
+        "command_lifecycle" => {
+            inner.lifecycle_seen = true;
+            if v.get("state").and_then(Value::as_str) == Some("started")
+                && let Some(tag) = v.get("command_uuid").and_then(Value::as_str)
+                && let Some(w) = inner.waiters.iter_mut().find(|w| w.tag == tag)
+            {
+                w.started = true;
+            }
+        }
         "control_cancel_request" => {
             let id = v
                 .get("request_id")
@@ -533,7 +571,6 @@ fn apply_line(inner: &mut Inner, line: &str) -> bool {
             inner.prompts.retain(|p| p.request_id != id);
         }
         "result" => {
-            inner.turn_active = false;
             inner.prompts.clear();
             let text = std::mem::take(&mut inner.turn_text).join("\n\n");
             if !text.is_empty() {
@@ -551,9 +588,23 @@ fn apply_line(inner: &mut Inner, line: &str) -> bool {
             } else {
                 Ok(text)
             };
-            if let Some(w) = inner.waiters.pop_front() {
-                wake(&w, outcome);
+            let owners: Vec<Waiter> = if inner.lifecycle_seen {
+                let (mine, rest) = std::mem::take(&mut inner.waiters)
+                    .into_iter()
+                    .partition(|w| w.started);
+                inner.waiters = rest;
+                mine.into()
+            } else {
+                inner.waiters.pop_front().into_iter().collect()
+            };
+            if owners.is_empty() {
+                tracing::debug!("받을 입력이 없는 턴 끝 — 자가 턴");
             }
+            for w in &owners {
+                w.wake(outcome.clone());
+            }
+            // 자가 턴 도중 쓴 입력은 아직 제 턴을 기다린다.
+            inner.turn_active = !inner.waiters.is_empty();
         }
         _ => {}
     }
@@ -579,13 +630,10 @@ fn settle_exit(inner: &mut Inner, generation: u64) {
         if !tail.is_empty() {
             why = format!("{why}\n{}", tail.join("\n"));
         }
-        wake(
-            &w,
-            Err(ClientError::Daemon {
-                kind: "failed".into(),
-                detail: why,
-            }),
-        );
+        w.wake(Err(ClientError::Daemon {
+            kind: "failed".into(),
+            detail: why,
+        }));
     }
 }
 
@@ -775,7 +823,7 @@ fn kill(inner: &mut Inner) {
     inner.prompts.clear();
     inner.turn_text.clear();
     for w in inner.waiters.drain(..) {
-        wake(&w, Err(invalid_state(crate::i18n::t("sup.err.stopped"))));
+        w.wake(Err(invalid_state(crate::i18n::t("sup.err.stopped"))));
     }
 }
 
@@ -800,8 +848,29 @@ fn stop_child(child: &mut Child) {
     reap(child);
 }
 
-fn user_line(text: &str) -> Value {
-    json!({ "type": "user", "message": { "role": "user", "content": [{ "type": "text", "text": text }] } })
+fn user_line(text: &str, tag: &str) -> Value {
+    json!({ "type": "user", "uuid": tag, "message": { "role": "user", "content": [{ "type": "text", "text": text }] } })
+}
+
+/// 대기표를 걸고 입력 한 줄을 쓴다 — 쓰기가 실패하면 대기표를 거둔다.
+fn write_input(
+    inner: &mut Inner,
+    text: &str,
+    reply: Option<Sender<TurnOutcome>>,
+) -> Result<(), ClientError> {
+    let tag = new_id();
+    inner.waiters.push_back(Waiter {
+        tag: tag.clone(),
+        started: false,
+        reply,
+    });
+    inner.turn_active = true;
+    if let Err(e) = write_line(inner, &user_line(text, &tag)) {
+        inner.waiters.retain(|w| w.tag != tag);
+        inner.turn_active = !inner.waiters.is_empty();
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// 전역 세션 표를 가리키는 핸들 — 몇 번 만들어도 같은 표를 본다.
@@ -847,14 +916,8 @@ impl LocalSupervisor {
             }
         }
         let (tx, rx) = mpsc::channel();
-        g.waiters.push_back(tx);
-        g.turn_active = true;
         g.last_event = Some(Instant::now());
-        if let Err(e) = write_line(&mut g, &user_line(text)) {
-            g.waiters.pop_back();
-            g.turn_active = false;
-            return Err(e);
-        }
+        write_input(&mut g, text, Some(tx))?;
         Ok(rx)
     }
 }
@@ -995,9 +1058,7 @@ impl Supervisor for LocalSupervisor {
         self.reg.table().insert(id.clone(), Arc::clone(&session));
         self.reg.save();
         if let Some(p) = opts.prompt {
-            let mut g = session.lock();
-            g.turn_active = true;
-            write_line(&mut g, &user_line(p))?;
+            write_input(&mut session.lock(), p, None)?;
         }
         let mut v = view(&session.lock());
         v["reused"] = Value::Bool(false);
@@ -1226,7 +1287,7 @@ mod tests {
     fn a_result_line_answers_the_oldest_waiter_with_the_joined_text() {
         let mut g = Inner::default();
         let (tx, rx) = mpsc::channel();
-        g.waiters.push_back(tx);
+        g.waiters.push_back(waiter("u1", Some(tx)));
         for t in ["첫째", "둘째"] {
             apply_line(
                 &mut g,
@@ -1237,6 +1298,71 @@ mod tests {
         assert_eq!(rx.recv().unwrap().unwrap(), "첫째\n\n둘째");
         assert_eq!(g.output.back().map(String::as_str), Some("첫째\n\n둘째"));
         assert!(!g.turn_active);
+    }
+
+    fn waiter(tag: &str, reply: Option<Sender<TurnOutcome>>) -> Waiter {
+        Waiter {
+            tag: tag.into(),
+            started: false,
+            reply,
+        }
+    }
+
+    fn said(t: &str) -> String {
+        line(json!({"type":"assistant","message":{"content":[{"type":"text","text":t}]}}))
+    }
+
+    fn started(tag: &str) -> String {
+        line(json!({"type":"command_lifecycle","command_uuid":tag,"state":"started"}))
+    }
+
+    /// 자가 턴 도중 쓴 입력은 자가 턴의 `result` 를 받지 않고 제 턴의 답을 받는다.
+    #[test]
+    fn a_self_opened_turn_does_not_take_a_pending_reply() {
+        let mut g = Inner::default();
+        g.lifecycle_seen = true;
+        apply_line(
+            &mut g,
+            &line(json!({"type":"system","subtype":"task_notification"})),
+        );
+        apply_line(
+            &mut g,
+            &line(json!({"type":"system","subtype":"init","session_id":"s"})),
+        );
+        let (tx, rx) = mpsc::channel();
+        g.waiters.push_back(waiter("u1", Some(tx)));
+        apply_line(&mut g, &said("자가"));
+        apply_line(&mut g, &line(json!({"type":"result","is_error":false})));
+        assert!(rx.try_recv().is_err(), "자가 턴의 답이 입력에 갔다");
+        assert!(g.turn_active, "기다리는 입력이 있으면 아직 바쁘다");
+        assert_eq!(g.output.back().map(String::as_str), Some("자가"));
+
+        apply_line(&mut g, &started("u1"));
+        apply_line(&mut g, &said("내 답"));
+        apply_line(&mut g, &line(json!({"type":"result","is_error":false})));
+        assert_eq!(rx.try_recv().unwrap().unwrap(), "내 답");
+        assert!(!g.turn_active);
+    }
+
+    /// 한 턴에 합쳐진 입력은 모두 그 턴의 답을 받고, 아직 시작 안 한 입력은 남는다.
+    #[test]
+    fn a_merged_turn_answers_every_started_input_and_only_those() {
+        let mut g = Inner::default();
+        let (a, ra) = mpsc::channel();
+        let (b, rb) = mpsc::channel();
+        let (c, rc) = mpsc::channel();
+        g.waiters.push_back(waiter("a", Some(a)));
+        g.waiters.push_back(waiter("b", Some(b)));
+        g.waiters.push_back(waiter("c", Some(c)));
+        apply_line(&mut g, &started("a"));
+        apply_line(&mut g, &started("b"));
+        apply_line(&mut g, &said("합침"));
+        apply_line(&mut g, &line(json!({"type":"result","is_error":false})));
+        // 답은 apply_line 안에서 바로 간다 — recv 로 기다리면 결함이 실패 대신 멈춤이 된다.
+        assert_eq!(ra.try_recv().unwrap().unwrap(), "합침");
+        assert_eq!(rb.try_recv().unwrap().unwrap(), "합침");
+        assert!(rc.try_recv().is_err());
+        assert_eq!(g.waiters.len(), 1);
     }
 
     #[test]
@@ -1379,21 +1505,33 @@ while [ $# -gt 0 ]; do
   case "$1" in --session-id|--resume) sid="$2"; shift ;; esac
   shift
 done
+turn() {
+  text=$(printf '%s' "$1" | sed -n 's/.*"text":"\([^"]*\)".*/\1/p')
+  tag=$(printf '%s' "$1" | sed -n 's/.*"uuid":"\([^"]*\)".*/\1/p')
+  printf '{"type":"command_lifecycle","command_uuid":"%s","state":"started"}\n' "$tag"
+  printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$sid"
+  if [ "$text" = perm ]; then
+    printf '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"}}}\n'
+    IFS= read -r ans
+    case "$ans" in *'"behavior":"allow"'*) out=allowed ;; *) out=denied ;; esac
+  else
+    out="echo:$text args:$ARGS"
+  fi
+  printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$out"
+  printf '{"type":"result","subtype":"success","is_error":false}\n'
+  if [ "$text" = bg ]; then
+    # 백그라운드 작업이 끝나 스스로 연 턴 — 다음 입력이 들어온 뒤에야 끝난다.
+    printf '{"type":"system","subtype":"task_notification"}\n'
+    printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$sid"
+    printf '{"type":"assistant","message":{"content":[{"type":"text","text":"self"}]}}\n'
+    IFS= read -r next
+    printf '{"type":"result","subtype":"success","is_error":false}\n'
+    turn "$next"
+  fi
+}
 while IFS= read -r line; do
   case "$line" in
-    *'"type":"user"'*)
-      text=$(printf '%s' "$line" | sed -n 's/.*"text":"\([^"]*\)".*/\1/p')
-      printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$sid"
-      if [ "$text" = perm ]; then
-        printf '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"}}}\n'
-        IFS= read -r ans
-        case "$ans" in *'"behavior":"allow"'*) out=allowed ;; *) out=denied ;; esac
-      else
-        out="echo:$text args:$ARGS"
-      fi
-      printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$out"
-      printf '{"type":"result","subtype":"success","is_error":false}\n'
-      ;;
+    *'"type":"user"'*) turn "$line" ;;
   esac
 done
 "#;
@@ -1478,6 +1616,48 @@ done
         sup.stop(&id).unwrap();
         sup.delete(&id).expect("멈춘 세션은 지운다");
         assert!(sup.status(&id).is_err());
+    }
+
+    /// 자가 턴 도중 보낸 입력은 제 턴의 답을 받는다 — 자가 턴은 출력 기록에만 남는다.
+    #[cfg(unix)]
+    #[test]
+    fn a_send_during_a_self_opened_turn_gets_its_own_reply() {
+        let (reg, _dir) = fake_registry("self-turn");
+        let sup = LocalSupervisor::with(reg);
+        let id = sup
+            .spawn(&SpawnOpts {
+                agent: "fake",
+                ..Default::default()
+            })
+            .expect("spawn")["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let rx = sup.subscribe(&id).unwrap();
+        let first = answer(&sup.send_input(&id, "bg").expect("첫 턴"));
+        assert!(first.starts_with("echo:bg"), "{first}");
+        // 자가 턴의 본문이 구독에 올 때까지 기다린다 — 그 뒤에 보내야 경합이 재현된다.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let f = rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("자가 턴이 안 왔다");
+            if f.pointer("/result/event_raw/progress/text")
+                .and_then(Value::as_str)
+                == Some("self")
+            {
+                break;
+            }
+        }
+        let next = answer(&sup.send_input(&id, "next").expect("자가 턴 뒤 턴"));
+        assert!(
+            next.starts_with("echo:next"),
+            "자가 턴의 답을 받았다: {next}"
+        );
+        let out = sup.output(&id, Some(3)).unwrap();
+        assert_eq!(out["total"], 3, "자가 턴도 출력 기록에 남는다: {out}");
+        assert_eq!(out["lines"][1], "self");
+        sup.stop(&id).unwrap();
     }
 
     /// 권한 확인 — 기다리는 물음이 행에 실리고, 답하면 자식이 그 답으로 턴을 마친다.

@@ -16,7 +16,7 @@ pub use crate::local::LocalSupervisor;
 ///
 /// 이 구분은 그쪽 종료 코드 축(2 vs 1)과 같은 축이다. 뭉뚱그리면 사용자가
 /// *"데몬을 띄워라"* 와 *"버그를 고쳐라"* 중 무엇을 해야 할지 모른다.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum ClientError {
     /// **전제 미충족** — 데몬이 없거나 소켓이 죽었다. 결함이 아니다.
     Unavailable(String),
