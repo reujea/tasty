@@ -216,6 +216,15 @@ min = 0.0
 max = 2000000.0
 suffix_key = "sup.settings.idle_sync_suffix"
 
+# 유휴 회수(`idle_reclaim`) — 위 유휴 체크 시각에 세션의 claude 를 내리고 다음 입력에 `--resume` 으로
+# 다시 띄운다. `default` 는 코드와 같아야 한다(`sync_compact::tests::manifest_defaults_match_the_code`).
+[[contributes.settings_pages.items]]
+kind = "toggle"
+id = "idle_reclaim"
+label_key = "sup.settings.idle_reclaim"
+storage_key = "idle_reclaim"
+default = true
+
 [[contributes.settings_pages.items]]
 kind = "number"
 id = "sync_threshold_tokens"

@@ -38,6 +38,7 @@ mod gate;
 mod history;
 mod hookless;
 mod i18n;
+mod idle_reclaim;
 mod ipc;
 mod local;
 mod md_table;

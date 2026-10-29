@@ -237,6 +237,8 @@ struct Inner {
     waiters: VecDeque<Waiter>,
     /// `command_lifecycle` 을 봤다 — 이후 턴 끝은 `started` 된 대기표에만 간다.
     lifecycle_seen: bool,
+    /// 쉬어서 놓았다(`reclaim`) — 행이 `reclaimed` 를 싣고, 다시 뜨면(`launch`) 내린다.
+    reclaimed: bool,
     prompts: VecDeque<Pending>,
     output: VecDeque<String>,
     output_total: usize,
@@ -387,7 +389,7 @@ fn view(inner: &Inner) -> Value {
         "agent_session_id": r.coord,
         "resumable": live.is_none() && r.has_conversation,
         "has_conversation": r.has_conversation,
-        "reclaimed": false,
+        "reclaimed": live.is_none() && inner.reclaimed,
         "add_dirs": r.add_dirs,
         "turn_active": inner.turn_active,
         "permission_prompts": r.permission_prompts,
@@ -507,6 +509,7 @@ fn launch(
     if inner.live.is_some() {
         return Ok(());
     }
+    inner.reclaimed = false;
     let profiles = reg.profiles();
     let profile = profiles
         .iter()
@@ -759,6 +762,14 @@ impl Supervisor for LocalSupervisor {
 
     fn stop(&self, id: &str) -> Result<(), ClientError> {
         kill(&mut self.reg.get(id)?.lock());
+        Ok(())
+    }
+
+    fn reclaim(&self, id: &str) -> Result<(), ClientError> {
+        let s = self.reg.get(id)?;
+        let mut g = s.lock();
+        kill(&mut g);
+        g.reclaimed = true;
         Ok(())
     }
 
@@ -1410,7 +1421,28 @@ done
         let reread = Registry::at(Some(dir.join("sessions.json")), None);
         assert!(reread.get(&id).is_ok(), "세션 기록이 저장되지 않았다");
 
+        sup.reclaim(&id).expect("reclaim");
+        let st = sup.status(&id).unwrap();
+        assert_eq!(st["state"], "stopped");
+        assert_eq!(
+            st["reclaimed"], true,
+            "쉬어서 놓은 세션은 행이 표지를 싣는다"
+        );
+        assert_eq!(st["resumable"], true);
+        let woke = answer(&sup.send_input(&id, "woke").expect("회수 뒤 재개 턴"));
+        assert!(woke.contains(&format!("--resume {id}")), "{woke}");
+        assert_eq!(
+            sup.status(&id).unwrap()["reclaimed"],
+            false,
+            "다시 뜨면 표지를 내린다"
+        );
+
         sup.stop(&id).unwrap();
+        assert_eq!(
+            sup.status(&id).unwrap()["reclaimed"],
+            false,
+            "손으로 멈춘 것은 회수가 아니다"
+        );
         sup.delete(&id).expect("멈춘 세션은 지운다");
         assert!(sup.status(&id).is_err());
     }

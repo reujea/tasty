@@ -403,6 +403,7 @@ sync_threshold = "[auto-sync] 作業セッションの確認 · 発動トーク�
 sync_threshold_suffix = "トークン"
 idle_sync = "[auto-sync] 待機セッションの確認 · 発動トークン (期限 240 秒/3,540 秒 · 0 = オフ)"
 idle_sync_suffix = "トークン"
+idle_reclaim = "[auto-sync] 待機チェック時にセッションのプロセスを回収 (次のメッセージで再開)"
 cache_watch = "[auto-sync] プロンプトキャッシュ再書き込みの通知"
 gate_max_rounds = "[auto-sync] 作業ごとの点検ラウンド"
 gate_max_rounds_suffix = "回"

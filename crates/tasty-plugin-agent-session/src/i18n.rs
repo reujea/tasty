@@ -193,6 +193,7 @@ mod tests {
         ("history.rs", include_str!("history.rs")),
         ("hookless.rs", include_str!("hookless.rs")),
         ("i18n.rs", include_str!("i18n.rs")),
+        ("idle_reclaim.rs", include_str!("idle_reclaim.rs")),
         ("ipc.rs", include_str!("ipc.rs")),
         ("local.rs", include_str!("local.rs")),
         ("models.rs", include_str!("models.rs")),

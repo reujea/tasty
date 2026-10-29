@@ -208,6 +208,12 @@ pub trait Supervisor {
     /// 프로세스를 놓는다 — **좌표는 남는다**(재개 가능).
     fn stop(&self, id: &str) -> Result<(), ClientError>;
 
+    /// 쉬는 세션을 놓는다(유휴 회수) — [`Self::stop`] 과 같고, 다시 뜰 때까지 행이 `reclaimed` 를
+    /// 싣는다. 탭은 그 표지를 보고 현행화를 다시 열지 않는다(`sync_compact::SyncState::reclaimed`).
+    fn reclaim(&self, id: &str) -> Result<(), ClientError> {
+        self.stop(id)
+    }
+
     /// 세션 레코드를 **지운다 — 되돌릴 수 없다**. 살아 있는 세션은 거절한다.
     ///
     /// GUI 단추는 **안 만든다** — 좌표가 사라져 대화로 돌아갈 길이 없어지므로, 실수로
