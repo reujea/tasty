@@ -259,11 +259,11 @@ fn wants_indicator(convo: &session_surface::Convo, active: &BTreeSet<String>) ->
 /// 친다 — 위 `ok=false` 와 같은 이유다.
 fn poll(sup: &impl Supervisor) -> Value {
     match sup.list() {
-        // 행도 함께 싣는다 — 탭 제목이 같은 주기의 목록으로 맞춰진다(`tab_title`).
+        // 행도 함께 싣는다 — 상태줄이 같은 주기의 목록으로 맞춰진다(`session_info`).
         Ok((rows, _)) => json!({
             "ok": true,
             "active": active_ids(&rows),
-            "rows": crate::tab_title::rows_json(&rows),
+            "rows": crate::session_info::rows_json(&rows),
         }),
         Err(_) => json!({ "ok": false }),
     }

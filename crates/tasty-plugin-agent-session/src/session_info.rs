@@ -26,7 +26,32 @@
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
+use serde_json::{Value, json};
+
+/// 폴러가 실어 보낼 세션 행 — 상태줄에 쓰는 칸만.
+pub fn rows_json(rows: &[crate::supervisor::SessionRow]) -> Value {
+    Value::Array(
+        rows.iter()
+            .map(|r| {
+                json!({
+                    "id": r.id,
+                    "agent": r.agent_name,
+                    "cwd": r.cwd(),
+                    // 상태줄의 에이전트 세션 id 도 같은 주기의 목록으로 채운다.
+                    "agent_session_id": r.agent_session_id(),
+                    // 상태줄의 이름 · 프로세스 칸 — 데몬이 실을 때만 있다(`session_info`).
+                    "name": r.raw().get("name"),
+                    "kind": r.raw().get("kind"),
+                    "turn_quiet_secs": r.raw().get("turn_quiet_secs"),
+                    "needs_input": r.raw().get("needs_input"),
+                    "pid": r.raw().get("pid"),
+                    "rss_kb": r.raw().get("rss_kb"),
+                    "started_unix": r.raw().get("started_unix"),
+                })
+            })
+            .collect(),
+    )
+}
 
 /// 데몬 행의 프로세스 칸. 셋 다 없으면 만들지 않는다.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -36,7 +61,7 @@ pub struct Proc {
     pub started_unix: Option<i64>,
 }
 
-/// 목록 행(`tab_title::rows_json` 이 옮긴 것)에서 프로세스 칸을 꺼낸다.
+/// 목록 행([`rows_json`] 이 옮긴 것)에서 프로세스 칸을 꺼낸다.
 pub fn proc_of_row(row: &Value) -> Option<Proc> {
     let p = Proc {
         pid: row.get("pid").and_then(Value::as_u64),

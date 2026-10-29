@@ -12,7 +12,7 @@ bundle = false
 permissions = [
     # surface meta 읽기(세션 짝 조회) · surface.list.
     "surface.read",
-    # surface meta 쓰기(세션을 surface 에 잇는다) · 탭 제목(`surface.set_title`) ·
+    # surface meta 쓰기(세션을 surface 에 잇는다) ·
     # 턴을 도는 동안의 탭 · 사이드바 실행 점(`surface.set_busy`).
     "surface.write",
     # **작업 폴더 고르기** — `file_picker.trigger` 가 이 권한을 요구한다.

@@ -61,7 +61,6 @@ mod supervisor;
 mod surface_link;
 mod sync_compact;
 mod sys_note;
-mod tab_title;
 mod tell;
 mod turn_archive;
 mod usage;
@@ -168,8 +167,6 @@ struct SupervisorPlugin {
     knobs: sync_compact::KnobCache,
     /// 이 탭이 안 보낸 턴의 답을 대화에 붙이는 세션 구독.
     streams: stream::Streams,
-    /// 이어진 세션을 알아볼 수 있게 붙이는 탭 제목.
-    titles: tab_title::TabTitles,
     /// 대화 탭의 턴을 기다리는 `agent_session.tell` 들(`tell` 모듈).
     tells: tell::Tells,
     /// 이번 잠에 회수 표시를 이미 켠 탭(`ipc::handle_sync`) — 다시 켜지 않는다.
@@ -1210,7 +1207,6 @@ impl Plugin for SupervisorPlugin {
                 self.activity.apply(&host, &self.convos, &params);
                 self.activity
                     .note_agent_sessions(&host, &mut self.convos, &params);
-                self.titles.apply(&host, &self.convos, &params);
                 // 같은 주기에 구독도 맞춘다 — 이어진 세션이 바뀐 것은 여기서 드러난다.
                 if let Some(h) = self.host.clone() {
                     self.streams.sync(&h, &self.convos);
