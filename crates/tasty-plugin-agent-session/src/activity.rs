@@ -62,6 +62,8 @@ pub struct Activity {
     /// 워크스페이스 점의 근거다. 바뀔 때만 보낸다. plugin 이 다시 뜨면 비어 있으므로
     /// 첫 주기에 모든 탭을 한 번씩 알린다.
     host_busy: BTreeMap<u32, bool>,
+    /// 호스트에 `surface.set_busy` 가 없다 — 한 번 알았으면 더 부르지 않는다.
+    host_lacks_busy: bool,
     /// 마지막으로 데몬이 "턴을 돈다" 고 한 세션. 못 물었으면 비운다.
     active: BTreeSet<String>,
     /// 이어진 대화 탭이 하나라도 있는가 — 없으면 워커가 데몬을 안 부른다.
@@ -171,6 +173,9 @@ impl Activity {
     /// 턴을 도는 동안에도 탭 점과 사이드바 워크스페이스 점이 꺼져 있다. 실패한 탭은
     /// 기록하지 않아 다음 주기에 다시 보낸다.
     fn sync_host_busy<H: HostCall>(&mut self, host: &H, convos: &Convos) {
+        if self.host_lacks_busy {
+            return;
+        }
         self.host_busy.retain(|sid, _| convos.contains_key(sid));
         for (&sid, convo) in convos {
             let busy = self.is_busy(convo);
@@ -183,6 +188,11 @@ impl Activity {
             ) {
                 Ok(_) => {
                     self.host_busy.insert(sid, busy);
+                }
+                Err(e) if crate::surface_link::host_lacks_method(&e) => {
+                    tracing::info!("호스트에 surface.set_busy 가 없다 — 탭 실행 표시 없이 돈다");
+                    self.host_lacks_busy = true;
+                    return;
                 }
                 Err(e) => tracing::warn!("agent_session surface {sid}: 실행 상태를 못 알렸다: {e}"),
             }
@@ -513,12 +523,18 @@ mod tests {
     struct BusyHost {
         calls: std::cell::RefCell<Vec<(u64, bool)>>,
         fail: std::cell::Cell<bool>,
+        /// 메서드가 없는 호스트처럼 거절한다.
+        missing: std::cell::Cell<bool>,
     }
 
     impl HostCall for BusyHost {
         fn call(&self, method: &str, params: Value) -> Result<Value, String> {
             if method != "surface.set_busy" {
                 return Ok(Value::Null);
+            }
+            if self.missing.get() {
+                self.calls.borrow_mut().push((0, false));
+                return Err("permission_denied: unknown ipc method: surface.set_busy".into());
             }
             if self.fail.get() {
                 return Err("down".into());
@@ -529,6 +545,25 @@ mod tests {
             ));
             Ok(Value::Null)
         }
+    }
+
+    /// 호스트에 `surface.set_busy` 가 없으면 한 번 거절당한 뒤 다시 부르지 않는다 — 주기마다
+    /// 부르면 거절과 경고가 끝없이 쌓인다.
+    #[test]
+    fn a_host_without_set_busy_is_asked_once() {
+        let host = BusyHost::default();
+        host.missing.set(true);
+        let mut act = Activity::default();
+        let mut convos: Convos = HashMap::new();
+        convos.insert(7007, convo("s1", false));
+        convos.insert(7008, convo("s2", false));
+        let busy = json!({ "ok": true, "active": ["s1", "s2"] });
+        let idle = json!({ "ok": true, "active": [] });
+        for _ in 0..3 {
+            act.apply(&host, &convos, &busy);
+            act.apply(&host, &convos, &idle);
+        }
+        assert_eq!(host.calls.borrow().len(), 1, "{:?}", host.calls.borrow());
     }
 
     /// 탭 점 · 사이드바 점의 근거는 바뀔 때만 호스트에 간다. 실패하면 다음 주기에 다시

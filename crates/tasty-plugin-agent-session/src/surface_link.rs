@@ -37,6 +37,12 @@ pub trait HostCall {
     fn call(&self, method: &str, params: Value) -> Result<Value, String>;
 }
 
+/// 호스트가 그 메서드를 모른다는 거절인가 — 이 plugin 은 호스트에 없을 수 있는 표시용
+/// 메서드(`surface.set_busy` · `surface.set_title`)를 부르고, 없으면 그 표시 없이 돈다.
+pub fn host_lacks_method(err: &str) -> bool {
+    err.contains("unknown ipc method")
+}
+
 /// 잇기가 실패하는 사유 — **부재와 고장을 가른다**.
 #[derive(Debug, PartialEq, Eq)]
 pub enum LinkError {

@@ -142,6 +142,10 @@ fn send<H: HostCall>(host: &H, sid: u32, title: Option<&str>, expect: Option<&st
         json!({ "surface_id": sid, "title": title, "expect": expect }),
     ) {
         Ok(v) => v.get("applied").and_then(Value::as_bool).unwrap_or(false),
+        Err(e) if crate::surface_link::host_lacks_method(&e) => {
+            tracing::debug!("agent_session surface {sid}: 호스트에 surface.set_title 이 없다");
+            false
+        }
         Err(e) => {
             tracing::warn!("agent_session surface {sid}: 탭 제목을 못 바꿨다: {e}");
             false
