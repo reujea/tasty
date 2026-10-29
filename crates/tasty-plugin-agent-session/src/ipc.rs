@@ -503,7 +503,7 @@ pub(crate) fn handle_start(
             clippy::let_underscore_must_use,
             reason = "A rollback failure would hide the link error that is being returned."
         )]
-        let _ = sup.stop(id);
+        let _ = sup.stop(id); // 되돌리기 실패는 삼킨다(위 주석).
         return Err(IpcMethodError::new(i18n::tn(
             "sup.err.spawn_link_rolled_back",
             &[id, &e.to_string()],

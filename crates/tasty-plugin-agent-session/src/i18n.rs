@@ -61,7 +61,7 @@ pub fn init(tr: Translator) {
         clippy::let_underscore_must_use,
         reason = "A second init keeps the first translator by design."
     )]
-    let _ = TR.set(tr);
+    let _ = TR.set(tr); // 두 번째 초기화는 첫 번역기를 둔다(위 주석).
 }
 
 /// 키를 문구로. **미설정·키 미스는 키 자체**를 낸다.
@@ -221,7 +221,6 @@ mod tests {
         ("surface_link.rs", include_str!("surface_link.rs")),
         ("sync_compact.rs", include_str!("sync_compact.rs")),
         ("sys_note.rs", include_str!("sys_note.rs")),
-        ("tab_title.rs", include_str!("tab_title.rs")),
         ("tell.rs", include_str!("tell.rs")),
         ("turn_archive.rs", include_str!("turn_archive.rs")),
         ("usage.rs", include_str!("usage.rs")),
