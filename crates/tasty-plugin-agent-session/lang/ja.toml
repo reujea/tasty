@@ -1,5 +1,5 @@
 [surface.kind]
-agent_session = "エージェント対話"
+agent_session = "エージェントセッション"
 
 [preset.field]
 agent = "エージェントプロファイル"

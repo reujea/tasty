@@ -1,5 +1,5 @@
 [surface.kind]
-agent_session = "에이전트 대화"
+agent_session = "에이전트 세션"
 
 [preset.field]
 agent = "agent 프로필"
