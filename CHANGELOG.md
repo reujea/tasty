@@ -17,6 +17,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **plugin 이 자기 surface 의 실행 중 표시를 켠다.** IPC `surface.set_busy {surface_id, busy}` (권한 `surface.write`, plugin 전용)로 소유 plugin surface 의 busy 를 켜고 끄면 탭 점·사이드바 워크스페이스 점과 개수·`surface.list` 의 `busy` 가 그 값을 쓴다. 다른 호출자와 터미널 surface 는 거절한다. 값은 1초 폴링이 지우지 않고, surface 가 닫히면 지워진다.
+
 ### Changed
 
 - **Latte 비포커스 터미널의 바탕과 기본 글자가 바뀐다.** 바탕은 crust `#dce0e8`, 글자는 `#5c5f77`이다. 포커스 바탕 쌍을 내장 테마의 터미널과 Markdown이 함께 쓴다. 사용자 테마의 값은 그대로 읽는다.

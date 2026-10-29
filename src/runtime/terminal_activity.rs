@@ -37,11 +37,22 @@ impl EngineMut<'_> {
             .unwrap_or(0)
     }
 
-    /// 로컬 폴링 결과와 원격 push 결과의 합집합.
+    /// 로컬 폴링 · plugin 보고 · 원격 push 결과의 합집합.
     #[cfg(test)]
     fn is_locally_or_mirror_busy(&self, surface_id: u32) -> bool {
         self.live.busy_surfaces.contains(&surface_id)
+            || self.live.plugin_busy_surfaces.contains(&surface_id)
             || self.remote.mirror_busy_surfaces.contains(&surface_id)
+    }
+
+    /// plugin surface가 알린 busy를 적용한다. 호출자가 소유 plugin인지는 IPC 핸들러가 검사한다.
+    /// 값이 바뀌었으면 true다.
+    pub(crate) fn set_plugin_surface_busy(&mut self, surface_id: u32, busy: bool) -> bool {
+        if busy {
+            self.live.plugin_busy_surfaces.insert(surface_id)
+        } else {
+            self.live.plugin_busy_surfaces.remove(&surface_id)
+        }
     }
 
     #[cfg(test)]
