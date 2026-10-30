@@ -66,6 +66,9 @@ pub struct Activity {
     host_lacks_busy: bool,
     /// 마지막으로 데몬이 "턴을 돈다" 고 한 세션. 못 물었으면 비운다.
     active: BTreeSet<String>,
+    /// 행이 `busy` 라고 한 세션 — 턴 · 기다리는 물음 · 턴 밖 작업(백그라운드 Bash · Monitor ·
+    /// 하위 에이전트) 중 하나라도 있다. `active` 를 포함한다.
+    working: BTreeSet<String>,
     /// 이어진 대화 탭이 하나라도 있는가 — 없으면 워커가 데몬을 안 부른다.
     watching: Arc<AtomicBool>,
 }
@@ -122,8 +125,11 @@ impl Activity {
         };
         // 데몬을 못 물었으면(`ok=false`) **일한다고 말하지 않는다** — 모르는
         // 것을 "진행 중" 으로 단정하면 영영 도는 표시가 남는다.
-        self.active = if ok {
-            field("active")
+        let ids = |k: &str| -> BTreeSet<String> {
+            if !ok {
+                return BTreeSet::new();
+            }
+            field(k)
                 .and_then(Value::as_array)
                 .map(|a| {
                     a.iter()
@@ -132,9 +138,9 @@ impl Activity {
                         .collect()
                 })
                 .unwrap_or_default()
-        } else {
-            BTreeSet::new()
         };
+        self.active = ids("active");
+        self.working = ids("working").union(&self.active).cloned().collect();
         // 닫힌 탭은 잊는다 — 안 지우면 다음에 같은 id 가 오면 끄기를 건너뛴다.
         self.shown.retain(|sid| convos.contains_key(sid));
         self.busy_shown.retain(|sid| convos.contains_key(sid));
@@ -144,7 +150,7 @@ impl Activity {
             let fresh = self.drawn_on.insert(sid, generation) != Some(generation);
             // 새 문서의 진행 표시는 숨김으로 시작한다.
             let was = self.shown.contains(&sid) && !fresh;
-            let want = wants_indicator(convo, &self.active);
+            let want = wants_indicator(convo, &self.working);
             if want != was {
                 session_surface::patch(host, sid, &script(want));
             }
@@ -207,9 +213,23 @@ impl Activity {
             .is_some_and(|id| self.active.contains(id))
     }
 
-    /// 이 탭의 세션이 일하는 중인가 — 이 탭이 기다리는 턴(맥락 턴 포함)이 있거나, 데몬이
-    /// 턴을 돈다고 했거나. 상태줄의 "응답 대기" 는 이 값 하나를 따른다.
+    /// 이 탭의 세션이 **일하는 중인가** — 넓은 판정. 턴(이 탭이 기다리는 턴 · 맥락 턴 · 비우기 ·
+    /// 압축 · 남이 보낸 턴)에 더해 기다리는 물음과 턴 밖 작업(백그라운드 Bash · Monitor · 하위
+    /// 에이전트)도 센다.
+    ///
+    /// "지금 자식을 내리면 잃는 것이 있는가" 와 같은 질문이라 탭 표시 · 상태줄 · 정지 전 질의 ·
+    /// 유휴 현행화 · 회수 · 작업 폴더 변경이 이 값 하나를 쓴다. 입력을 보낼지만 정하는 자리는
+    /// [`Self::turn_busy`] 를 쓴다 — 끝나지 않는 작업(개발 서버 등)이 대화를 막지 않게.
     pub fn is_busy(&self, convo: &session_surface::Convo) -> bool {
+        self.turn_busy(convo)
+            || convo
+                .session_id
+                .as_deref()
+                .is_some_and(|id| self.working.contains(id))
+    }
+
+    /// 턴이 도는가 — 좁은 판정. 새 입력을 보내면 그 턴 뒤에 쌓여야 하는가만 본다.
+    pub fn turn_busy(&self, convo: &session_surface::Convo) -> bool {
         convo.turns.iter().any(|t| t.pending)
             || convo.briefing
             || convo.clearing
@@ -245,11 +265,11 @@ fn status_script(convo: &session_surface::Convo, busy: bool) -> String {
 ///
 /// 이 탭이 보낸 턴을 기다리는 중이면 그 턴 자리에 이미 진행 표시가 돈다.
 /// 둘을 함께 켜면 같은 사실을 두 번 말한다.
-fn wants_indicator(convo: &session_surface::Convo, active: &BTreeSet<String>) -> bool {
+fn wants_indicator(convo: &session_surface::Convo, working: &BTreeSet<String>) -> bool {
     convo
         .session_id
         .as_deref()
-        .is_some_and(|id| active.contains(id))
+        .is_some_and(|id| working.contains(id))
         && !convo.turns.iter().any(|t| t.pending)
 }
 
@@ -263,6 +283,7 @@ fn poll(sup: &impl Supervisor) -> Value {
         Ok((rows, _)) => json!({
             "ok": true,
             "active": active_ids(&rows),
+            "working": working_ids(&rows),
             "rows": crate::session_info::rows_json(&rows),
         }),
         Err(_) => json!({ "ok": false }),
@@ -272,6 +293,14 @@ fn poll(sup: &impl Supervisor) -> Value {
 fn active_ids(rows: &[crate::supervisor::SessionRow]) -> Vec<&str> {
     rows.iter()
         .filter(|r| r.raw().get("turn_active").and_then(Value::as_bool) == Some(true))
+        .map(|r| r.id.as_str())
+        .collect()
+}
+
+/// 행이 `busy` 라고 한 세션 — 그 칸이 없는 행은 `turn_active` 만 본다.
+fn working_ids(rows: &[crate::supervisor::SessionRow]) -> Vec<&str> {
+    rows.iter()
+        .filter(|r| r.raw().get("busy").and_then(Value::as_bool) == Some(true))
         .map(|r| r.id.as_str())
         .collect()
 }
@@ -869,5 +898,46 @@ mod tests {
         let h = row_html();
         assert!(h.contains(r#"id="act""#) && h.contains(" hidden>"));
         assert!(script(true).contains("getElementById('act')"));
+    }
+
+    /// 턴이 끝나도 턴 밖 작업(백그라운드 Bash · Monitor · 하위 에이전트)이 남은 세션은 넓은 판정으로
+    /// 바쁘다 — 탭 점 · 정지 전 질의가 그것을 본다. 입력 판정(`turn_busy`)은 막지 않는다.
+    #[test]
+    fn background_work_is_busy_for_the_broad_judgement_only() {
+        let host = BusyHost::default();
+        let mut act = Activity::default();
+        let mut convos: Convos = HashMap::new();
+        convos.insert(7007, convo("s1", false));
+        act.apply(
+            &host,
+            &convos,
+            &json!({ "ok": true, "active": [], "working": ["s1"] }),
+        );
+        let c = &convos[&7007];
+        assert!(act.is_busy(c), "턴 밖 작업이 남은 세션은 바쁘다");
+        assert!(!act.turn_busy(c), "입력은 막지 않는다");
+        assert_eq!(*host.calls.borrow(), vec![(7007, true)]);
+        assert_eq!(busy_report(&act, &convos)["surfaces"], json!([7007]));
+        act.apply(
+            &host,
+            &convos,
+            &json!({ "ok": true, "active": [], "working": [] }),
+        );
+        assert!(!act.is_busy(&convos[&7007]));
+    }
+
+    /// 폴러는 행의 `busy` 를 `working` 으로, `turn_active` 를 `active` 로 옮긴다.
+    #[test]
+    fn the_poll_carries_busy_rows_as_working() {
+        let rows = vec![
+            crate::supervisor::SessionRow::from_raw_for_test(
+                json!({"id":"a","state":"running","turn_active":false,"busy":true}),
+            ),
+            crate::supervisor::SessionRow::from_raw_for_test(
+                json!({"id":"b","state":"running","turn_active":true,"busy":true}),
+            ),
+        ];
+        assert_eq!(working_ids(&rows), vec!["a", "b"]);
+        assert_eq!(active_ids(&rows), vec!["b"]);
     }
 }

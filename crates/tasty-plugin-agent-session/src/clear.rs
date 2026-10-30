@@ -293,7 +293,7 @@ impl crate::SupervisorPlugin {
         let Some(c) = self.convos.get_mut(&sid) else {
             return;
         };
-        let busy = self.activity.is_busy(c);
+        let busy = self.activity.turn_busy(c);
         match begin(host, sid, c, busy) {
             Ok(()) => {
                 tracing::info!("[agent_session] surface={sid}: 대화를 비우러 보냈다");

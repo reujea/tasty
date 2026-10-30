@@ -412,7 +412,7 @@ impl SupervisorPlugin {
             tell::direct(hh, reply, sid, session, params.clone());
             return;
         };
-        let busy = self.activity.is_busy(c);
+        let busy = self.activity.turn_busy(c);
         // 물음(권한·AskUserQuestion)을 기다리는 탭이면 이 말은 대기열로 들어갈 뿐 물음을 풀지 못한다.
         // 답을 기다리게 두면 보낸 쪽은 상한까지 서 있다가 "도는 중" 만 받는다 — 곧바로 그렇게 답한다.
         if tell::waits_on_question(c) {
@@ -457,7 +457,7 @@ impl SupervisorPlugin {
             .iter_mut()
             .filter(|(_, c)| !c.queued.is_empty())
             .filter_map(|(&sid, c)| {
-                if self.activity.is_busy(c) {
+                if self.activity.turn_busy(c) {
                     return None;
                 }
                 send_queue::take_batch(c).map(|t| (sid, t))
@@ -962,7 +962,7 @@ impl Plugin for SupervisorPlugin {
         // Loop(Alt+Enter)로 보냈으면 이 말에 체크리스트 게이트를 켜고, 그냥 보냈으면 끈다 — 쌓이는
         // 말이어도 받은 순간에 정한다(마지막으로 보낸 방식이 이긴다).
         gate::arm_for_send_url(c, sid, &ctx.url);
-        let busy = self.activity.is_busy(c);
+        let busy = self.activity.turn_busy(c);
         match send_queue::take_or_queue(c, &text, busy) {
             Some(now) => self.send_turn(&host, sid, &now, staged),
             None => {

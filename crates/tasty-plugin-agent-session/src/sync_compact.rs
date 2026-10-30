@@ -582,7 +582,7 @@ impl crate::SupervisorPlugin {
         let Some(c) = self.convos.get_mut(&sid) else {
             return Err(i18n::t("sup.sync.need_tab"));
         };
-        let busy = self.activity.is_busy(c);
+        let busy = self.activity.turn_busy(c);
         if busy || c.clearing || c.sync.running() || !c.queued.is_empty() {
             return Err(i18n::t("sup.sync.busy"));
         }
@@ -685,7 +685,7 @@ impl crate::SupervisorPlugin {
         let mut fail = Vec::new();
         let mut auto = Vec::new();
         for (&sid, c) in &self.convos {
-            match next_step(c, self.activity.is_busy(c), now) {
+            match next_step(c, self.activity.turn_busy(c), now) {
                 Step::Nothing => {}
                 Step::Compact(mode) => compact.push((sid, mode)),
                 Step::Fail(why) => fail.push((sid, why)),
@@ -716,7 +716,7 @@ impl crate::SupervisorPlugin {
             .convos
             .iter()
             .filter(|(_, c)| {
-                !self.activity.is_busy(c)
+                !self.activity.turn_busy(c)
                     && !c.sync.running()
                     && !c.clearing
                     && c.session_id.is_some()

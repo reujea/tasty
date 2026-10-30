@@ -83,6 +83,7 @@ kind_unsupported = "agent 종류 {} 는 여기서 띄울 수 없다 — claude �
 bad_permission_mode = "모르는 권한 모드다: {}"
 no_such_prompt = "기다리는 물음 {} 이 없다"
 turn_running = "턴이 도는 중이다 — 끝난 뒤 다시 한다"
+background_running = "백그라운드 작업이 도는 중이다 — 지금 다시 띄우면 작업이 멈춘다. 끝난 뒤 다시 한다"
 surface_has_session = "surface {} 는 이미 세션 {} 을 들고 있다 — 먼저 `agent-session link-remove` 로 끊는다"
 surface_not_linked = "surface {} 에 세션이 묶여 있지 않다 — `agent-session link-add` 로 먼저 잇는다"
 host_call = "호스트 호출 실패: {}"
@@ -396,16 +397,16 @@ outro = "tasty CLI 로 윈도우·탭·surface 를 다룰 수 있다. `tasty lis
 agent_session = "에이전트 세션"
 
 [sup.settings]
-memory_turns = "[컨텍스트 설정] 메모리에 유지할 턴 수 (0 = 무제한)"
+memory_turns = "메모리 유지 턴 수 (0 = 전부)"
 memory_turns_suffix = "턴"
-disk_swap = "[컨텍스트 설정] 메모리 초과 턴을 버리지 않고 디스크로 옮기기"
-sync_threshold = "[auto-sync] 작업 세션 체크 · 발화 토큰 (0 = 끔)"
+disk_swap = "넘친 턴을 디스크로 옮기기"
+sync_threshold = "작업 중 현행화 토큰 (0 = 끔)"
 sync_threshold_suffix = "토큰"
-idle_sync = "[auto-sync] 유휴 세션 체크 · 발화 토큰 (만료 240초/3,540초 · 0 = 끔)"
+idle_sync = "유휴 현행화 토큰 (240초/3,540초 · 0 = 끔)"
 idle_sync_suffix = "토큰"
-idle_reclaim = "[auto-sync] 유휴 체크 시각에 세션 프로세스 회수 (다음 메시지에 재개)"
-cache_watch = "[auto-sync] 프롬프트 캐시 재작성 알림"
-gate_max_rounds = "[auto-sync] 일 하나당 점검 라운드"
+idle_reclaim = "유휴 세션 프로세스 회수"
+cache_watch = "프롬프트 캐시 재작성 알림"
+gate_max_rounds = "작업당 체크리스트 반복 수"
 gate_max_rounds_suffix = "회"
 
 [sup.sync]

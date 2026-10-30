@@ -155,9 +155,10 @@ required = false
 
 # ── 설정 페이지 ─────────────────────────────────────────────────────────
 #
-# 칸 종류에 섹션 제목이 없어 섹션은 라벨 앞 표기로 가른다 — `[컨텍스트 설정]` · `[auto-sync]`(ADR-0389).
+# 라벨은 설정 화면의 라벨 칸(최대 240px)에 한두 줄로 들어가게 짧게 둔다 — 세부(만료 시각 · 재개 방식)는
+# `docs/surfaces/agent-session/index.md` 의 설정 절에 있다.
 #
-# [컨텍스트 설정] 대화 탭의 턴 보관 한도 — 터미널의 scrollback 줄 수·디스크 스왑과 같은 축(`turn_archive`).
+# 대화 탭의 턴 보관 한도 — 터미널의 scrollback 줄 수·디스크 스왑과 같은 축(`turn_archive`).
 # 기본값은 `turn_archive::read_limits` 의 기본과 같아야 한다(호스트는 안 건드린 값을
 # 비워서 돌려준다).
 [[contributes.settings_pages]]
@@ -182,7 +183,7 @@ label_key = "sup.settings.disk_swap"
 storage_key = "disk_swap"
 default = false
 
-# [auto-sync] 캐시 재작성 알림(`cache_watch`, ADR-0380) — 끄면 알림·상태줄 토큰만 끄고 지표는 남긴다.
+# 캐시 재작성 알림(`cache_watch`, ADR-0380) — 끄면 알림·상태줄 토큰만 끄고 지표는 남긴다.
 # `default` 는 코드와 같아야 한다(`cache_watch::tests::manifest_default_matches_the_code`).
 [[contributes.settings_pages.items]]
 kind = "toggle"

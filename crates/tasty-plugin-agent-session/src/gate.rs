@@ -186,7 +186,7 @@ impl crate::SupervisorPlugin {
         let mut due: Vec<(u32, String, u32)> = Vec::new();
         let mut knobs: Option<Knobs> = None;
         for (&sid, c) in self.convos.iter_mut() {
-            let busy = self.activity.is_busy(c);
+            let busy = self.activity.turn_busy(c);
             if !ready(c, busy) {
                 continue;
             }

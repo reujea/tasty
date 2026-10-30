@@ -139,7 +139,7 @@ impl crate::SupervisorPlugin {
         let due: Vec<(u32, String)> = self
             .convos
             .iter()
-            .filter(|(_, c)| c.catch_up_on_finish && !self.activity.is_busy(c))
+            .filter(|(_, c)| c.catch_up_on_finish && !self.activity.turn_busy(c))
             .filter_map(|(sid, c)| Some((*sid, c.session_id.clone()?)))
             .collect();
         for (sid, session) in due {

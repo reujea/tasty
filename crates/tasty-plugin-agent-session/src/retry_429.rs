@@ -161,7 +161,7 @@ impl crate::SupervisorPlugin {
             .filter(|(_, c)| due(&c.retry, now))
             .filter(|(_, c)| !c.clearing && c.needs_input.is_none() && !c.sync.running())
             .filter_map(|(&sid, c)| {
-                let busy = self.activity.is_busy(c);
+                let busy = self.activity.turn_busy(c);
                 let text = c.retry.pending.take()?.text;
                 send_queue::take_or_queue(c, &text, busy).map(|t| (sid, t))
             })

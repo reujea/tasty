@@ -140,6 +140,9 @@ pub(super) fn apply_line(inner: &mut Inner, line: &str) -> bool {
                 });
             }
         }
+        "system" => {
+            inner.tasks.apply(&v);
+        }
         "command_lifecycle" => {
             inner.lifecycle_seen = true;
             if v.get("state").and_then(Value::as_str) == Some("started")
@@ -208,6 +211,7 @@ pub(super) fn settle_exit(inner: &mut Inner, generation: u64) {
         reap(&mut l.child);
     }
     inner.turn_active = false;
+    inner.tasks.clear();
     inner.prompts.clear();
     inner.turn_text.clear();
     let tail: Vec<String> = inner.stderr_tail.iter().cloned().collect();

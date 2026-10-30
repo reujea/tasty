@@ -32,6 +32,7 @@
 //! `$TASTY_PLUGIN_DATA_DIR/sessions.json` 에 남아 plugin 이 다시 떠도 `--resume` 으로 잇는다.
 //! 살아 있는 자식은 plugin 과 함께 내려간다.
 
+mod background;
 mod turns;
 
 use std::collections::{HashMap, VecDeque};
@@ -232,6 +233,8 @@ struct Inner {
     live: Option<Live>,
     generation: u64,
     turn_active: bool,
+    /// 턴 밖에서 도는 작업(백그라운드 Bash · Monitor · 하위 에이전트) — [`background`].
+    tasks: background::Tasks,
     last_event: Option<Instant>,
     turn_text: Vec<String>,
     waiters: VecDeque<Waiter>,
@@ -392,6 +395,8 @@ fn view(inner: &Inner) -> Value {
         "reclaimed": live.is_none() && inner.reclaimed,
         "add_dirs": r.add_dirs,
         "turn_active": inner.turn_active,
+        "background_tasks": inner.tasks.to_json(),
+        "busy": busy_of(inner),
         "permission_prompts": r.permission_prompts,
     });
     let o = v.as_object_mut().expect("json! 객체");
@@ -431,6 +436,15 @@ fn view(inner: &Inner) -> Value {
         o.insert("started_unix".into(), json!(l.started_unix));
     }
     v
+}
+
+/// 세션이 일하는 중인가 — 턴 · 기다리는 물음 · 턴 밖 작업 중 하나라도 있으면.
+///
+/// 자식을 내리면 잃는 것이 있는가와 같은 질문이다. 소비자(탭 표시 · 정지 전 질의 · 회수)는
+/// 행의 `busy` 를 읽고, 입력을 보낼지만 정하는 자리는 `turn_active` 를 읽는다.
+fn busy_of(inner: &Inner) -> bool {
+    inner.live.is_some()
+        && (inner.turn_active || !inner.prompts.is_empty() || !inner.tasks.is_empty())
 }
 
 fn write_line(inner: &mut Inner, v: &Value) -> Result<(), ClientError> {
@@ -617,6 +631,7 @@ fn kill(inner: &mut Inner) {
         inner.generation = g + 1;
     }
     inner.turn_active = false;
+    inner.tasks.clear();
     inner.prompts.clear();
     inner.turn_text.clear();
     for w in inner.waiters.drain(..) {
@@ -1006,6 +1021,10 @@ impl LocalSupervisor {
         if g.turn_active {
             return Err(invalid_state(crate::i18n::t("sup.err.turn_running")));
         }
+        // 다시 띄우면 턴 밖 작업이 함께 죽는다.
+        if !g.tasks.is_empty() {
+            return Err(invalid_state(crate::i18n::t("sup.err.background_running")));
+        }
         let before = g.rec.add_dirs.clone();
         if add {
             if !g.rec.add_dirs.contains(&path) {
@@ -1326,7 +1345,14 @@ turn() {
     out="echo:$text args:$ARGS"
   fi
   printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$out"
+  if [ "$text" = endbg ]; then
+    printf '{"type":"system","subtype":"background_tasks_changed","tasks":[]}\n'
+  fi
   printf '{"type":"result","subtype":"success","is_error":false}\n'
+  if [ "$text" = spawnbg ]; then
+    # 턴은 끝났지만 백그라운드 작업이 남는다(claude 2.1.308 실측 줄).
+    printf '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1","task_type":"local_bash","description":"srv"}]}\n'
+  fi
   if [ "$text" = bg ]; then
     # 백그라운드 작업이 끝나 스스로 연 턴 — 다음 입력이 들어온 뒤에야 끝난다.
     printf '{"type":"system","subtype":"task_notification"}\n'
@@ -1445,6 +1471,51 @@ done
         );
         sup.delete(&id).expect("멈춘 세션은 지운다");
         assert!(sup.status(&id).is_err());
+    }
+
+    /// 턴이 끝나도 백그라운드 작업이 남으면 행이 `busy` 다 — 입력은 받고, 다시 띄우는 폴더 변경은
+    /// 거절한다(작업이 함께 죽는다). 작업이 끝나면 풀린다.
+    #[cfg(unix)]
+    #[test]
+    fn background_tasks_keep_the_row_busy_after_the_turn() {
+        let (reg, dir) = fake_registry("bg-busy");
+        let sup = LocalSupervisor::with(reg);
+        let id = sup
+            .spawn(&SpawnOpts {
+                agent: "fake",
+                ..Default::default()
+            })
+            .expect("spawn")["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        sup.send_input(&id, "spawnbg").expect("턴");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut st = sup.status(&id).unwrap();
+        while st["background_tasks"].as_array().is_none_or(Vec::is_empty)
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(20));
+            st = sup.status(&id).unwrap();
+        }
+        assert_eq!(st["turn_active"], false, "{st}");
+        assert_eq!(st["busy"], true, "작업이 남은 세션은 바쁘다: {st}");
+        assert_eq!(st["background_tasks"][0]["type"], "local_bash");
+        let refused = sup.add_dir(&id, dir.to_str().unwrap()).unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .contains(&crate::i18n::t("sup.err.background_running")),
+            "{refused}"
+        );
+        let out = answer(
+            &sup.send_input(&id, "endbg")
+                .expect("작업 중에도 입력은 간다"),
+        );
+        assert!(out.starts_with("echo:endbg"), "{out}");
+        let st = sup.status(&id).unwrap();
+        assert_eq!(st["busy"], false, "{st}");
+        sup.stop(&id).unwrap();
     }
 
     /// 자가 턴 도중 보낸 입력은 제 턴의 답을 받는다 — 자가 턴은 출력 기록에만 남는다.

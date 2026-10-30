@@ -48,7 +48,9 @@ Claude Code 를 터미널 TUI 가 아니라 stream-json 모드로 띄우고, 그
 - 턴: stdin 에 `uuid` 꼬리표를 실은 `user` 메시지를 쓰고 `result` 줄에서 턴을 닫는다. 취소는 `control_request{subtype: interrupt}` 다.
 - 자가 턴: 백그라운드 작업이 끝나면 claude 가 입력 없이 턴을 연다(`system/task_notification` → `system/init` → … → `result`). 탭은 이 턴도 도는 턴으로 보이고 답을 기록에 남긴다. 턴 끝의 답은 `command_lifecycle` 에서 `started` 로 보고된 입력에만 간다. 그래서 자가 턴 도중 보낸 입력은 자가 턴이 아니라 제 턴의 답을 받고, 한 턴에 합쳐진 입력들은 모두 같은 답을 받는다. `command_lifecycle` 을 내지 않는 claude 에서는 도착 순서로 짝짓는다.
 - 재개: 멈춘 세션에 턴을 보내면 `--resume <claude 세션 id>` 로 다시 띄운다. `/clear` 뒤 claude 가 새 세션 id 를 내면 그것을 좌표로 바꿔 적는다.
-- 추가 폴더: 바뀌면 자식을 내리고 `--resume` 으로 다시 띄운다(대화는 그대로). 턴 중에는 거절한다.
+- 추가 폴더: 바뀌면 자식을 내리고 `--resume` 으로 다시 띄운다(대화는 그대로). 턴 중이나 턴 밖 작업이 남은 동안에는 거절한다.
+- 턴 밖 작업: 백그라운드 Bash · Monitor · 백그라운드 하위 에이전트는 턴이 끝나도 남는다. 실행기는 `system/background_tasks_changed`(살아 있는 작업 전체)를 정본으로, 그 줄이 없는 claude 에서는 `task_started` · `task_updated` · `task_notification` 으로 목록을 맞춘다. 세션 행은 `background_tasks` 와 `busy`(턴 · 기다리는 물음 · 턴 밖 작업 중 하나라도 있음)를 싣는다.
+- 바쁨 판정: 넓은 판정(`busy`)은 탭 점 · 상태줄 · 정지 전 질의(`agent_session.lifecycle_busy`) · 유휴 현행화 · 유휴 회수 · 추가 폴더 변경이 쓴다 — 자식을 내리면 잃는 것이 있는가와 같은 질문이다. 입력 전송 · 대기열 · 재시도 · 체크리스트 게이트 · 비우기 · 문턱 현행화는 턴 판정(`turn_active`)만 본다. 끝나지 않는 작업(개발 서버 등)이 대화를 막지 않게 하기 위해서다.
 - 종료: 탭을 닫으면 그 세션의 자식을 내린다. 기록은 남아 다시 이을 수 있다.
 
 ## 저장·복원
@@ -56,6 +58,18 @@ Claude Code 를 터미널 TUI 가 아니라 stream-json 모드로 띄우고, 그
 - 저장: 탭 스냅샷에 세션 id 와 턴 기록 일부, 게이트 상태를 싣는다. 세션 기록은 plugin 데이터 폴더에 따로 남는다.
 - 복원: 탭이 복원되면 같은 세션 id 로 다시 잇는다. 자식은 첫 턴에 `--resume` 으로 뜬다.
 - 실패: 세션 기록이 없으면 시작 폼을 그린다.
+
+## 설정
+
+설정 화면의 agent_session 페이지다. 라벨은 짧게 두고 세부는 여기에 둔다.
+
+- `memory_turns`: 탭 메모리에 남길 턴 수. 0 이면 전부.
+- `disk_swap`: 넘친 턴을 버리지 않고 디스크로 옮긴다.
+- `sync_threshold_tokens`: 작업 중인 세션의 컨텍스트가 이 토큰 수를 넘으면 턴 뒤에 현행화 → compact 를 연다. 0 이면 끈다.
+- `idle_sync_tokens`: 쉬는 세션이 이 토큰 수 이상이면 유휴 시각(캐시 수명 − 1분: 240초 · 3,540초)에 현행화 → compact 를 연다. 0 이면 끈다.
+- `idle_reclaim`: 유휴 시각에 세션의 claude 를 내린다. 다음 입력이 `--resume` 으로 다시 띄운다.
+- `cache_watch`: 프롬프트 캐시 재작성 알림.
+- `gate_max_rounds`: 작업 하나에 체크리스트 게이트를 몇 번까지 돌리나.
 
 ## IPC·CLI
 
