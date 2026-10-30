@@ -131,6 +131,10 @@ pub struct Convo {
     pub known_agents: Vec<String>,
     /// supervisor 설정의 agent 프로필 전수. 못 읽으면 비고, 그때는 직접 친다.
     pub profiles: Vec<crate::agents::AgentProfile>,
+    /// 역할 폴더 명부 — 시작 폼의 역할 칸과 관리 절이 쓴다.
+    pub roles: Vec<crate::roles::Role>,
+    /// 관리 절(프로필 · 역할)의 마지막 결과 한 줄 — 폼을 다시 그릴 때 보인다.
+    pub manage_note: Option<String>,
     /// 폴더 단추로 고른 값 — 폼을 다시 그릴 때 칸에 되싣는다.
     pub cwd_pick: String,
     /// 직전 시작이 **실패한 사유** — 화면에 남긴다.
@@ -496,6 +500,8 @@ pub struct StartForm {
     pub adopt: Option<String>,
     /// 기동 권한 모드(protocol 13) — 비우면 agent 프로필의 모드.
     pub permission_mode: Option<String>,
+    /// 고른 역할 폴더 이름 — 체크 칸 `r` 이 여럿 온다.
+    pub roles: Vec<String>,
 }
 
 pub fn parse_start(url: &str) -> Option<StartForm> {
@@ -520,6 +526,12 @@ pub fn parse_start(url: &str) -> Option<StartForm> {
         name: get("n="),
         adopt: get("ad="),
         permission_mode: get("pm="),
+        roles: fields
+            .iter()
+            .filter_map(|kv| kv.strip_prefix("r="))
+            .map(percent_decode)
+            .filter(|v| !v.trim().is_empty())
+            .collect(),
     })
 }
 
@@ -591,6 +603,10 @@ pub fn render(convo: &Convo, busy: bool) -> String {
             &convo.profiles,
             &convo.cwd_pick,
             convo.start_error.as_deref(),
+            &start_form::Extras {
+                roles: &convo.roles,
+                manage_note: convo.manage_note.as_deref(),
+            },
         );
     }
     let mut h = String::with_capacity(4096);
@@ -1008,7 +1024,7 @@ if(log)log.scrollTop=log.scrollHeight;
     h.push_str(&crate::prompts::script_html());
     h.push_str(&crate::clear::script_html());
     h.push_str(&crate::md_table::script_html());
-    h.push_str(&crate::commands::script_html());
+    h.push_str(&crate::commands::script_html(convo.agent_kind.as_deref()));
     h.push_str(&crate::statusline::script_html());
     h
 }
@@ -3758,9 +3774,20 @@ mod spec_conformance {
     /// 셌는데, 그러면 **세션당 값**을 더해도 걸린다(model·name·첫 메시지 —
     /// 그 셋은 프로필을 고치지 않는다). 숫자를 올리면 가드가 헐거워지니,
     /// **허용 목록**으로 바꾼다 — 모르는 칸이 생기면 그때 걸린다.
+    ///
+    /// 프로필 편집은 **관리 절**(`manage`, 문서 끝의 `id="manage"`)에만 있다 — 사용자가 시작 화면에서
+    /// 프로필 · 역할을 관리하기로 정했다(2026-10-30). 시작 폼 자체(관리 절 앞)는 여전히 세션당 값만 받는다.
     #[test]
     fn the_form_offers_no_way_to_edit_profiles() {
-        let h = render_start(&[], &[], &[prof("cc", "claude", None, &[])], "", None);
+        let page = render_start(&[], &[], &[prof("cc", "claude", None, &[])], "", None);
+        let cut = page
+            .find(r#"id="manage""#)
+            .expect("관리 절이 없다 — 프로필을 고칠 자리가 화면에 없다");
+        assert!(
+            page[cut..].contains(crate::manage::PROFILE_SAVE),
+            "관리 절에 프로필 저장이 없다"
+        );
+        let h = &page[..cut];
         // 이 폼이 받는 것은 **세션당 값**뿐이다. 프로필에 속한 것
         // (env·kind·바이너리 경로)은 여기서 못 고친다.
         // `ad`(이어받을 좌표)도 **세션당 값**이다 — 어느 대화를 이어서
@@ -4023,7 +4050,7 @@ mod start_fields_tests {
     /// **그 칸이 실제로 읽힌다** — 그려 놓고 안 읽으면 같은 일이다.
     #[test]
     fn what_the_form_sends_is_read_back() {
-        let url = "about:blank?a=cc&c=%2Ftmp&m=sonnet&n=%EC%9D%BC&ad=f395ed9e&agent-start=1";
+        let url = "about:blank?a=cc&c=%2Ftmp&m=sonnet&n=%EC%9D%BC&ad=f395ed9e&r=builder&r=bdd-reviewer&agent-start=1";
         assert_eq!(
             parse_start(url),
             Some(StartForm {
@@ -4033,6 +4060,7 @@ mod start_fields_tests {
                 name: Some("일".into()),
                 adopt: Some("f395ed9e".into()),
                 permission_mode: None,
+                roles: vec!["builder".into(), "bdd-reviewer".into()],
             })
         );
     }

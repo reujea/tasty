@@ -9,12 +9,13 @@
 
 ## 목적·지원 범위
 
-Claude Code 를 터미널 TUI 가 아니라 stream-json 모드로 띄우고, 그 대화를 턴 기록으로 보여 주는 대화 탭이다. 쉘 탭처럼 입력하고 답을 받지만 자식에 TTY 가 없어 화면 격자·커서·키 입력은 없다.
+Claude Code(stream-json 모드)나 pi(rpc 모드)를 터미널 TUI 가 아니라 줄 단위 JSON 으로 띄우고, 그 대화를 턴 기록으로 보여 주는 대화 탭이다. 쉘 탭처럼 입력하고 답을 받지만 자식에 TTY 가 없어 화면 격자·커서·키 입력은 없다.
 
 - 지원: 새 세션 시작 · 기존 세션 잇기 · 턴 입력과 답 · 도는 턴 취소 · 권한 확인과 질문(`AskUserQuestion`)에 탭에서 답하기 · 추가 작업 폴더 · `/clear` · 현행화 후 compact · 체크리스트 게이트 · 상태줄(모델 · 컨텍스트 · 사용량).
 - 현행화 후 compact 는 세 자리에서 자동으로 연다 — 턴 끝 컨텍스트가 기준을 넘을 때(`auto`) · 쉬는 탭의 캐시가 식기 전(`idle`) · 5시간·7일 사용 한도 중 큰 쪽이 90% 를 넘을 때(`limit`, 그 한도 창마다 한 번). 한도 사용률은 claude.ai 로그인 프로필만 받으므로 API 키 프로필에서는 `limit` 이 열리지 않는다.
 - 유휴 회수: 쉬는 탭의 시각(캐시 수명 − 1분: 5분 캐시 240초 · 1시간 캐시 3,540초)에 세션의 claude 를 내린다. 컨텍스트가 유휴 기준 이상이면 `idle` 현행화 → compact 가 끝난 뒤(실패해도), 미만이거나 기준이 0 이면 바로 내린다. 탭에는 `sleep` 과 같은 표시가 켜지고 다음 입력이 `--resume` 으로 다시 띄운다. 설정 `idle_reclaim`(기본 켬)으로 끈다.
-- 지원하지 않음: claude 외 에이전트(`kind` 가 `claude` 가 아닌 프로필은 거절한다) · 모델 목록 조회(별칭과 프로필의 `model` 을 보인다) · 동시 실행 수 상한.
+- pi 세션: 실행기가 pi 의 rpc 줄을 claude stream-json 모양으로 바꿔 넣는다 — 대화 화면 · 출력 기록 · 현행화가 같은 길을 탄다. 권한 확인 · 질문 · `command_lifecycle` · 턴 밖 작업 · 상태줄의 사용 한도와 claude hook(`claude-idle` 등)은 pi 에 없다. `/clear` 는 `new_session`, `/compact` 는 `compact` 명령으로 간다.
+- 지원하지 않음: `claude` · `pi` 외 종류(그 프로필은 거절한다) · 모델 목록 조회(별칭과 프로필의 `model` 을 보인다) · 동시 실행 수 상한.
 
 ### agent 프로필
 
@@ -22,8 +23,8 @@ Claude Code 를 터미널 TUI 가 아니라 stream-json 모드로 띄우고, 그
 
 | 칸 | 뜻 | claude 인자 |
 |---|---|---|
-| `kind` | `claude` 만 받는다 | — |
-| `command` | 실행 파일과 앞붙이 인자(공백 분리, 기본 `claude`) | — |
+| `agent_type` | `claude` 또는 `pi`(옛 파일의 `kind` 도 읽는다) | — |
+| `command` | 실행 파일과 앞붙이 인자(공백 분리, 비우면 종류 이름) | — |
 | `cwd` | 기본 작업 폴더 | 자식의 cwd |
 | `env` | 자식 환경에 더할 값(예: `CLAUDE_CONFIG_DIR`) | — |
 | `model` | 기본 모델 | `--model` |
@@ -33,6 +34,29 @@ Claude Code 를 터미널 TUI 가 아니라 stream-json 모드로 띄우고, 그
 | `args` | 맨 뒤에 붙일 인자 | 그대로 |
 
 자식 환경에서는 `TASTY_*` · `CLAUDE_CODE_*` · `CLAUDE_PID` · `CLAUDECODE` 를 뺀다 — 자식의 hook 이 tasty 를 부모로 오인하지 않게 한다.
+
+pi 프로필은 `model` · `env` · `cwd` · `args` 와 `add_dirs` 만 쓴다(`permission_mode` · `settings` 는 claude 칸이다). pi 설정 폴더는 보통 `env` 의 `PI_CODING_AGENT_DIR` 로 고른다. pi 의 명령줄은 `pi --mode rpc --session-id <좌표>` 에 `--name` · `--model` · `--append-system-prompt` 를 붙인다. pi 는 그 id 의 세션이 없으면 만들고 있으면 이으므로 새 세션과 재개가 같은 인자다. 추가 폴더는 pi 에 없어 그 목록을 지침 끝에 한 줄로 알린다.
+
+세션 하나에 프로필은 하나만 고른다(시작 폼의 select · CLI `--agent`).
+
+### 역할 폴더
+
+역할 폴더는 `CLAUDE.md`(지침)를 가진 폴더다. 명부는 `$TASTY_PLUGIN_DATA_DIR/roles.json` 이고 이름 → 경로를 적는다. 세션을 띄울 때 여럿을 고른다(시작 폼의 체크 칸 · CLI `start --roles a,b` · 탭 복제는 원본의 역할을 옮긴다). 모르는 이름이 있으면 띄우기 전에 거절하고, 띄운 뒤 명부에서 빠진 역할은 로그를 남기고 빼고 다시 띄운다.
+
+| 종류 | 역할 폴더 하나당 |
+|---|---|
+| claude | `--add-dir <폴더>` 를 붙이고, 자식 환경에 `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1` 을 넣어 그 폴더의 `CLAUDE.md` 를 읽게 한다 |
+| pi | `--append-system-prompt <폴더>/CLAUDE.md` (`CLAUDE.md` 가 없는 폴더는 건너뛴다) |
+
+세션 기록과 세션 행은 고른 역할 이름(`roles`)을 싣는다.
+
+### 관리
+
+시작 폼 아래 "프로필 · 역할 관리" 절에서 고친다. 고친 뒤 폼을 다시 그려 select 와 체크 칸에 바로 보인다.
+
+- 프로필 추가 · 고치기: 이름 · 종류 · 실행 명령 · 작업 폴더 · 모델 · 환경(줄마다 `KEY=VALUE`). 있는 프로필은 적은 칸만 바꾸고 폼에 없는 칸(`settings` · `add_dirs` · `args` · `permission_mode`)은 둔다. 이름을 고르면 지금 값이 칸에 채워진다.
+- 프로필 지우기.
+- 역할 더하기(이름 · 폴더) · 하위 폴더 가져오기(`CLAUDE.md` 가 있는 하위 폴더를 폴더 이름으로 모두 더한다) · 역할 지우기(폴더는 건드리지 않는다).
 
 ## 상태 소유자
 
@@ -79,6 +103,7 @@ Claude Code 를 터미널 TUI 가 아니라 stream-json 모드로 띄우고, 그
 - 탭 연결: `link-add` · `link-of` · `link-remove` · `link-siblings` · `link-list` · `sync`
 - 대화 탭: `sync-compact` · `gate`
 - 프로필: `profile-list` · `profile-show --name` · `profile-set --name --json` · `profile-remove --name`
+- 역할: `role-list` · `role-add --name --path` · `role-scan --path` · `role-remove --name`
 
 `tell` 은 답을 응답에 싣고 최대 2분 기다린다. 더 긴 턴은 완료 전략 `agent-session-tell-wait` 가 `status` 의 `turn` 칸으로 끝을 잡는다.
 본문은 위치 인자나 `--text` 중 하나로 준다. 둘 다 없거나 둘 다 있으면 사용법을 담아 거절한다.
@@ -96,6 +121,9 @@ kind 는 헤드리스에서도 등록된다(webview kind 공통 규칙, [작업 
 - Given 세션이 멈춰 있다 When 대화 탭에서 말을 보낸다 Then `--resume` 으로 다시 떠 이전 대화를 이어 답한다.
 - Given 턴이 도는 중이다 When 중지 단추를 누른다 Then 자식에 interrupt 가 가고 세션은 살아 다음 말을 받는다.
 - Given 권한 확인이 필요한 도구를 claude 가 쓰려 한다 When 탭의 허용 단추를 누른다 Then 그 도구가 실행되고 턴이 이어진다.
+- Given `agent_type` 이 `pi` 인 프로필 When 그 프로필로 세션을 시작해 말을 보낸다 Then `pi --mode rpc --session-id <좌표>` 로 떠 답이 대화 탭에 온다. `/clear` 뒤에는 새 좌표로 다시 뜬다.
+- Given 역할 `builder` 를 골랐다 When claude 세션을 시작한다 Then 인자에 `--add-dir <builder 폴더>` 가 붙고 자식 환경에 `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1` 이 들어간다. pi 세션이면 `--append-system-prompt <builder>/CLAUDE.md` 가 붙는다.
+- Given 턴이 끝난 뒤 백그라운드 작업이 남았다 When 정지 전 질의 · 유휴 회수가 세션을 본다 Then 바쁨으로 보고 내리지 않는다. 대화 입력은 그대로 보낸다.
 
 ## 화면
 
@@ -105,5 +133,6 @@ kind 는 헤드리스에서도 등록된다(webview kind 공통 규칙, [작업 
 
 ### UI 요소 인벤토리
 
-- 시작 폼: 프로필 선택(kind 로 묶음) · 작업 폴더(폴더 찾기 단추) · 모델(별칭 · 직접 입력) · 권한 모드 · 이름 · 첫 말 · 이어 붙을 기존 세션 목록(검색 · 선택 삭제 · 새로고침 · 남은 일 칸: 그 폴더 `spec/resume.md` 의 열린 질문 수 · 물음 응답 대기 · 미커밋 파일 수 · 마지막 활동. 폴더 값은 30초 캐시).
+- 시작 폼: 프로필 선택(종류로 묶음 · 하나만) · 작업 폴더(폴더 찾기 단추) · 역할(체크 칸 · 여럿) · 모델(별칭 · 직접 입력) · 권한 모드 · 이름 · 첫 말 · 이어 붙을 기존 세션 목록(검색 · 선택 삭제 · 새로고침 · 남은 일 칸: 그 폴더 `spec/resume.md` 의 열린 질문 수 · 물음 응답 대기 · 미커밋 파일 수 · 마지막 활동. 폴더 값은 30초 캐시).
+- 관리 절: 프로필 추가 · 고치기 · 지우기 · 역할 더하기 · 가져오기 · 지우기(접힌 두 묶음).
 - 대화 화면: 턴 기록 · 입력칸(Enter 보내기 · Alt+Enter 게이트 켜고 보내기) · 중지 단추 · 물음 카드(허용 · 거절 · 선택지) · 하위 에이전트 패널 · 상태줄.

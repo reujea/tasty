@@ -68,10 +68,16 @@ fn describe(name: &str) -> String {
     }
 }
 
-/// 페이지에 실을 목록 — `[{n, d, a}]`(이름 · 설명 · 인자를 받나).
-fn menu_json() -> String {
+/// pi 세션에 보이는 커맨드 — 실행기가 pi 명령으로 바꾸는 것(`/clear` → `new_session`, `/compact` →
+/// `compact`)과 탭이 가로채는 `/add-dir` 뿐이다. 나머지는 claude 의 커맨드라 pi 에는 그냥 글로 간다.
+const PI_COMMANDS: &[&str] = &["/add-dir", "/clear", "/compact"];
+
+/// 페이지에 실을 목록 — `[{n, d, a}]`(이름 · 설명 · 인자를 받나). 종류를 아직 모르면 claude 목록이다.
+fn menu_json(agent_kind: Option<&str>) -> String {
+    let pi = agent_kind == Some("pi");
     let items: Vec<Value> = COMMANDS
         .iter()
+        .filter(|c| !pi || PI_COMMANDS.contains(&c.name))
         .map(|c| json!({ "n": c.name, "d": describe(c.name), "a": c.takes_arg }))
         .collect();
     Value::Array(items).to_string().replace("</", r"<\/")
@@ -97,7 +103,7 @@ pub fn menu_html() -> String {
 /// 입력이 `/` 로 시작하고 아직 공백이 없을 때만 뜬다. 떠 있는 동안 ↑ · ↓ 는 목록을 고르고(입력
 /// 히스토리보다 먼저 받는다 — 캡처 단계) Tab 은 고른 것으로 채운다. Enter 는 이미 다 친 커맨드면 그대로
 /// 보내고, 덜 쳤으면 채운다. Esc 는 목록만 닫는다 — 도는 턴을 멈추는 Esc 로 새지 않게 한다.
-pub fn script_html() -> String {
+pub fn script_html(agent_kind: Option<&str>) -> String {
     format!(
         r#"<style>
  #cmdmenu{{margin:0 16px;border:1px solid #2a2e37;border-bottom:0;background:#1a1d23;max-height:40vh;overflow-y:auto}}
@@ -151,7 +157,7 @@ t.addEventListener('keydown',function(e){{
 t.addEventListener('blur',function(){{ setTimeout(close,150); }});
 }})();
 </script>"#,
-        items = menu_json(),
+        items = menu_json(agent_kind),
     )
 }
 
@@ -216,10 +222,21 @@ mod tests {
 
     #[test]
     fn the_menu_cannot_close_the_script() {
-        assert!(!menu_json().contains("</"));
-        let s = script_html();
+        assert!(!menu_json(None).contains("</"));
+        let s = script_html(None);
         // 목록이 떠 있을 때의 화살표 · Esc 는 히스토리와 턴 중지보다 먼저 받는다.
         assert!(s.contains("e.stopImmediatePropagation();\n}},true)") || s.contains("},true);"));
         assert!(s.contains("/^\\/[\\w-]*$/"));
+    }
+
+    /// pi 세션의 목록에는 pi 가 받는 커맨드만 있다 — claude 커맨드를 고르면 그냥 글로 간다.
+    #[test]
+    fn a_pi_session_lists_only_what_pi_takes() {
+        let pi = menu_json(Some("pi"));
+        for c in PI_COMMANDS {
+            assert!(pi.contains(&format!("\"{c}\"")), "{c} 가 빠졌다: {pi}");
+        }
+        assert!(!pi.contains("/context") && !pi.contains("/model"), "{pi}");
+        assert!(menu_json(Some("claude")).contains("/context"));
     }
 }

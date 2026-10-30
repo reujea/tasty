@@ -79,7 +79,7 @@ unknown_profile = "そのエージェントプロファイルはありません:
 spawn_failed = "{} を起動できません: {}"
 stopped = "セッションを停止しました"
 delete_live = "削除する前にセッションを停止してください"
-kind_unsupported = "エージェント種別 {} はここでは起動できません — claude のみです"
+kind_unsupported = "エージェント種別 {} はここでは起動できません — claude・pi のみです"
 bad_permission_mode = "不明な権限モードです: {}"
 no_such_prompt = "保留中の問い {} はありません"
 turn_running = "ターンが実行中です — 終わってから再試行してください"
@@ -123,7 +123,7 @@ rem_idle_now = "たった今"
 rem_idle_min = "{}分前"
 rem_idle_hour = "{}時間前"
 attach_title = "既存のセッションに接続"
-edit_profiles_hint = "プロファイルを編集するには <code>tasty agent-session profile-set</code> を使うか、プラグインの <code>profiles</code> フォルダにある JSON ファイルを編集します。"
+edit_profiles_hint = "プロファイル・ロールは下の管理欄で編集するか、<code>tasty agent-session profile-set</code>・<code>role-add</code> を使うか、プラグインの <code>profiles</code> フォルダにある JSON ファイルを編集します。"
 inherit_cwd = "agent 設定"
 no_attachable = "接続できるセッションがありません。上で新規に起動します。"
 running_now = "実行中"
@@ -171,6 +171,8 @@ permission_default = "プロファイルの既定"
 permission_note = "プロファイルの既定のままならプロファイルのモードで起動する"
 name_label = "セッション名（任意）"
 name_hint = "一覧で見分けるため"
+roles_label = "ロール (複数選択)"
+roles_note = "選んだロールの CLAUDE.md を指針として追加します — claude は --add-dir、pi はシステムプロンプトで読みます。"
 [sup.note]
 coordinate_kept = "座標は残ります — 次の tell で復帰します"
 
@@ -230,7 +232,7 @@ latency_hint = "直近のターンの所要時間（API を待った時間 — �
 # CLI ヘルプ — マニフェストの `*_i18n_key` と 1:1。
 
 [sup.cli]
-desc = "Claude Code のチャットタブセッションとそのエージェントプロファイルを操作する"
+desc = "Claude Code・pi のチャットタブセッションとそのエージェントプロファイル・ロールフォルダを操作する"
 
 [sup.cli.sub.list]
 description = "エージェントセッションの一覧と、稼働中の数を出す。停止したセッションは会話を保ち、次のターンで再開する。"
@@ -305,7 +307,7 @@ description = "エージェントプロファイルの一覧。プロファイ�
 description = "エージェントプロファイル 1 つを JSON で表示する。"
 
 [sup.cli.sub.profile-set]
-description = "エージェントプロファイルを作成または置き換える。項目: kind(claude)・command・cwd・env・model・permission_mode・settings・add_dirs・args。実行中のセッションは開始時のプロファイルのまま。"
+description = "エージェントプロファイルを作成または置き換える。項目: agent_type(claude・pi)・command・cwd・env・model・permission_mode・settings・add_dirs・args。実行中のセッションは開始時のプロファイルのまま。"
 
 [sup.cli.sub.profile-remove]
 description = "エージェントプロファイルのファイルを削除する。そのプロファイルで起動したセッションは動き続けるが、同名のプロファイルが再び存在するまで再開できない。"
@@ -470,3 +472,65 @@ denied = "ユーザーが拒否しました"
 gate_prompt = "ターンを終える前に確認せよ: 1) 結果は実際に求められたことを満たしているか — やりやすいことだけで済ませていないか? 2) コードや設定を変えたなら実際に検証(ビルド・テスト・実行)したか — 動くはずと仮定しただけではないか? 3) 後続作業は残っているか? 残っているなら何か、なければないと明言せよ。三つすべてが本当に満たされた場合だけ、回答のどこかに次の文字列を正確に含めよ: [[TASTY-CHECKLIST-DONE]] そうでなければ作業を続けよ。"
 sync_prompt = "プロジェクト同期"
 compact_prompt = "再開ポイント文書の進行中の作業・次にやること・識別子(パス・ID・数値)は原文のまま残し、探索の過程は要約する。要約はこの文と同じ日本語で書く。"
+
+[sup.role]
+not_dir = "{} はフォルダではありません"
+unknown = "不明なロール: {}"
+need_path = "path が必要です"
+
+[sup.manage]
+title = "プロファイル・ロール管理"
+profiles = "プロファイルの追加・編集"
+name = "名前"
+agent_type = "エージェント種別"
+command = "実行コマンド"
+command_hint = "空なら種別名(claude・pi)を起動します"
+cwd = "作業フォルダ"
+model = "モデル"
+env = "環境変数"
+env_hint = "1 行に KEY=VALUE — pi プロファイルは通常 PI_CODING_AGENT_DIR を設定します"
+save = "プロファイルを保存"
+profile_delete = "プロファイルを削除"
+delete = "削除"
+roles = "ロールフォルダ"
+role_name = "ロール名"
+role_path = "ロールフォルダ"
+add = "ロールを追加"
+scan_label = "CLAUDE.md のあるサブフォルダをすべて追加"
+scan = "取り込む"
+role_delete = "ロールを削除"
+no_roles = "登録したロールフォルダはありません"
+no_guide = "CLAUDE.md なし"
+saved = "プロファイル {} を保存しました"
+removed = "プロファイル {} を削除しました"
+role_added = "ロール {} を追加しました"
+roles_scanned = "ロールを {} 件追加しました"
+role_removed = "ロール {} を削除しました"
+failed = "失敗: {}"
+
+[sup.cli.sub.role-list]
+description = "ロールフォルダの一覧。ロールは CLAUDE.md を持つフォルダです — セッション起動時に複数選ぶとその指針が追加されます(claude: --add-dir、pi: システムプロンプト)。"
+
+[sup.cli.sub.role-add]
+description = "ロールフォルダを名前で登録します。既存の名前なら別のフォルダに変えます。"
+
+[sup.cli.sub.role-scan]
+description = "CLAUDE.md を持つサブフォルダをすべてフォルダ名のロールとして登録します。"
+
+[sup.cli.sub.role-remove]
+description = "一覧からロールを削除します。フォルダ自体は変更しません。"
+
+[sup.cli.arg.role_args.name]
+help = "ロール名 (英数字・- _ .)"
+
+[sup.cli.arg.role_add_args.name]
+help = "ロール名 (英数字・- _ .)"
+
+[sup.cli.arg.role_add_args.path]
+help = "ロールフォルダ (存在する必要があります)"
+
+[sup.cli.arg.role_scan_args.path]
+help = "サブフォルダがロールであるフォルダ"
+
+[sup.cli.arg.start_args.roles]
+help = "追加するロールフォルダ — カンマ区切り(`tasty agent-session role-list` 参照)"

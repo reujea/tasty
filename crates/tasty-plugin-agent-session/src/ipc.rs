@@ -478,12 +478,14 @@ pub(crate) fn handle_start(
     let cwd = params.get("cwd").and_then(Value::as_str);
     // 복제(`--copy-of`)는 호출부가 원본 설정을 평평한 칸으로 얹어 둔다(`copy_from::apply_to`).
     let add_dirs = crate::copy_from::add_dirs_of(params);
+    let roles = crate::roles::names_of(params);
     let sess = sup
         .spawn(&supervisor::SpawnOpts {
             agent,
             cwd,
             model: params.get("model").and_then(Value::as_str),
             add_dirs: &add_dirs,
+            roles: &roles,
             permission_mode: params.get("permission_mode").and_then(Value::as_str),
             // 이 surface 의 대화 탭이 물음에 답한다(`prompts`) — 데몬이 protocol 13 일 때만 실린다.
             permission_prompts: true,
@@ -581,7 +583,7 @@ pub(crate) fn handle_profile_set(params: &Value) -> Result<Value, IpcMethodError
     let v: Value = serde_json::from_str(body)
         .map_err(|e| IpcMethodError::new(i18n::t1("sup.profile.bad_json", &e.to_string())))?;
     let p = agents::AgentProfile::from_json(name, &v).map_err(IpcMethodError::new)?;
-    if p.kind != "claude" {
+    if !agents::supported(&p.kind) {
         return Err(IpcMethodError::new(i18n::t1(
             "sup.err.kind_unsupported",
             &p.kind,
@@ -602,6 +604,50 @@ pub(crate) fn handle_profile_set(params: &Value) -> Result<Value, IpcMethodError
 pub(crate) fn handle_profile_remove(params: &Value) -> Result<Value, IpcMethodError> {
     let name = profile_name(params)?;
     agents::remove(&profile_dir()?, name).map_err(IpcMethodError::new)?;
+    Ok(json!({ "removed": name }))
+}
+
+fn roles_file() -> Result<std::path::PathBuf, IpcMethodError> {
+    crate::roles::default_file().ok_or_else(|| IpcMethodError::new(i18n::t("sup.profile.no_dir")))
+}
+
+fn arg<'a>(params: &'a Value, k: &str, need: &'static str) -> Result<&'a str, IpcMethodError> {
+    params
+        .get(k)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| IpcMethodError::new(i18n::t(need)))
+}
+
+/// 역할 폴더 명부 — 이름 · 경로 · 지침(`CLAUDE.md`) 유무.
+pub(crate) fn handle_role_list() -> Result<Value, IpcMethodError> {
+    let file = roles_file()?;
+    let roles: Vec<Value> = crate::roles::load(Some(&file))
+        .iter()
+        .map(crate::roles::Role::to_json)
+        .collect();
+    Ok(json!({ "file": file.display().to_string(), "roles": roles }))
+}
+
+/// 역할 폴더를 더하거나 바꾼다.
+pub(crate) fn handle_role_add(params: &Value) -> Result<Value, IpcMethodError> {
+    let name = profile_name(params)?;
+    let path = arg(params, "path", "sup.role.need_path")?;
+    let r = crate::roles::add(&roles_file()?, name, path).map_err(IpcMethodError::new)?;
+    Ok(json!({ "added": r.to_json() }))
+}
+
+/// 폴더 아래 `CLAUDE.md` 를 가진 폴더를 모두 역할로 더한다.
+pub(crate) fn handle_role_scan(params: &Value) -> Result<Value, IpcMethodError> {
+    let path = arg(params, "path", "sup.role.need_path")?;
+    let added = crate::roles::scan(&roles_file()?, path).map_err(IpcMethodError::new)?;
+    Ok(json!({ "added": added.iter().map(crate::roles::Role::to_json).collect::<Vec<_>>() }))
+}
+
+pub(crate) fn handle_role_remove(params: &Value) -> Result<Value, IpcMethodError> {
+    let name = profile_name(params)?;
+    crate::roles::remove(&roles_file()?, name).map_err(IpcMethodError::new)?;
     Ok(json!({ "removed": name }))
 }
 

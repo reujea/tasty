@@ -79,7 +79,7 @@ unknown_profile = "그런 agent 프로필이 없다: {}"
 spawn_failed = "{} 을 띄우지 못했다: {}"
 stopped = "세션을 멈췄다"
 delete_live = "지우기 전에 세션을 멈춘다"
-kind_unsupported = "agent 종류 {} 는 여기서 띄울 수 없다 — claude 만 된다"
+kind_unsupported = "agent 종류 {} 는 여기서 띄울 수 없다 — claude · pi 만 된다"
 bad_permission_mode = "모르는 권한 모드다: {}"
 no_such_prompt = "기다리는 물음 {} 이 없다"
 turn_running = "턴이 도는 중이다 — 끝난 뒤 다시 한다"
@@ -123,7 +123,7 @@ rem_idle_now = "방금"
 rem_idle_min = "{}분 전"
 rem_idle_hour = "{}시간 전"
 attach_title = "이미 있는 세션에 붙기"
-edit_profiles_hint = "프로필을 고치려면 <code>tasty agent-session profile-set</code> 을 쓰거나, 플러그인의 <code>profiles</code> 폴더에 있는 JSON 파일을 고친다."
+edit_profiles_hint = "프로필 · 역할은 아래 관리 절에서 고치거나, <code>tasty agent-session profile-set</code> · <code>role-add</code> 를 쓰거나, 플러그인의 <code>profiles</code> 폴더에 있는 JSON 파일을 고친다."
 inherit_cwd = "agent 설정"
 no_attachable = "붙을 수 있는 세션이 없다. 위에서 새로 띄운다."
 running_now = "지금 도는 것"
@@ -171,6 +171,8 @@ permission_default = "프로필 기본"
 permission_note = "프로필 기본으로 두면 프로필의 모드로 뜬다"
 name_label = "세션 이름 (선택)"
 name_hint = "목록에서 알아보기 위한 것"
+roles_label = "역할 (여럿 선택)"
+roles_note = "고른 역할의 CLAUDE.md 를 지침으로 얹는다 — claude 는 --add-dir, pi 는 시스템 프롬프트로 읽는다."
 [sup.note]
 coordinate_kept = "좌표는 남아 있다 — 다음 tell 이 되살린다"
 
@@ -230,7 +232,7 @@ latency_hint = "마지막 턴의 걸린 시간(API 를 기다린 시간 — 탭�
 # CLI 도움말 — 매니페스트의 `*_i18n_key` 와 1:1 이다.
 
 [sup.cli]
-desc = "Claude Code 대화 탭 세션과 그 에이전트 프로필을 다룬다"
+desc = "Claude Code · pi 대화 탭 세션과 그 에이전트 프로필 · 역할 폴더를 다룬다"
 
 [sup.cli.sub.list]
 description = "에이전트 세션 목록과 그중 몇이 도는지를 낸다. 멈춘 세션은 대화를 간직하고 다음 턴에 재개된다."
@@ -305,7 +307,7 @@ description = "agent 프로필 목록. 프로필 하나는 plugin 프로필 폴�
 description = "agent 프로필 하나를 JSON 으로 보인다."
 
 [sup.cli.sub.profile-set]
-description = "agent 프로필을 만들거나 통째로 바꾼다. 칸: kind(claude) · command · cwd · env · model · permission_mode · settings · add_dirs · args. 이미 도는 세션은 시작할 때의 프로필을 그대로 쓴다."
+description = "agent 프로필을 만들거나 통째로 바꾼다. 칸: agent_type(claude · pi) · command · cwd · env · model · permission_mode · settings · add_dirs · args. 이미 도는 세션은 시작할 때의 프로필을 그대로 쓴다."
 
 [sup.cli.sub.profile-remove]
 description = "agent 프로필 파일을 지운다. 그 프로필로 띄운 세션은 계속 돌지만, 같은 이름의 프로필이 다시 생기기 전에는 재개할 수 없다."
@@ -470,3 +472,65 @@ denied = "사용자가 거절했다"
 gate_prompt = "턴을 끝내기 전에 점검해라: 1) 결과가 실제로 요청한 것을 충족하는가 — 하기 쉬운 것만 하고 넘어가지 않았는가? 2) 코드나 설정을 바꿨다면 실제로 검증(빌드·테스트·실행)했는가 — 될 거라고 가정만 하지 않았는가? 3) 후속 작업이 남아 있는가? 남아 있다면 무엇인지, 없다면 없다고 밝혀라. 세 가지 모두 진짜로 충족됐다면 답변 어딘가에 정확히 다음 문자열을 포함해라: [[TASTY-CHECKLIST-DONE]] 그렇지 않다면 계속 작업해라."
 sync_prompt = "프로젝트 현행화"
 compact_prompt = "재개 지점 문서의 진행 중 작업·다음 할 일·식별자(경로·ID·수치)는 원문으로 남기고, 탐색 과정은 요약한다. 요약은 이 문장과 같은 한국어로 쓴다."
+
+[sup.role]
+not_dir = "{} 는 폴더가 아니다"
+unknown = "모르는 역할: {}"
+need_path = "path 가 필요하다"
+
+[sup.manage]
+title = "프로필 · 역할 관리"
+profiles = "프로필 추가 · 고치기"
+name = "이름"
+agent_type = "agent 종류"
+command = "실행 명령"
+command_hint = "비우면 종류 이름(claude · pi)을 띄운다"
+cwd = "작업 폴더"
+model = "모델"
+env = "환경"
+env_hint = "줄마다 KEY=VALUE — pi 프로필은 보통 PI_CODING_AGENT_DIR 을 둔다"
+save = "프로필 저장"
+profile_delete = "프로필 지우기"
+delete = "지우기"
+roles = "역할 폴더"
+role_name = "역할 이름"
+role_path = "역할 폴더"
+add = "역할 더하기"
+scan_label = "CLAUDE.md 가 있는 하위 폴더를 모두 더하기"
+scan = "가져오기"
+role_delete = "역할 지우기"
+no_roles = "등록한 역할 폴더가 없다"
+no_guide = "CLAUDE.md 없음"
+saved = "프로필 {} 을 저장했다"
+removed = "프로필 {} 을 지웠다"
+role_added = "역할 {} 을 더했다"
+roles_scanned = "역할 {}개를 더했다"
+role_removed = "역할 {} 을 지웠다"
+failed = "실패: {}"
+
+[sup.cli.sub.role-list]
+description = "역할 폴더 목록. 역할은 CLAUDE.md 를 가진 폴더다 — 세션을 띄울 때 여럿을 고르면 그 지침이 얹힌다(claude: --add-dir, pi: 시스템 프롬프트)."
+
+[sup.cli.sub.role-add]
+description = "역할 폴더를 이름으로 등록한다. 있는 이름이면 다른 폴더로 바꾼다."
+
+[sup.cli.sub.role-scan]
+description = "CLAUDE.md 를 가진 하위 폴더를 모두 폴더 이름의 역할로 등록한다."
+
+[sup.cli.sub.role-remove]
+description = "목록에서 역할을 지운다. 폴더 자체는 건드리지 않는다."
+
+[sup.cli.arg.role_args.name]
+help = "역할 이름 (영문 · 숫자 · - _ .)"
+
+[sup.cli.arg.role_add_args.name]
+help = "역할 이름 (영문 · 숫자 · - _ .)"
+
+[sup.cli.arg.role_add_args.path]
+help = "역할 폴더 (있어야 한다)"
+
+[sup.cli.arg.role_scan_args.path]
+help = "하위 폴더가 역할인 폴더"
+
+[sup.cli.arg.start_args.roles]
+help = "얹을 역할 폴더 — 쉼표로 나눈다(`tasty agent-session role-list` 참고)"

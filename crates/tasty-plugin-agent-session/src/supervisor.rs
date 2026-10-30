@@ -170,6 +170,8 @@ pub struct SpawnOpts<'a> {
     pub permission_prompts: bool,
     /// 추가 작업 폴더 — 대화 탭 복제가 원본의 목록을 그대로 싣는다.
     pub add_dirs: &'a [String],
+    /// 역할 폴더 이름(`roles` 명부) — 여럿을 고를 수 있다. 모르는 이름이면 `bad_request` 로 거절한다.
+    pub roles: &'a [String],
 }
 
 #[cfg(test)]

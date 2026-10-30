@@ -33,6 +33,7 @@
 //! 살아 있는 자식은 plugin 과 함께 내려간다.
 
 mod background;
+mod pi;
 mod turns;
 
 use std::collections::{HashMap, VecDeque};
@@ -47,7 +48,7 @@ use serde_json::{Value, json};
 
 use crate::supervisor::{ClientError, SessionRow, SpawnOpts, Supervisor};
 
-use turns::{apply_line, settle_exit};
+use turns::{feed, settle_exit};
 
 /// 원문 구독 프레임의 `format`.
 pub const FORMAT: &str = "claude-stream-json";
@@ -133,6 +134,8 @@ pub struct Record {
     pub permission_mode: Option<String>,
     pub permission_prompts: bool,
     pub add_dirs: Vec<String>,
+    /// 고른 역할 폴더 이름(`roles` 명부) — 띄울 때마다 경로로 풀어 얹는다.
+    pub roles: Vec<String>,
     pub created_unix: u64,
 }
 
@@ -150,6 +153,7 @@ impl Record {
             "permission_mode": self.permission_mode,
             "permission_prompts": self.permission_prompts,
             "add_dirs": self.add_dirs,
+            "roles": self.roles,
             "created_unix": self.created_unix,
         })
     }
@@ -175,6 +179,16 @@ impl Record {
                 .unwrap_or(false),
             add_dirs: v
                 .get("add_dirs")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            roles: v
+                .get("roles")
                 .and_then(Value::as_array)
                 .map(|a| {
                     a.iter()
@@ -235,6 +249,8 @@ struct Inner {
     turn_active: bool,
     /// 턴 밖에서 도는 작업(백그라운드 Bash · Monitor · 하위 에이전트) — [`background`].
     tasks: background::Tasks,
+    /// pi 세션의 줄 변환 상태([`pi`]) — claude 세션은 안 쓴다.
+    pi: pi::Translate,
     last_event: Option<Instant>,
     turn_text: Vec<String>,
     waiters: VecDeque<Waiter>,
@@ -267,6 +283,7 @@ pub struct Registry {
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     store: Option<PathBuf>,
     profiles_dir: Option<PathBuf>,
+    roles_file: Option<PathBuf>,
 }
 
 fn data_dir() -> Option<PathBuf> {
@@ -276,10 +293,12 @@ fn data_dir() -> Option<PathBuf> {
 impl Registry {
     fn load() -> Self {
         let dir = data_dir();
-        Self::at(
+        let mut reg = Self::at(
             dir.as_ref().map(|d| d.join("sessions.json")),
-            dir.map(|d| d.join("profiles")),
-        )
+            dir.as_ref().map(|d| d.join("profiles")),
+        );
+        reg.roles_file = dir.map(|d| d.join("roles.json"));
+        reg
     }
 
     /// 저장 자리를 정해 연다 — 시험은 임시 폴더를 준다.
@@ -315,6 +334,7 @@ impl Registry {
             sessions: Mutex::new(map),
             store,
             profiles_dir,
+            roles_file: None,
         }
     }
 
@@ -350,6 +370,10 @@ impl Registry {
 
     fn profiles(&self) -> Vec<crate::agents::AgentProfile> {
         crate::agents::load(self.profiles_dir.as_deref())
+    }
+
+    fn roles(&self) -> Vec<crate::roles::Role> {
+        crate::roles::load(self.roles_file.as_deref())
     }
 }
 
@@ -394,6 +418,7 @@ fn view(inner: &Inner) -> Value {
         "has_conversation": r.has_conversation,
         "reclaimed": live.is_none() && inner.reclaimed,
         "add_dirs": r.add_dirs,
+        "roles": r.roles,
         "turn_active": inner.turn_active,
         "background_tasks": inner.tasks.to_json(),
         "busy": busy_of(inner),
@@ -460,12 +485,19 @@ fn write_line(inner: &mut Inner, v: &Value) -> Result<(), ClientError> {
 }
 
 /// 띄울 명령 — 프로필과 레코드에서 만든다. 순서가 계약이다(시험이 잰다).
+///
+/// 역할 폴더는 claude 면 `--add-dir` 로 얹는다(지침 `CLAUDE.md` 는 [`crate::roles::CLAUDE_ADD_DIR_GUIDE_ENV`]
+/// 가 읽게 한다). pi 는 [`build_pi_args`] 가 만든다.
 pub fn build_args(
     profile: &crate::agents::AgentProfile,
     rec: &Record,
     resume: bool,
     fresh_name: bool,
+    roles: &[crate::roles::Role],
 ) -> (String, Vec<String>) {
+    if profile.kind == "pi" {
+        return build_pi_args(profile, rec, fresh_name, roles);
+    }
     let mut words = profile.command.split_whitespace().map(str::to_string);
     let program = words.next().unwrap_or_else(|| "claude".into());
     let mut args: Vec<String> = words.collect();
@@ -508,8 +540,70 @@ pub fn build_args(
     for d in profile.add_dirs.iter().chain(rec.add_dirs.iter()) {
         args.extend(["--add-dir".into(), d.clone()]);
     }
+    for r in roles {
+        args.extend(["--add-dir".into(), r.path.clone()]);
+    }
     args.extend(profile.args.iter().cloned());
     (program, args)
+}
+
+/// pi 의 명령줄 — `--mode rpc` 로 띄우고 좌표를 `--session-id` 로 준다. pi 는 그 id 의 세션이 없으면
+/// 만들고 있으면 잇는다(실측 2026-10-30) — 새 세션과 재개가 같은 인자다.
+///
+/// pi 에는 추가 폴더가 없다 — 역할은 지침 파일을 `--append-system-prompt` 로 싣고, 추가 폴더는 그
+/// 목록을 지침 끝에 한 줄로 알린다.
+fn build_pi_args(
+    profile: &crate::agents::AgentProfile,
+    rec: &Record,
+    fresh_name: bool,
+    roles: &[crate::roles::Role],
+) -> (String, Vec<String>) {
+    let mut words = profile.command.split_whitespace().map(str::to_string);
+    let program = words.next().unwrap_or_else(|| "pi".into());
+    let mut args: Vec<String> = words.collect();
+    args.extend(pi::RPC_ARGS.iter().map(|a| a.to_string()));
+    args.extend(["--session-id".into(), rec.coord.clone()]);
+    if fresh_name && let Some(n) = &rec.name {
+        args.extend(["--name".into(), n.clone()]);
+    }
+    if let Some(m) = rec.model.as_ref().or(profile.model.as_ref()) {
+        args.extend(["--model".into(), m.clone()]);
+    }
+    for g in roles.iter().filter_map(crate::roles::Role::guide) {
+        args.extend(["--append-system-prompt".into(), g.display().to_string()]);
+    }
+    let dirs: Vec<&str> = profile
+        .add_dirs
+        .iter()
+        .chain(rec.add_dirs.iter())
+        .map(String::as_str)
+        .collect();
+    if !dirs.is_empty() {
+        args.extend([
+            "--append-system-prompt".into(),
+            format!("Additional working directories: {}", dirs.join(", ")),
+        ]);
+    }
+    args.extend(profile.args.iter().cloned());
+    (program, args)
+}
+
+/// 고른 역할을 명부에서 푼다 — 명부에서 빠진 역할은 로그를 남기고 건너뛴다(세션은 뜬다).
+fn roles_of(reg: &Registry, rec: &Record) -> Vec<crate::roles::Role> {
+    if rec.roles.is_empty() {
+        return Vec::new();
+    }
+    let all = reg.roles();
+    rec.roles
+        .iter()
+        .filter_map(|n| {
+            let found = all.iter().find(|r| &r.name == n).cloned();
+            if found.is_none() {
+                tracing::warn!("세션 {}: 역할 {n} 이 명부에 없어 빼고 띄운다", rec.id);
+            }
+            found
+        })
+        .collect()
 }
 
 /// 자식을 띄운다 — 이미 살아 있으면 그대로 둔다.
@@ -535,7 +629,8 @@ fn launch(
                 &inner.rec.agent_name,
             ))
         })?;
-    let (program, args) = build_args(&profile, &inner.rec, resume, fresh_name);
+    let roles = roles_of(reg, &inner.rec);
+    let (program, args) = build_args(&profile, &inner.rec, resume, fresh_name, &roles);
     let mut cmd = Command::new(&program);
     cmd.args(&args)
         .stdin(Stdio::piped())
@@ -545,6 +640,9 @@ fn launch(
         if k.to_str().is_some_and(stripped_env) {
             cmd.env_remove(&k);
         }
+    }
+    if profile.kind == "claude" && !roles.is_empty() {
+        cmd.env(crate::roles::CLAUDE_ADD_DIR_GUIDE_ENV, "1");
     }
     cmd.envs(&profile.env);
     let cwd = inner
@@ -573,6 +671,7 @@ fn launch(
     inner.generation += 1;
     let generation = inner.generation;
     inner.stderr_tail.clear();
+    inner.pi = pi::Translate::default();
     inner.live = Some(Live {
         pid: child.id(),
         child,
@@ -606,7 +705,7 @@ fn launch(
                     if g.generation != generation {
                         return;
                     }
-                    apply_line(&mut g, &line)
+                    feed(&mut g, &line)
                 };
                 if changed {
                     reg.save();
@@ -660,6 +759,15 @@ fn stop_child(child: &mut Child) {
     reap(child);
 }
 
+/// 입력 한 줄 — 세션 종류에 맞는 모양으로.
+fn input_line(inner: &Inner, text: &str, tag: &str) -> Value {
+    if inner.rec.kind == "pi" {
+        pi::input_line(text, tag)
+    } else {
+        user_line(text, tag)
+    }
+}
+
 fn user_line(text: &str, tag: &str) -> Value {
     json!({ "type": "user", "uuid": tag, "message": { "role": "user", "content": [{ "type": "text", "text": text }] } })
 }
@@ -677,7 +785,8 @@ fn write_input(
         reply,
     });
     inner.turn_active = true;
-    if let Err(e) = write_line(inner, &user_line(text, &tag)) {
+    let line = input_line(inner, text, &tag);
+    if let Err(e) = write_line(inner, &line) {
         inner.waiters.retain(|w| w.tag != tag);
         inner.turn_active = !inner.waiters.is_empty();
         return Err(e);
@@ -804,10 +913,12 @@ impl Supervisor for LocalSupervisor {
         if g.live.is_none() {
             return Ok(());
         }
-        write_line(
-            &mut g,
-            &json!({ "type": "control_request", "request_id": "abort", "request": { "subtype": "interrupt" } }),
-        )
+        let line = if g.rec.kind == "pi" {
+            pi::abort_line()
+        } else {
+            json!({ "type": "control_request", "request_id": "abort", "request": { "subtype": "interrupt" } })
+        };
+        write_line(&mut g, &line)
     }
 
     fn agent_list(&self) -> Result<Vec<crate::agents::AgentProfile>, ClientError> {
@@ -820,7 +931,7 @@ impl Supervisor for LocalSupervisor {
             .iter()
             .find(|p| p.name == opts.agent)
             .ok_or_else(|| bad_request(crate::i18n::t1("sup.err.unknown_profile", opts.agent)))?;
-        if profile.kind != "claude" {
+        if !crate::agents::supported(&profile.kind) {
             return Err(ClientError::Daemon {
                 kind: "precondition".into(),
                 detail: crate::i18n::t1("sup.err.kind_unsupported", &profile.kind),
@@ -834,6 +945,10 @@ impl Supervisor for LocalSupervisor {
                 m,
             )));
         }
+        let known_roles = self.reg.roles();
+        crate::roles::resolve(&known_roles, opts.roles).map_err(|missing| {
+            bad_request(crate::i18n::t1("sup.role.unknown", &missing.join(", ")))
+        })?;
         let mut add_dirs = Vec::new();
         for d in opts.add_dirs {
             let p = std::fs::canonicalize(d).map_err(|e| bad_request(format!("{d}: {e}")))?;
@@ -861,8 +976,10 @@ impl Supervisor for LocalSupervisor {
             name: opts.name.map(str::to_string),
             model: opts.model.map(str::to_string),
             permission_mode: opts.permission_mode.map(str::to_string),
-            permission_prompts: opts.permission_prompts,
+            // pi 는 권한을 묻지 않는다 — 켜 두면 탭이 오지 않을 물음을 기다린다.
+            permission_prompts: opts.permission_prompts && profile.kind == "claude",
             add_dirs,
+            roles: opts.roles.to_vec(),
             created_unix: now_unix(),
         };
         let session = Arc::new(Session {
@@ -1052,7 +1169,7 @@ impl LocalSupervisor {
 
 #[cfg(test)]
 mod tests {
-    use super::turns::progress_of;
+    use super::turns::{apply_line, progress_of};
     use super::*;
 
     fn line(v: Value) -> String {
@@ -1123,6 +1240,33 @@ mod tests {
         assert_eq!(rx.recv().unwrap().unwrap(), "첫째\n\n둘째");
         assert_eq!(g.output.back().map(String::as_str), Some("첫째\n\n둘째"));
         assert!(!g.turn_active);
+    }
+
+    /// pi 의 실행 하나는 그 사이 쌓인 입력(`followUp`)을 함께 처리한다 — 바꾼 `result` 하나가
+    /// 기다리는 입력 **모두**를 깨운다. 도착 순서로 짝지으면 둘째 입력은 오지 않을 답을 기다린다.
+    #[test]
+    fn one_settled_pi_run_answers_every_queued_input() {
+        let mut g = Inner::default();
+        g.rec.kind = "pi".into();
+        let (tx1, rx1) = mpsc::channel();
+        let (tx2, rx2) = mpsc::channel();
+        g.waiters.push_back(waiter("u1", Some(tx1)));
+        g.waiters.push_back(waiter("u2", Some(tx2)));
+        for l in [
+            json!({"type":"agent_start"}),
+            json!({"type":"message_end","message":{"role":"assistant","stopReason":"stop",
+                "content":[{"type":"text","text":"둘 다"}]}}),
+            json!({"type":"agent_settled"}),
+        ] {
+            feed(&mut g, &l.to_string());
+        }
+        assert_eq!(rx1.try_recv().unwrap().unwrap(), "둘 다");
+        assert_eq!(
+            rx2.try_recv().unwrap().unwrap(),
+            "둘 다",
+            "쌓인 입력이 답을 못 받았다"
+        );
+        assert!(g.waiters.is_empty());
     }
 
     fn waiter(tag: &str, reply: Option<Sender<TurnOutcome>>) -> Waiter {
@@ -1271,7 +1415,7 @@ mod tests {
             add_dirs: vec!["/r".into()],
             ..Default::default()
         };
-        let (prog, args) = build_args(&profile, &rec, false, true);
+        let (prog, args) = build_args(&profile, &rec, false, true, &[]);
         assert_eq!(prog, "claude");
         assert_eq!(
             args.join(" "),
@@ -1280,7 +1424,7 @@ mod tests {
              --permission-mode plan --settings {\"a\":1} --permission-prompt-tool stdio \
              --add-dir /p --add-dir /r --x"
         );
-        let (_, resumed) = build_args(&profile, &rec, true, false);
+        let (_, resumed) = build_args(&profile, &rec, true, false, &[]);
         let resumed = resumed.join(" ");
         assert!(resumed.contains("--resume c"), "{resumed}");
         assert!(
@@ -1303,6 +1447,7 @@ mod tests {
             permission_mode: None,
             permission_prompts: true,
             add_dirs: vec!["/a".into()],
+            roles: vec!["builder".into()],
             created_unix: 7,
         };
         assert_eq!(Record::from_json(&r.to_json()), Some(r));
@@ -1342,7 +1487,7 @@ turn() {
     IFS= read -r ans
     case "$ans" in *'"behavior":"allow"'*) out=allowed ;; *) out=denied ;; esac
   else
-    out="echo:$text args:$ARGS"
+    out="echo:$text args:$ARGS guide:${CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD:-}"
   fi
   printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$out"
   if [ "$text" = endbg ]; then
@@ -1471,6 +1616,144 @@ done
         );
         sup.delete(&id).expect("멈춘 세션은 지운다");
         assert!(sup.status(&id).is_err());
+    }
+
+    /// rpc 를 흉내 내는 가짜 pi — 받은 말을 좌표 · 인자와 함께 되돌리고, `new_session` 뒤 `get_state` 에
+    /// 새 좌표를 낸다.
+    #[cfg(unix)]
+    const FAKE_PI: &str = r#"#!/bin/sh
+ARGS="$*"
+sid=""
+while [ $# -gt 0 ]; do
+  case "$1" in --session-id) sid="$2"; shift ;; esac
+  shift
+done
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"prompt"'*)
+      msg=$(printf '%s' "$line" | sed -n 's/.*"message":"\([^"]*\)".*/\1/p')
+      printf '{"type":"response","command":"prompt","success":true}\n'
+      printf '{"type":"agent_start"}\n'
+      printf '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"pi"}}\n'
+      printf '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"pi:%s sid:%s args:%s"}]}}\n' "$msg" "$sid" "$ARGS"
+      printf '{"type":"agent_settled"}\n' ;;
+    *'"type":"new_session"'*)
+      sid="pi-new-session"
+      printf '{"type":"response","command":"new_session","success":true,"data":{"cancelled":false}}\n' ;;
+    *'"type":"get_state"'*)
+      printf '{"type":"response","command":"get_state","success":true,"data":{"sessionId":"%s"}}\n' "$sid" ;;
+  esac
+done
+"#;
+
+    /// 가짜 실행 파일을 프로필로 둔 임시 표 — 역할 `builder`(지침 있음)를 명부에 둔다.
+    #[cfg(unix)]
+    fn registry_with(tag: &str, agent_type: &str, script: &str) -> (&'static Registry, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "agent-session-kind-{tag}-{}-{n}",
+            std::process::id()
+        ));
+        let profiles = dir.join("profiles");
+        std::fs::create_dir_all(&profiles).unwrap();
+        let exe = dir.join("fake-agent");
+        std::fs::write(&exe, script).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let body = json!({ "agent_type": agent_type, "command": exe.display().to_string(),
+                           "cwd": dir.display().to_string() });
+        std::fs::write(profiles.join("fake.json"), body.to_string()).unwrap();
+        let role = dir.join("roles").join("builder");
+        std::fs::create_dir_all(&role).unwrap();
+        std::fs::write(role.join("CLAUDE.md"), "# builder").unwrap();
+        let roles_file = dir.join("roles.json");
+        crate::roles::add(&roles_file, "builder", role.to_str().unwrap()).unwrap();
+        let mut reg = Registry::at(Some(dir.join("sessions.json")), Some(profiles));
+        reg.roles_file = Some(roles_file);
+        (Box::leak(Box::new(reg)), dir)
+    }
+
+    /// pi 세션 한 바퀴 — rpc 로 띄워 말하고, 역할 지침을 시스템 프롬프트로 싣고, `/clear` 가 새 좌표를
+    /// 적고, 멈춘 뒤 그 좌표로 다시 뜬다. 모르는 역할은 띄우기 전에 거절한다.
+    #[cfg(unix)]
+    #[test]
+    fn a_pi_session_runs_clears_and_resumes_on_its_coordinate() {
+        let (reg, dir) = registry_with("pi", "pi", FAKE_PI);
+        let sup = LocalSupervisor::with(reg);
+        let roles = vec!["builder".to_string()];
+        let spawned = sup
+            .spawn(&SpawnOpts {
+                agent: "fake",
+                roles: &roles,
+                permission_prompts: true,
+                ..Default::default()
+            })
+            .expect("spawn");
+        let id = spawned["id"].as_str().unwrap().to_string();
+        assert_eq!(spawned["kind"], "pi");
+        assert_eq!(
+            spawned["permission_prompts"], false,
+            "pi 는 권한을 안 묻는다"
+        );
+        let first = answer(&sup.send_input(&id, "hi").expect("첫 턴"));
+        assert!(first.starts_with("pi:hi"), "{first}");
+        assert!(
+            first.contains(&format!("--mode rpc --session-id {id}")),
+            "{first}"
+        );
+        let guide = dir.join("roles/builder/CLAUDE.md");
+        let guide = std::fs::canonicalize(guide).unwrap();
+        assert!(
+            first.contains(&format!("--append-system-prompt {}", guide.display())),
+            "역할 지침이 시스템 프롬프트로 안 실렸다: {first}"
+        );
+        sup.send_input(&id, "/clear").expect("비우기");
+        assert_eq!(
+            sup.status(&id).unwrap()["agent_session_id"],
+            "pi-new-session"
+        );
+        sup.stop(&id).unwrap();
+        let back = answer(&sup.send_input(&id, "back").expect("재개"));
+        assert!(back.contains("--session-id pi-new-session"), "{back}");
+        sup.stop(&id).unwrap();
+        let unknown = vec!["nope".to_string()];
+        let err = sup
+            .spawn(&SpawnOpts {
+                agent: "fake",
+                roles: &unknown,
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("nope"), "{err}");
+    }
+
+    /// claude 세션의 역할은 `--add-dir` 로 얹고, 그 폴더의 `CLAUDE.md` 를 읽게 하는 환경을 켠다.
+    #[cfg(unix)]
+    #[test]
+    fn claude_roles_ride_on_add_dir_with_the_guide_env() {
+        let (reg, dir) = registry_with("claude-role", "claude", FAKE_CLAUDE);
+        let sup = LocalSupervisor::with(reg);
+        let roles = vec!["builder".to_string()];
+        let id = sup
+            .spawn(&SpawnOpts {
+                agent: "fake",
+                roles: &roles,
+                ..Default::default()
+            })
+            .expect("spawn")["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let out = answer(&sup.send_input(&id, "hi").expect("턴"));
+        let role = std::fs::canonicalize(dir.join("roles/builder")).unwrap();
+        assert!(
+            out.contains(&format!("--add-dir {}", role.display())),
+            "{out}"
+        );
+        assert!(out.ends_with("guide:1"), "{out}");
+        assert_eq!(sup.status(&id).unwrap()["roles"], json!(["builder"]));
+        sup.stop(&id).unwrap();
     }
 
     /// 턴이 끝나도 백그라운드 작업이 남으면 행이 `busy` 다 — 입력은 받고, 다시 띄우는 폴더 변경은

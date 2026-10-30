@@ -83,6 +83,37 @@ fn publish(inner: &mut Inner, f: &Value) {
     inner.subs.retain(|tx| tx.send(f.clone()).is_ok());
 }
 
+/// 자식 stdout 한 줄을 받는다 — pi 세션이면 claude 모양으로 바꿔 넣는다([`super::pi`]).
+///
+/// pi 의 실행 하나(`agent_settled`)는 그동안 쌓인 입력(`followUp`)을 함께 처리하므로, 바꾼 `result` 는
+/// 기다리는 입력 **전부**의 답이다 — claude 의 합쳐진 턴과 같은 규칙(`started` 표지)으로 준다.
+pub(super) fn feed(inner: &mut Inner, line: &str) -> bool {
+    if inner.rec.kind != "pi" {
+        return apply_line(inner, line);
+    }
+    let Ok(v) = serde_json::from_str::<Value>(line) else {
+        return false;
+    };
+    let coord = inner.rec.coord.clone();
+    let out = inner.pi.line(&v, &coord);
+    if let Some(w) = &out.write
+        && let Err(e) = super::write_line(inner, w)
+    {
+        tracing::warn!("pi 에 후속 명령을 못 썼다: {e}");
+    }
+    let mut changed = false;
+    for l in out.lines {
+        if l.get("type").and_then(Value::as_str) == Some("result") {
+            inner.lifecycle_seen = true;
+            for w in inner.waiters.iter_mut() {
+                w.started = true;
+            }
+        }
+        changed |= apply_line(inner, &l.to_string());
+    }
+    changed
+}
+
 /// 원문 한 줄을 반영한다 — 구독 프레임을 돌려준다(이미 보냈다).
 pub(super) fn apply_line(inner: &mut Inner, line: &str) -> bool {
     let Ok(v) = serde_json::from_str::<Value>(line) else {

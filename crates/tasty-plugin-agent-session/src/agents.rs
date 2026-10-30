@@ -5,7 +5,7 @@
 //!
 //! ```json
 //! {
-//!   "kind": "claude",
+//!   "agent_type": "claude",
 //!   "command": "claude",
 //!   "cwd": "/work",
 //!   "env": { "CLAUDE_CONFIG_DIR": "/home/me/.claude-work" },
@@ -16,6 +16,10 @@
 //!   "args": []
 //! }
 //! ```
+//!
+//! `agent_type` 은 [`AGENT_TYPES`] 중 하나다(`claude` · `pi`). 옛 파일의 `kind` 도 같은 칸으로 읽는다.
+//! `command` 를 비우면 종류 이름(`claude` · `pi`)을 띄운다. pi 프로필은 보통 `env` 에
+//! `PI_CODING_AGENT_DIR`(pi 설정 폴더)를 둔다. `permission_mode` · `settings` · `add_dirs` 는 claude 만 쓴다.
 //!
 //! 폴더가 비었으면 [`DEFAULT_NAME`] 하나를 낸다 — 설정 없이도 `claude` 를 띄울 수 있어야 한다.
 //! 목록은 이름 순이다.
@@ -28,13 +32,21 @@ use serde_json::{Value, json};
 /// 폴더가 비었을 때 내는 프로필 이름.
 pub const DEFAULT_NAME: &str = "claude";
 
+/// 띄울 수 있는 agent 종류 — 실행기(`local`)가 종류마다 명령줄과 줄 형식을 안다.
+pub const AGENT_TYPES: &[&str] = &["claude", "pi"];
+
+/// 이 종류를 띄울 수 있나.
+pub fn supported(agent_type: &str) -> bool {
+    AGENT_TYPES.contains(&agent_type)
+}
+
 /// agent 프로필 하나.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct AgentProfile {
     pub name: String,
-    /// 지금 띄울 수 있는 것은 `claude` 뿐이다.
+    /// agent 종류(`agent_type`) — [`AGENT_TYPES`] 중 하나.
     pub kind: String,
-    /// 실행 파일과 앞붙이 인자 — 공백으로 나눈다. 비면 `claude`.
+    /// 실행 파일과 앞붙이 인자 — 공백으로 나눈다. 비면 종류 이름.
     pub command: String,
     pub cwd: Option<String>,
     pub env: BTreeMap<String, String>,
@@ -84,10 +96,15 @@ impl AgentProfile {
                     .collect()
             })
             .unwrap_or_default();
+        let kind = s("agent_type")
+            .or_else(|| s("kind"))
+            .unwrap_or_else(|| "claude".into());
         Ok(Self {
             name: name.to_string(),
-            kind: s("kind").unwrap_or_else(|| "claude".into()),
-            command: s("command").unwrap_or_else(|| "claude".into()),
+            command: s("command")
+                .filter(|c| !c.trim().is_empty())
+                .unwrap_or_else(|| kind.clone()),
+            kind,
             cwd: s("cwd"),
             env,
             model: s("model"),
@@ -100,7 +117,7 @@ impl AgentProfile {
 
     /// 파일에 쓸 본문 — 이름은 빼고 비지 않은 칸만 싣는다.
     pub fn to_json(&self) -> Value {
-        let mut v = json!({ "kind": self.kind, "command": self.command });
+        let mut v = json!({ "agent_type": self.kind, "command": self.command });
         let o = v.as_object_mut().expect("json! 객체");
         for (k, val) in [
             ("cwd", &self.cwd),
@@ -305,5 +322,25 @@ mod tests {
         let mut bad = AgentProfile::default_claude();
         bad.name = "../escape".into();
         assert!(save(&d, &bad).is_err());
+    }
+
+    /// 종류는 `agent_type` 칸이다 — 옛 `kind` 도 읽고, 쓸 때는 `agent_type` 으로 쓴다. 명령을 비우면
+    /// 종류 이름을 띄운다.
+    #[test]
+    fn the_agent_type_field_is_read_written_and_picks_the_command() {
+        let pi = AgentProfile::from_json(
+            "pi-dev",
+            &json!({"agent_type":"pi","env":{"PI_CODING_AGENT_DIR":"/p"}}),
+        )
+        .unwrap();
+        assert_eq!((pi.kind.as_str(), pi.command.as_str()), ("pi", "pi"));
+        assert_eq!(pi.to_json()["agent_type"], "pi");
+        assert!(pi.to_json().get("kind").is_none());
+        let old = AgentProfile::from_json("cc", &json!({"kind":"claude","command":""})).unwrap();
+        assert_eq!(
+            (old.kind.as_str(), old.command.as_str()),
+            ("claude", "claude")
+        );
+        assert!(supported("claude") && supported("pi") && !supported("codex"));
     }
 }

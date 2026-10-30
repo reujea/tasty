@@ -26,6 +26,8 @@ pub struct CopySettings {
     pub model: Option<String>,
     pub permission_mode: Option<String>,
     pub add_dirs: Vec<String>,
+    /// 역할 폴더 이름 — 원본 세션 기록의 `roles`.
+    pub roles: Vec<String>,
     pub gate_on: bool,
 }
 
@@ -74,6 +76,7 @@ pub fn settings_from_status(
         model: model.filter(|m| !m.trim().is_empty()),
         permission_mode: s("permission_mode"),
         add_dirs,
+        roles: crate::roles::names_of(status),
         gate_on,
     })
 }
@@ -117,6 +120,9 @@ pub fn apply_to(params: &Value, c: &CopySettings) -> Value {
     if !c.add_dirs.is_empty() {
         out.insert("add_dirs".into(), json!(c.add_dirs));
     }
+    if !c.roles.is_empty() {
+        out.insert("roles".into(), json!(c.roles));
+    }
     if c.gate_on {
         out.insert("gate_on".into(), Value::Bool(true));
     }
@@ -150,6 +156,7 @@ mod tests {
             "permission_mode": "bypassPermissions",
             "permission_prompts": true,
             "add_dirs": ["/w/other"],
+            "roles": ["builder", "tester"],
             "agent_session_id": "c1",
             "state": "running",
         })
@@ -175,6 +182,7 @@ mod tests {
                 model: Some("claude-opus-5-5".into()),
                 permission_mode: Some("bypassPermissions".into()),
                 add_dirs: vec!["/w/other".into()],
+                roles: vec!["builder".into(), "tester".into()],
                 gate_on: true,
             }
         );
@@ -188,6 +196,11 @@ mod tests {
         assert_eq!(p["model"], "claude-opus-5-5");
         assert_eq!(p["permission_mode"], "bypassPermissions");
         assert_eq!(add_dirs_of(&p), vec!["/w/other".to_string()]);
+        assert_eq!(
+            crate::roles::names_of(&p),
+            vec!["builder".to_string(), "tester".to_string()],
+            "역할이 복제로 안 넘어갔다"
+        );
         assert!(crate::gate::gate_from_snapshot(&p));
     }
 

@@ -70,6 +70,8 @@ impl SupervisorPlugin {
             permission_prompts: true,
             // 대화 탭 복제가 원본의 추가 작업 폴더를 싣는다(`copy_from`) — 데몬이 protocol 14 일 때만 실린다.
             add_dirs: &crate::copy_from::add_dirs_of(params),
+            // 시작 폼의 역할 칸 · CLI `--roles` · 복제가 같은 칸(`roles`)으로 싣는다.
+            roles: &crate::roles::names_of(params),
         };
         let sess = match sup.spawn(&opts) {
             Ok(v) => v,
@@ -212,6 +214,7 @@ impl SupervisorPlugin {
             "name": form.name,
             "adopt": form.adopt,
             "permission_mode": form.permission_mode,
+            "roles": form.roles,
         }});
         match self.start_session_for(&h, &sup, sid, &form.agent, &params) {
             Ok(s) => {

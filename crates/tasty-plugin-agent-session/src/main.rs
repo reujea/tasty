@@ -41,6 +41,7 @@ mod i18n;
 mod idle_reclaim;
 mod ipc;
 mod local;
+mod manage;
 mod md_table;
 mod models;
 mod overdue;
@@ -48,6 +49,7 @@ mod own_turns;
 mod prompts;
 mod remaining;
 mod retry_429;
+mod roles;
 mod send_queue;
 mod session_info;
 mod session_log;
@@ -622,6 +624,12 @@ impl SupervisorPlugin {
             .and_then(|_| surface_link::load_usage(&h, surface_id))
             .map(|v| usage::from_snapshot(&v))
             .unwrap_or_default();
+        // 시작 화면의 역할 칸 · 관리 절 — 세션이 이어진 탭은 안 쓴다.
+        let form_roles = if session.is_none() {
+            roles::load(roles::default_file().as_deref())
+        } else {
+            Vec::new()
+        };
         let convo = session_surface::Convo {
             surface_id,
             usage,
@@ -629,6 +637,7 @@ impl SupervisorPlugin {
             session_id: session,
             known_agents,
             attachable,
+            roles: form_roles,
             profiles,
             turns,
             archived,
@@ -910,6 +919,12 @@ impl Plugin for SupervisorPlugin {
             if let Some(c) = self.convos.get(&sid) {
                 session_surface::push(&SdkHost(&host), sid, c, false);
             }
+            return;
+        }
+
+        // 시작 폼의 관리 절(프로필 · 역할) — 고친 뒤 폼을 다시 그린다.
+        if let Some(action) = manage::parse(&ctx.url) {
+            self.apply_manage(&host, sid, &action);
             return;
         }
 
@@ -1253,6 +1268,10 @@ impl Plugin for SupervisorPlugin {
             "agent_session.profile_show" => handle_profile_show(&sup, &params),
             "agent_session.profile_set" => handle_profile_set(&params),
             "agent_session.profile_remove" => handle_profile_remove(&params),
+            "agent_session.role_list" => handle_role_list(),
+            "agent_session.role_add" => handle_role_add(&params),
+            "agent_session.role_scan" => handle_role_scan(&params),
+            "agent_session.role_remove" => handle_role_remove(&params),
             "agent_session.watch" => handle_watch(&host, &sup, &params),
             "agent_session.output" => handle_output(&host, &sup, &params),
             // 탭을 다시 그린다 — 자동 sync 와 사용자 호출 둘 다 쓴다.

@@ -79,7 +79,7 @@ unknown_profile = "No such agent profile: {}"
 spawn_failed = "Could not start {}: {}"
 stopped = "The session was stopped"
 delete_live = "Stop the session before deleting it"
-kind_unsupported = "Agent kind {} cannot be started here — only claude"
+kind_unsupported = "Agent type {} cannot be started here — only claude or pi"
 bad_permission_mode = "Unknown permission mode: {}"
 no_such_prompt = "No pending question with id {}"
 turn_running = "A turn is running — try again when it finishes"
@@ -123,7 +123,7 @@ rem_idle_now = "just now"
 rem_idle_min = "{}m ago"
 rem_idle_hour = "{}h ago"
 attach_title = "Attach to an existing session"
-edit_profiles_hint = "To edit profiles, use <code>tasty agent-session profile-set</code>, or edit the JSON files in the plugin's <code>profiles</code> folder."
+edit_profiles_hint = "Edit profiles and roles in the section below, with <code>tasty agent-session profile-set</code> / <code>role-add</code>, or in the JSON files of the plugin's <code>profiles</code> folder."
 inherit_cwd = "agent setting"
 no_attachable = "No session available to attach. Start a new one above."
 running_now = "Running now"
@@ -171,6 +171,8 @@ permission_default = "Profile default"
 permission_note = "Leave it on Profile default to start the session in the profile's mode"
 name_label = "Session name (optional)"
 name_hint = "to recognise it in the list"
+roles_label = "Roles (pick any)"
+roles_note = "Each picked role's CLAUDE.md is added as guidance — claude reads it through --add-dir, pi through the system prompt."
 [sup.note]
 coordinate_kept = "The coordinate is kept — the next tell revives it"
 
@@ -232,7 +234,7 @@ latency_hint = "Last turn: wall time (time spent waiting on the API, shown from 
 # (`plugin_help_catalog` 가 대조한다).
 
 [sup.cli]
-desc = "Drive Claude Code chat-tab sessions and their agent profiles"
+desc = "Drive Claude Code and pi chat-tab sessions, their agent profiles and role folders"
 
 [sup.cli.sub.list]
 description = "List agent sessions with how many are running. A stopped session keeps its conversation and resumes on the next turn."
@@ -307,7 +309,7 @@ description = "List agent profiles. Each profile is one JSON file in the plugin'
 description = "Show one agent profile as JSON."
 
 [sup.cli.sub.profile-set]
-description = "Create or replace an agent profile. Fields: kind (claude), command, cwd, env, model, permission_mode, settings, add_dirs, args. Sessions already running keep the profile they started with."
+description = "Create or replace an agent profile. Fields: agent_type (claude or pi), command, cwd, env, model, permission_mode, settings, add_dirs, args. Sessions already running keep the profile they started with."
 
 [sup.cli.sub.profile-remove]
 description = "Delete an agent profile file. Sessions started from it keep running, but cannot resume until a profile of that name exists again."
@@ -472,3 +474,65 @@ denied = "The user denied this"
 gate_prompt = "Before ending the turn, check: 1) Does the result actually meet what was asked, rather than only the easy part? 2) If you changed code or settings, did you actually verify it (build, test, run) instead of assuming it works? 3) Is follow-up work left? If so, say what it is; if not, say so. Only if all three are truly met, include exactly this string somewhere in your answer: [[TASTY-CHECKLIST-DONE]] Otherwise keep working."
 sync_prompt = "project sync"
 compact_prompt = "Keep in-progress work, next steps and identifiers (paths, IDs, numbers) from the resume-point document verbatim, and summarize the exploration. Write the summary in English, the language of this sentence."
+
+[sup.role]
+not_dir = "{} is not a folder"
+unknown = "Unknown role: {}"
+need_path = "path is required"
+
+[sup.manage]
+title = "Profiles and roles"
+profiles = "Add or edit a profile"
+name = "Name"
+agent_type = "Agent type"
+command = "Command"
+command_hint = "Empty runs the type name (claude · pi)"
+cwd = "Working directory"
+model = "Model"
+env = "Environment"
+env_hint = "One KEY=VALUE per line — pi profiles usually set PI_CODING_AGENT_DIR"
+save = "Save profile"
+profile_delete = "Delete a profile"
+delete = "Delete"
+roles = "Role folders"
+role_name = "Role name"
+role_path = "Role folder"
+add = "Add role"
+scan_label = "Add every subfolder that has a CLAUDE.md"
+scan = "Import"
+role_delete = "Delete a role"
+no_roles = "No role folders yet"
+no_guide = "no CLAUDE.md"
+saved = "Saved profile {}"
+removed = "Deleted profile {}"
+role_added = "Added role {}"
+roles_scanned = "Added {} roles"
+role_removed = "Deleted role {}"
+failed = "Failed: {}"
+
+[sup.cli.sub.role-list]
+description = "List role folders. A role is a folder with a CLAUDE.md; pick several when starting a session and their guidance is added (claude: --add-dir, pi: system prompt)."
+
+[sup.cli.sub.role-add]
+description = "Register a role folder under a name, or point an existing name at another folder."
+
+[sup.cli.sub.role-scan]
+description = "Register every subfolder that holds a CLAUDE.md as a role named after the folder."
+
+[sup.cli.sub.role-remove]
+description = "Remove a role from the list. The folder itself is not touched."
+
+[sup.cli.arg.role_args.name]
+help = "Role name (letters, digits, - _ .)"
+
+[sup.cli.arg.role_add_args.name]
+help = "Role name (letters, digits, - _ .)"
+
+[sup.cli.arg.role_add_args.path]
+help = "Role folder (must exist)"
+
+[sup.cli.arg.role_scan_args.path]
+help = "Folder whose subfolders are roles"
+
+[sup.cli.arg.start_args.roles]
+help = "Role folders to add, comma separated (see `tasty agent-session role-list`)"

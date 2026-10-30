@@ -26,7 +26,15 @@ pub fn render_start(
         profiles,
         cwd,
         start_error,
+        &Extras::default(),
     )
+}
+
+/// 시작 폼에 덧붙는 것 — 역할 칸과 관리 절.
+#[derive(Default)]
+pub struct Extras<'a> {
+    pub roles: &'a [crate::roles::Role],
+    pub manage_note: Option<&'a str>,
 }
 
 /// [`render_start`] 에 데몬에서 받아 둔 프로필별 모델(`models`)을 함께 싣는다 — 없는 프로필은 별칭이다.
@@ -37,6 +45,7 @@ pub fn render_start_with(
     profiles: &[crate::agents::AgentProfile],
     cwd: &str,
     start_error: Option<&str>,
+    extras: &Extras<'_>,
 ) -> String {
     let mut h = String::with_capacity(2048);
     h.push_str(
@@ -243,6 +252,10 @@ pub fn render_start_with(
         escape(cwd),
         escape(&crate::i18n::t("sup.form.cwd_hint"))
     ));
+
+    // 역할 폴더 — 여럿을 고른다(프로필은 위 select 하나). 명부가 비면 칸을 안 그린다 — 관리 절이
+    // 더하는 법을 보인다.
+    h.push_str(&crate::manage::role_picker(extras.roles));
 
     // **모델·이름·첫 입력** — 셋 다 선택이다(0.1.51 · 사용자 보고).
     //
@@ -452,6 +465,9 @@ if(f)f.addEventListener('submit',function(e){{
     var v=g(extra[i][1]);
     if(v)h+='&'+extra[i][0]+'='+encodeURIComponent(v);
   }}
+  /* 역할 체크 칸은 여럿이라 이름(`r`)으로 모은다. */
+  var rs=document.querySelectorAll('input[name=r]:checked');
+  for(var j=0;j<rs.length;j++)h+='&r='+encodeURIComponent(rs[j].value);
   location.hash=h;
 }});
 /* 붙기·삭제 링크도 한참 걸릴 수 있다 — 같은 덮개를 쓴다. */
@@ -847,6 +863,14 @@ document.addEventListener('click',function(e){{
     // 스크립트는 **여기서** 붙인다 — 위 마크업이 전부 자리를 잡은 뒤라야
     // `getElementById` 가 요소를 찾는다(위 주석의 실측 참조).
     h.push_str(&script);
+    // 프로필 · 역할 관리 — 시작 폼과 같은 화면에서 고치고 바로 고른다. 자기 스크립트를 가지므로
+    // **문서 맨 끝**이다 — 시작 폼의 스크립트가 문서의 첫 스크립트로 남는다(그 스크립트를 재는
+    // 시험들이 첫 `<script>` 를 본다).
+    h.push_str(&crate::manage::render(
+        profiles,
+        extras.roles,
+        extras.manage_note,
+    ));
     h
 }
 
