@@ -6,7 +6,7 @@
 #
 # 쓰는 법:
 #   bash scripts/macos-vm-test.sh prepare        # 이미지 → 가상머신 · toolchain 설치 (한 번)
-#   bash scripts/macos-vm-test.sh test [범위]     # 빌드 캐시를 지우고 작업 트리를 옮겨 시험
+#   bash scripts/macos-vm-test.sh test [범위]     # 빌드 캐시를 (필요하면) 지우고 작업 트리를 옮겨 시험
 #                                                 (범위: all·unit·gates·gui·windows·pkg)
 #   bash scripts/macos-vm-test.sh shell          # 가상머신에 들어간다 (ssh, exec 길이면 tart exec)
 #   bash scripts/macos-vm-test.sh stop           # 가상머신을 끈다 (디스크·빌드 캐시는 남는다)
@@ -21,7 +21,9 @@
 #                   nat 은 호스트에 DNS 프록시를 띄워 Cloudflare WARP 를 끊는다 — WARP 를 쓰면 bridged.
 #   TASTY_VM_TRANSPORT  명령·파일을 나르는 길 — ssh · exec (tart 게스트 에이전트). 기본은 nat 이면 ssh,
 #                   bridged 면 exec (브리지된 가상머신은 호스트와 다른 대역을 받아 ssh 가 안 닿을 수 있다).
-#   TASTY_VM_CLEAN  1 (기본) 이면 시험 전에 가상머신의 빌드 캐시를 지운다 · 0 이면 남겨 둔다(같은 트리를 다시 돌릴 때)
+#   TASTY_VM_CLEAN  auto (기본) 이면 아래 문턱을 넘을 때만 빌드 캐시를 지운다 · 1 이면 늘 지운다 · 0 이면 늘 남긴다
+#   TASTY_VM_CLEAN_MAX_TARGET_GB  auto 에서 가상머신의 target 이 이보다 크면 지운다 (기본 24)
+#   TASTY_VM_CLEAN_DIRTY_PCT      auto 에서 지난 빌드 뒤 바뀐 크레이트가 전체의 이 비율(%)을 넘으면 지운다 (기본 50)
 #   TASTY_VM_MIN_FREE_GB  정리한 뒤 남아야 하는 디스크 여유 (기본 12) — 모자라면 옮기기 전에 멈춘다
 #
 # 종료 코드: 0 전부 통과 · 1 시험 실패 · 2 준비가 안 됐다(도구·가상머신·권한).
@@ -44,10 +46,16 @@ GUEST_TREE=tasty
 SSH_TRIES="${TASTY_VM_SSH_TRIES:-60}"
 # 이미지 디스크는 50 GB 이고 빌드 캐시가 그 사이에 쌓인다 — 실측 2026-10-27: `~/tasty/target` 11 GB, 여유 2.2 GB.
 # 빌드 하나(CARGO_INCREMENTAL=0)가 10 GB 남짓을 쓰므로 그만큼 남지 않으면 빌드 도중 rustc 가 죽는다.
-CLEAN="${TASTY_VM_CLEAN:-1}"
+CLEAN="${TASTY_VM_CLEAN:-auto}"
 MIN_FREE_GB="${TASTY_VM_MIN_FREE_GB:-12}"
-case "$CLEAN" in 0|1) ;; *) echo "[macos-vm] TASTY_VM_CLEAN 은 0 또는 1 이다: $CLEAN" >&2; exit 2 ;; esac
-case "$MIN_FREE_GB" in ''|*[!0-9]*) echo "[macos-vm] TASTY_VM_MIN_FREE_GB 는 자연수다: $MIN_FREE_GB" >&2; exit 2 ;; esac
+# auto 문턱. 캐시는 cargo 가 안 거두는 옛 산출물로 커지고(실측 2026-10-27: 11 GB), 지울 때 드는 값은
+# 외부 의존까지 새로 짓는 첫 빌드 시간이다(§2 실측 529 초) — 그래서 늘 지우지 않고 넘칠 때만 지운다.
+CLEAN_MAX_TARGET_GB="${TASTY_VM_CLEAN_MAX_TARGET_GB:-24}"
+CLEAN_DIRTY_PCT="${TASTY_VM_CLEAN_DIRTY_PCT:-50}"
+case "$CLEAN" in 0|1|auto) ;; *) echo "[macos-vm] TASTY_VM_CLEAN 은 auto · 0 · 1 중 하나다: $CLEAN" >&2; exit 2 ;; esac
+for v in MIN_FREE_GB CLEAN_MAX_TARGET_GB CLEAN_DIRTY_PCT; do
+    case "${!v}" in ''|*[!0-9]*) echo "[macos-vm] TASTY_VM_$v 는 자연수다: ${!v}" >&2; exit 2 ;; esac
+done
 # 네트워크. nat 은 Virtualization 의 공유 네트워크로, 호스트가 mDNSResponder 를 192.168.64.1:53 에
 # DNS 프록시로 띄운다 — Cloudflare WARP 는 그것을 남의 DNS 가로채기로 보고 연결을 거부한다
 # (CF_DNS_PROXY_FAILURE, 실측 2026-10-26). bridged 는 그 프록시를 안 띄운다.
@@ -320,23 +328,93 @@ sync_git() {
         "$gitdir/HEAD" "$gitdir/index" "$(rsync_dest "$GUEST_TREE/.git/")"
 }
 
-# 시험 전에 가상머신의 빌드 캐시와 지난 시험의 찌꺼기를 지우고 디스크 여유를 잰다. 옮기기 **전에** 한다 —
-# 모자란 채로 옮기고 빌드하면 수십 분 뒤 rustc 가 디스크 부족으로 죽고, 그 실패는 시험 실패처럼 보인다.
+# 지난 빌드의 커밋 표지. target 안에 둔다 — 누가 cargo clean 을 하든 표지도 같이 사라져, 출처 모르는
+# 캐시를 "같은 트리"로 잘못 읽지 않는다.
+BUILT_REV="$GUEST_TREE/target/.tasty-vm-built-rev"
+
+# 가상머신의 디스크 여유(KB). 숫자가 아니면 빈 값.
+guest_free_kb() {
+    local kb
+    kb="$(guest 'df -k ~ | awk "NR==2 {print \$4}"  # tasty-free-kb')"
+    case "$kb" in ''|*[!0-9]*) echo '' ;; *) echo "$kb" ;; esac
+}
+
+# 지난 빌드 뒤 바뀐 크레이트를 센다 — "바뀐 수 전체 수", 작업 공간 설정이 바뀌었으면 "all".
+# 루트 패키지(src·tests·benches·build.rs·lang)는 하나로 센다. 문서 같은 비 Rust 자리는 안 센다.
+# 지난 실행에서 커밋 안 하고 옮긴 변경은 표지에 안 남는다 — 그 몫은 cargo 가 어차피 다시 짓는다.
+dirty_crates() {
+    local rev="$1" files total
+    files="$(cd "$ROOT" && { git diff --name-only "$rev" -- && git ls-files --others --exclude-standard; })" || return 1
+    total=$(( $(find "$ROOT/crates" -mindepth 2 -maxdepth 2 -name Cargo.toml 2>/dev/null | wc -l) + 1 ))
+    awk -v total="$total" '
+        /^(Cargo\.toml|Cargo\.lock|rust-toolchain(\.toml)?|\.cargo\/.*)$/ { all = 1 }
+        /^crates\/[^\/]+\// { split($0, a, "/"); seen[a[2]] = 1 }
+        /^(src|tests|benches|lang)\// || /^build\.rs$/ { seen["(root)"] = 1 }
+        END { if (all) { print "all"; exit } n = 0; for (k in seen) n++; print n, total }
+    ' <<<"$files"
+}
+
+# auto 에서 캐시를 지울 까닭 — 지울 일이 없으면 빈 값.
+clean_reason() {
+    local free kb rev counts dirty total
+    free="$(guest_free_kb)"
+    if [ -n "$free" ] && [ "$free" -lt $((MIN_FREE_GB * 1048576)) ]; then
+        echo "디스크 여유 $((free / 1048576)) GB 가 ${MIN_FREE_GB} GB 보다 적다"; return
+    fi
+    kb="$(guest "du -sk $GUEST_TREE/target 2>/dev/null | awk '{print \$1}'  # tasty-target-kb")"
+    case "$kb" in ''|*[!0-9]*) kb=0 ;; esac
+    [ "$kb" -gt 0 ] || return 0
+    if [ "$kb" -gt $((CLEAN_MAX_TARGET_GB * 1048576)) ]; then
+        echo "빌드 캐시 $((kb / 1048576)) GB 가 ${CLEAN_MAX_TARGET_GB} GB 를 넘는다"; return
+    fi
+    rev="$(guest "cat $BUILT_REV 2>/dev/null  # tasty-built-rev")"
+    case "$rev" in
+        ''|*[!0-9a-f]*) echo "지난 빌드의 커밋 표지가 없다"; return ;;
+    esac
+    git -C "$ROOT" cat-file -e "$rev^{commit}" 2>/dev/null \
+        || { echo "지난 빌드의 커밋 $rev 를 이 저장소가 모른다"; return; }
+    counts="$(dirty_crates "$rev")" || { echo "지난 빌드와 비교하지 못했다"; return; }
+    if [ "$counts" = all ]; then
+        echo "작업 공간 설정(Cargo.toml · Cargo.lock · 툴체인)이 바뀌었다"; return
+    fi
+    read -r dirty total <<<"$counts"
+    if [ $((dirty * 100)) -gt $((total * CLEAN_DIRTY_PCT)) ]; then
+        echo "바뀐 크레이트 $dirty/$total 가 ${CLEAN_DIRTY_PCT}% 를 넘는다"; return
+    fi
+    echo "keep:바뀐 크레이트 $dirty/$total"
+}
+
+# 시험 전에 빌드 캐시를 (필요하면) 지우고 디스크 여유를 잰다. 옮기기 **전에** 한다 — 모자란 채로
+# 옮기고 빌드하면 수십 분 뒤 rustc 가 디스크 부족으로 죽고, 그 실패는 시험 실패처럼 보인다.
 # 지우는 것은 이 스크립트가 만든 자리뿐이다(트리의 target · 단계 로그).
 clean_guest() {
-    if [ "$CLEAN" = 1 ]; then
-        say "빌드 캐시를 지운다 (TASTY_VM_CLEAN=0 이면 남긴다)"
+    local reason='' keep='TASTY_VM_CLEAN=0'
+    case "$CLEAN" in
+        1) reason='TASTY_VM_CLEAN=1' ;;
+        auto)
+            reason="$(clean_reason)"
+            case "$reason" in keep:*) keep="${reason#keep:}"; reason='' ;; '') keep='캐시 없음' ;; esac ;;
+    esac
+    if [ -n "$reason" ]; then
+        say "빌드 캐시를 지운다 — $reason"
         guest "{ [ ! -f $GUEST_TREE/Cargo.toml ] || (cd $GUEST_TREE && cargo clean -q) || rm -rf $GUEST_TREE/target; } &&
             find ~ -maxdepth 1 -name 'vm-*.log' -delete"
     else
-        say "빌드 캐시를 남긴다 (TASTY_VM_CLEAN=0)"
+        say "빌드 캐시를 남긴다 ($keep)"
     fi
     local kb
-    kb="$(guest 'df -k ~ | awk "NR==2 {print \$4}"  # tasty-free-kb')"
-    case "$kb" in ''|*[!0-9]*) die "가상머신의 디스크 여유를 못 읽었다(got: $kb)" ;; esac
+    kb="$(guest_free_kb)"
+    [ -n "$kb" ] || die "가상머신의 디스크 여유를 못 읽었다"
     say "디스크 여유 $((kb / 1048576)) GB"
     [ "$kb" -ge $((MIN_FREE_GB * 1048576)) ] \
         || die "디스크 여유가 $((kb / 1048576)) GB 로 ${MIN_FREE_GB} GB 보다 적다 — shell 로 들어가 홈의 큰 자리(du -sh ~/*)를 지우거나 디스크를 늘린다(docs/dev-guide/macos-vm-tests.md §3)"
+}
+
+# 옮긴 트리의 커밋을 표지로 남긴다 — 다음 auto 판정이 그 커밋과 비교한다.
+stamp_guest() {
+    local rev
+    rev="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null)" || return 0
+    guest "mkdir -p $GUEST_TREE/target && echo $rev > $BUILT_REV"
 }
 
 # 한 단계를 돌리고 로그를 호스트로 가져온다. 실패해도 다음 단계로 간다 — 한 번에 전부 본다.
@@ -364,6 +442,7 @@ cmd_test() {
     mkdir -p "$OUT"
     clean_guest
     sync_tree
+    stamp_guest
     guest "sw_vers -productVersion; cd $GUEST_TREE && rustc --version" | tee "$OUT/env.txt"
 
     if [ "$scope" = all ] || [ "$scope" = gates ]; then

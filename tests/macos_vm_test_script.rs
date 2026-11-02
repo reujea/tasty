@@ -6,7 +6,9 @@
 //!
 //! 진짜 가상머신은 안 띄운다. `tart` · `sshpass` · `rsync` 를 스텁으로 갈아 끼우고, 스텁의
 //! 답은 환경변수로 정한다. 디스크 여유를 묻는 게스트 명령(`tasty-free-kb` 표지)에는 `STUB_FREE_KB`
-//! (기본: 넉넉한 값)로 답하고, `rsync` 는 받은 인자를 `STUB_RSYNC_LOG` 에 한 줄씩 적는다. PATH 를 스텁 디렉토리와 시스템 디렉토리로만 좁혀, 이 기계에 깔린
+//! (기본: 넉넉한 값)로, 빌드 캐시 크기(`tasty-target-kb`)에는 `STUB_TARGET_KB`(기본 1 GB)로, 지난 빌드
+//! 커밋 표지(`tasty-built-rev`)에는 `STUB_BUILT_REV`(기본 없음)로 답한다. ssh 스텁은 받은 명령을
+//! `STUB_SSH_LOG` 에 적는다. `rsync` 는 받은 인자를 `STUB_RSYNC_LOG` 에 한 줄씩 적는다. PATH 를 스텁 디렉토리와 시스템 디렉토리로만 좁혀, 이 기계에 깔린
 //! 진짜 `tart` 가 끼어들지 않게 한다.
 
 #![cfg(unix)]
@@ -41,6 +43,8 @@ fn install_stubs(dir: &Path, with_tart: bool) -> std::path::PathBuf {
              ip) [ \"$STUB_IP\" = 1 ] && echo 10.0.0.9 || exit 1 ;;\n\
              exec) case \"$*\" in\n\
                    *tasty-free-kb*) echo \"${STUB_FREE_KB:-999999999}\" ;;\n\
+                   *tasty-target-kb*) echo \"${STUB_TARGET_KB:-1048576}\" ;;\n\
+                   *tasty-built-rev*) echo \"${STUB_BUILT_REV:-}\" ;;\n\
                    *sqlite3*) sql=$(cat); case \"$sql\" in\n\
                        *'count(*)'*) echo \"${STUB_TCC_COUNT:-}\" ;;\n\
                        *'select client'*) echo \"${STUB_AGENT:-}\" ;;\n\
@@ -55,8 +59,11 @@ fn install_stubs(dir: &Path, with_tart: bool) -> std::path::PathBuf {
         &bin.join("sshpass"),
         "#!/bin/sh\n\
          [ \"$STUB_SSH\" = 1 ] || exit 255\n\
+         [ -z \"$STUB_SSH_LOG\" ] || echo \"$*\" >> \"$STUB_SSH_LOG\"\n\
          case \"$*\" in\n\
          *tasty-free-kb*) echo \"${STUB_FREE_KB:-999999999}\"; exit 0 ;;\n\
+         *tasty-target-kb*) echo \"${STUB_TARGET_KB:-1048576}\"; exit 0 ;;\n\
+         *tasty-built-rev*) echo \"${STUB_BUILT_REV:-}\"; exit 0 ;;\n\
          *x86_64-w64-mingw32-gcc*) exit \"${STUB_MINGW_RC:-0}\" ;;\n\
          esac\n\
          printf '%s\\n' \"${STUB_SSH_OUT:-}\"\n",
@@ -286,7 +293,8 @@ fn the_pkg_scope_runs_with_a_package_list() {
     assert!(text.contains("▶ pkg"), "{text}");
 }
 
-/// 시험 전에 빌드 캐시를 지운다 — 기본값이고, 지운 뒤 디스크 여유를 잰다.
+/// 기본(auto)은 지난 빌드의 커밋 표지가 없으면 캐시를 지운다 — 출처 모르는 캐시를 믿지 않는다.
+/// 지운 뒤 디스크 여유를 잰다.
 #[test]
 fn a_test_run_clears_the_build_cache_before_syncing() {
     let d = tempfile::tempdir().expect("임시 디렉토리");
@@ -298,7 +306,10 @@ fn a_test_run_clears_the_build_cache_before_syncing() {
     ];
     let (rc, text) = run(d.path(), true, true, &["test", "gates"], &env);
     assert_eq!(rc, 0, "{text}");
-    assert!(text.contains("빌드 캐시를 지운다"), "{text}");
+    assert!(
+        text.contains("빌드 캐시를 지운다 — 지난 빌드의 커밋 표지가 없다"),
+        "{text}"
+    );
     let clean = text.find("빌드 캐시를 지운다").expect(&text);
     let free = text.find("디스크 여유 ").expect(&text);
     let sync = text.find("작업 트리를 옮긴다").expect(&text);
@@ -491,4 +502,155 @@ fn the_windows_scope_runs_with_mingw() {
     let (rc, text) = run(d.path(), true, true, &["test", "windows"], &env);
     assert_eq!(rc, 0, "{text}");
     assert!(text.contains("▶ windows"), "{text}");
+}
+
+/// auto 판정을 보려고 커밋 하나가 있는 레포를 미리 만든다 — 크레이트 셋(a·b·c)과 루트 패키지.
+/// `run` 이 같은 자리에 `git init` 을 다시 해도 커밋은 남는다. 돌려주는 값은 그 커밋이다.
+fn seeded_repo(dir: &Path) -> String {
+    let root = dir.join("root");
+    for c in ["a", "b", "c"] {
+        fs::create_dir_all(root.join(format!("crates/{c}/src"))).expect("crate");
+        fs::write(root.join(format!("crates/{c}/Cargo.toml")), "[package]\n").expect("Cargo.toml");
+        fs::write(root.join(format!("crates/{c}/src/lib.rs")), "\n").expect("lib.rs");
+    }
+    fs::create_dir_all(root.join("scripts")).expect("scripts");
+    fs::write(root.join("Cargo.toml"), "[workspace]\n").expect("Cargo.toml");
+    fs::write(root.join(".gitignore"), "/scripts/\n").expect(".gitignore");
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(["-c", "user.email=t@t", "-c", "user.name=t"])
+            .args(args)
+            .current_dir(&root)
+            .output()
+            .expect("git");
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    git(&["init", "-q"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "seed"]);
+    git(&["rev-parse", "HEAD"])
+}
+
+fn auto_env<'a>(rev: &'a str, log: &'a str) -> Vec<(&'a str, &'a str)> {
+    vec![
+        ("STUB_VM", "1"),
+        ("STUB_IP", "1"),
+        ("STUB_SSH", "1"),
+        ("STUB_SSH_OUT", "true"),
+        ("STUB_BUILT_REV", rev),
+        ("STUB_SSH_LOG", log),
+    ]
+}
+
+/// 지난 빌드 뒤 크레이트 하나만 바뀌었으면(1/4) 캐시를 남기고, 옮긴 뒤 이번 커밋을 표지로 남긴다.
+#[test]
+fn auto_keeps_the_cache_when_few_crates_changed_and_stamps_the_commit() {
+    let d = tempfile::tempdir().expect("임시 디렉토리");
+    let rev = seeded_repo(d.path());
+    fs::write(d.path().join("root/crates/a/src/lib.rs"), "// x\n").expect("고치기");
+    let log = d.path().join("ssh.log");
+    let log = log.to_str().expect("경로");
+    let (rc, text) = run(
+        d.path(),
+        true,
+        true,
+        &["test", "gates"],
+        &auto_env(&rev, log),
+    );
+    assert_eq!(rc, 0, "{text}");
+    assert!(
+        text.contains("빌드 캐시를 남긴다 (바뀐 크레이트 1/4)"),
+        "{text}"
+    );
+    assert!(!text.contains("빌드 캐시를 지운다"), "{text}");
+    let cmds = fs::read_to_string(log).expect("ssh 기록");
+    assert!(
+        cmds.lines()
+            .any(|l| l.contains(".tasty-vm-built-rev") && l.contains(&rev)),
+        "표지를 안 남겼다:\n{cmds}"
+    );
+}
+
+/// 바뀐 크레이트가 절반을 넘으면(3/4) 지운다.
+#[test]
+fn auto_clears_the_cache_when_most_crates_changed() {
+    let d = tempfile::tempdir().expect("임시 디렉토리");
+    let rev = seeded_repo(d.path());
+    for c in ["a", "b"] {
+        fs::write(
+            d.path().join(format!("root/crates/{c}/src/lib.rs")),
+            "// x\n",
+        )
+        .expect("고치기");
+    }
+    fs::create_dir_all(d.path().join("root/src")).expect("src");
+    fs::write(d.path().join("root/src/main.rs"), "fn main() {}\n").expect("main.rs");
+    let log = d.path().join("ssh.log");
+    let log = log.to_str().expect("경로");
+    let (rc, text) = run(
+        d.path(),
+        true,
+        true,
+        &["test", "gates"],
+        &auto_env(&rev, log),
+    );
+    assert_eq!(rc, 0, "{text}");
+    assert!(
+        text.contains("빌드 캐시를 지운다 — 바뀐 크레이트 3/4 가 50% 를 넘는다"),
+        "{text}"
+    );
+}
+
+/// 작업 공간 설정(Cargo.lock 등)이 바뀌면 바뀐 크레이트 수와 상관없이 지운다.
+#[test]
+fn auto_clears_the_cache_when_the_lockfile_changed() {
+    let d = tempfile::tempdir().expect("임시 디렉토리");
+    let rev = seeded_repo(d.path());
+    fs::write(d.path().join("root/Cargo.lock"), "# x\n").expect("Cargo.lock");
+    let log = d.path().join("ssh.log");
+    let log = log.to_str().expect("경로");
+    let (rc, text) = run(
+        d.path(),
+        true,
+        true,
+        &["test", "gates"],
+        &auto_env(&rev, log),
+    );
+    assert_eq!(rc, 0, "{text}");
+    assert!(
+        text.contains("빌드 캐시를 지운다 — 작업 공간 설정"),
+        "{text}"
+    );
+}
+
+/// 캐시가 문턱보다 크면 바뀐 것이 없어도 지운다.
+#[test]
+fn auto_clears_an_oversized_cache() {
+    let d = tempfile::tempdir().expect("임시 디렉토리");
+    let rev = seeded_repo(d.path());
+    let log = d.path().join("ssh.log");
+    let log = log.to_str().expect("경로");
+    let mut env = auto_env(&rev, log);
+    // 30 GB (1 KB 단위) — 기본 문턱 24 GB 위.
+    env.push(("STUB_TARGET_KB", "31457280"));
+    let (rc, text) = run(d.path(), true, true, &["test", "gates"], &env);
+    assert_eq!(rc, 0, "{text}");
+    assert!(
+        text.contains("빌드 캐시를 지운다 — 빌드 캐시 30 GB 가 24 GB 를 넘는다"),
+        "{text}"
+    );
+}
+
+/// 문턱 값이 숫자가 아니면 판정에 쓰기 전에 멈춘다.
+#[test]
+fn a_non_numeric_clean_threshold_is_refused() {
+    let d = tempfile::tempdir().expect("임시 디렉토리");
+    let env = [("TASTY_VM_CLEAN_DIRTY_PCT", "half")];
+    let (rc, text) = run(d.path(), true, true, &["test", "gates"], &env);
+    assert_eq!(rc, 2, "{text}");
+    assert!(
+        text.contains("TASTY_VM_CLEAN_DIRTY_PCT 는 자연수다"),
+        "{text}"
+    );
 }
