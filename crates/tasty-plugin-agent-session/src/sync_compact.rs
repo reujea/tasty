@@ -108,38 +108,40 @@ pub enum Mode {
     Limit,
 }
 
-/// 분당 한도(429)를 본 뒤 백그라운드 현행화를 열지 않는 시간 `[초기값]` — 재전송 대기([`crate::retry_429::RETRY_AFTER`])
-/// 두 번과 버킷이 다시 차는 여유.
-pub const RATE_LIMIT_HOLD: Duration = Duration::from_secs(300);
-
 /// 백그라운드 현행화를 미루는 사유 — 로그에만 쓴다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hold {
-    /// [`RATE_LIMIT_HOLD`] 안에 어느 탭이든 429 를 받았다.
-    RecentRateLimit,
-    /// 다른 탭이 유휴 · 한도 현행화 중이다.
+    /// 그 프로필이 429 로 막혀 기다리는 중이다(`rate_block`).
+    RateLimited,
+    /// 같은 프로필의 다른 탭이 유휴 · 한도 현행화 중이다.
     OtherBackgroundSync,
-    /// 어느 탭이 429 재전송을 기다린다.
+    /// 같은 프로필의 어느 탭이 429 재전송을 기다린다.
     RetryPending,
-    /// 이번 판정에서 이미 하나를 열었다.
+    /// 이번 판정에서 그 프로필에 이미 하나를 열었다.
     OpenedThisPass,
 }
 
-/// 사용자가 시키지 않은 현행화(유휴 · 한도)를 지금 열면 안 되는 사유 — 열어도 되면 `None`.
+/// 사용자가 시키지 않은 현행화(유휴 · 한도)를 그 agent 프로필에서 지금 열면 안 되는 사유 — 열어도 되면
+/// `None`.
 ///
-/// 분당 입력 한도는 계정 단위다. 쉰 탭의 현행화는 캐시가 식었으면 컨텍스트 전체를 다시 보내 그 한도를
-/// 크게 쓴다. 그래서 여러 탭이 한꺼번에 열거나 다른 탭의 429 재전송과 겹치면 서로를 429 로 막는다.
-/// 이런 현행화는 탭 전체에서 하나씩만 열고, 어느 탭이든 재전송을 기다리거나 [`RATE_LIMIT_HOLD`] 안에
-/// 429 를 받았으면 미룬다. 사용자가 연 현행화(`Manual`)와 임계 초과 자동(`Auto`)은 막지 않는다.
+/// 한도는 프로필이 쓰는 계정 단위다. 쉰 탭의 현행화는 캐시가 식었으면 컨텍스트 전체를 다시 보내 그 한도를
+/// 크게 쓴다. 그래서 같은 프로필의 여러 탭이 한꺼번에 열거나 429 재전송과 겹치면 서로를 429 로 막는다.
+/// 이런 현행화는 프로필마다 하나씩만 열고, 그 프로필이 429 로 막혀 있거나 재전송을 기다리면 미룬다.
+/// 차단기가 탐침을 허락하면([`crate::rate_block::Gate::Probe`]) 막지 않는다 — 연 쪽이 탐침으로 적는다.
+/// 사용자가 연 현행화(`Manual`)는 막지 않는다.
 pub fn background_sync_hold<'a>(
     convos: impl IntoIterator<Item = &'a Convo>,
-    last_429: Option<Instant>,
+    profile: &str,
+    blocks: &crate::rate_block::Blocks,
     now: Instant,
 ) -> Option<Hold> {
-    if last_429.is_some_and(|t| now.saturating_duration_since(t) < RATE_LIMIT_HOLD) {
-        return Some(Hold::RecentRateLimit);
+    if blocks.gate(profile, now) == crate::rate_block::Gate::Closed {
+        return Some(Hold::RateLimited);
     }
-    for c in convos {
+    for c in convos
+        .into_iter()
+        .filter(|c| crate::rate_block::profile_of(c) == profile)
+    {
         if matches!(phase_mode(&c.sync.phase), Some(Mode::Idle | Mode::Limit)) {
             return Some(Hold::OtherBackgroundSync);
         }
@@ -741,8 +743,21 @@ impl crate::SupervisorPlugin {
             self.start_compact(&host, sid, mode);
         }
         for sid in auto {
-            if let Err(why) = self.start_sync(&host, sid, Mode::Auto) {
-                tracing::info!("[agent_session] surface={sid}: 자동 현행화를 미룬다: {why}");
+            // 임계 자동도 사용자가 시키지 않은 전송이다 — 그 프로필이 429 로 막혔으면 다음 판정까지 둔다.
+            let Some(profile) = self.profile_of(sid) else {
+                continue;
+            };
+            if self.blocks.gate(&profile, now) == crate::rate_block::Gate::Closed {
+                tracing::debug!(
+                    "[agent_session] surface={sid}: 프로필 {profile:?} 이 막혀 자동 현행화를 미룬다"
+                );
+                continue;
+            }
+            match self.start_sync(&host, sid, Mode::Auto) {
+                Ok(()) => self.blocks.take_probe(&profile, now),
+                Err(why) => {
+                    tracing::info!("[agent_session] surface={sid}: 자동 현행화를 미룬다: {why}")
+                }
             }
         }
         self.run_idle_syncs(&host);
@@ -754,12 +769,9 @@ impl crate::SupervisorPlugin {
     /// 한가한 탭만 연다(도는 턴 위에 얹지 않는다). 거절돼도 이 창에서는 다시 안 쏜다 — 2초마다 같은 거절을
     /// 되풀이하지 않게. 창이 풀려 시각이 바뀌면 다시 열 수 있다.
     fn run_limit_syncs(&mut self, host: &HostHandle) {
-        if let Some(why) = background_sync_hold(self.convos.values(), self.last_429, Instant::now())
-        {
-            tracing::debug!("[agent_session] 한도 현행화를 미룬다: {why:?}");
-            return;
-        }
-        let due: Option<(u32, i64)> = self
+        let now = Instant::now();
+        let mut opened: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let due: Vec<(u32, i64, String)> = self
             .convos
             .iter()
             .filter(|(_, c)| {
@@ -768,14 +780,33 @@ impl crate::SupervisorPlugin {
                     && !c.clearing
                     && c.session_id.is_some()
             })
-            .find_map(|(&sid, c)| limit_due(&c.usage, c.sync.limit_spent).map(|r| (sid, r)));
-        // 한 번에 하나 — 나머지 탭은 이것이 끝난 뒤 다음 판정에서 연다([`background_sync_hold`]).
-        if let Some((sid, resets)) = due {
+            .filter_map(|(&sid, c)| {
+                limit_due(&c.usage, c.sync.limit_spent)
+                    .map(|r| (sid, r, crate::rate_block::profile_of(c).to_string()))
+            })
+            .collect();
+        // 프로필마다 하나 — 나머지 탭은 이것이 끝난 뒤 다음 판정에서 연다([`background_sync_hold`]).
+        for (sid, resets, profile) in due {
+            let hold = if opened.contains(&profile) {
+                Some(Hold::OpenedThisPass)
+            } else {
+                background_sync_hold(self.convos.values(), &profile, &self.blocks, now)
+            };
+            if let Some(why) = hold {
+                tracing::debug!("[agent_session] surface={sid}: 한도 현행화를 미룬다: {why:?}");
+                continue;
+            }
             if let Some(c) = self.convos.get_mut(&sid) {
                 c.sync.limit_spent = Some(resets);
             }
-            if let Err(why) = self.start_sync(host, sid, Mode::Limit) {
-                tracing::info!("[agent_session] surface={sid}: 한도 현행화를 못 열었다: {why}");
+            match self.start_sync(host, sid, Mode::Limit) {
+                Ok(()) => {
+                    self.blocks.take_probe(&profile, now);
+                    opened.insert(profile);
+                }
+                Err(why) => {
+                    tracing::info!("[agent_session] surface={sid}: 한도 현행화를 못 열었다: {why}")
+                }
             }
         }
     }
@@ -798,10 +829,16 @@ impl crate::SupervisorPlugin {
             .map(|(&sid, c)| (sid, idle_step(c, self.activity.is_busy(c), now, &knobs)))
             .filter(|(_, step)| *step != IdleStep::Nothing)
             .collect();
-        let mut hold = background_sync_hold(self.convos.values(), self.last_429, now);
+        let mut opened: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         for (sid, step) in due {
+            let profile = self.profile_of(sid).unwrap_or_default();
             // 현행화할 탭은 막혔으면 표시 없이 넘긴다 — 다음 판정에서 다시 본다. 회수만 할 탭은 API 를
             // 안 쓰니 막지 않는다.
+            let hold = if opened.contains(&profile) {
+                Some(Hold::OpenedThisPass)
+            } else {
+                background_sync_hold(self.convos.values(), &profile, &self.blocks, now)
+            };
             if step == IdleStep::Sync
                 && let Some(why) = hold
             {
@@ -815,7 +852,8 @@ impl crate::SupervisorPlugin {
             if step == IdleStep::Sync {
                 match self.start_sync(host, sid, Mode::Idle) {
                     Ok(()) => {
-                        hold = Some(Hold::OpenedThisPass);
+                        self.blocks.take_probe(&profile, now);
+                        opened.insert(profile);
                         continue;
                     }
                     Err(why) => {
@@ -833,10 +871,28 @@ impl crate::SupervisorPlugin {
 
     /// 유휴 현행화가 끝났다(성공 · 실패) — 회수가 켜졌으면 이어서 내린다. 실패해도 내리는 것은 그
     /// 세션이 이미 캐시 수명만큼 쉬었기 때문이다(데몬 시절에는 예고 마감에 데몬이 내렸다).
+    ///
+    /// 단 그 프로필이 429 로 막혀 있으면 내리지 않는다. 내린 세션은 다음 입력에 컨텍스트 전체를 다시 써서
+    /// 차단이 풀리자마자 큰 요청을 낸다.
     fn after_idle_sync(&mut self, host: &HostHandle, sid: u32, mode: Option<Mode>) {
-        if mode == Some(Mode::Idle) && self.knobs.get(&SdkHost(host), Instant::now()).reclaim {
-            self.idle_reclaim(host, sid);
+        if mode != Some(Mode::Idle) || !self.knobs.get(&SdkHost(host), Instant::now()).reclaim {
+            return;
         }
+        let profile = self.profile_of(sid).unwrap_or_default();
+        if self.blocks.gate(&profile, Instant::now()) != crate::rate_block::Gate::Open {
+            tracing::info!(
+                "[agent_session] surface={sid}: 프로필 {profile:?} 이 429 로 막혀 회수를 미룬다"
+            );
+            return;
+        }
+        self.idle_reclaim(host, sid);
+    }
+
+    /// 탭의 agent 프로필 이름 — 탭이 없으면 `None`.
+    pub(crate) fn profile_of(&self, sid: u32) -> Option<String> {
+        self.convos
+            .get(&sid)
+            .map(|c| crate::rate_block::profile_of(c).to_string())
     }
 
     fn sync_failed(&mut self, host: &HostHandle, sid: u32, why: String) {
@@ -1501,53 +1557,78 @@ mod tests {
         assert_eq!(idle_step(&gone, false, at(after), &on), IdleStep::Nothing);
     }
 
-    /// 백그라운드 현행화는 하나씩 — 다른 탭의 유휴·한도 현행화 · 429 재전송 대기 · 최근 429 가 있으면 미룬다.
-    /// 사용자가 연 현행화와 임계 초과 자동은 막는 사유가 아니다.
+    /// 백그라운드 현행화는 프로필마다 하나씩 — 같은 프로필의 유휴·한도 현행화 · 429 재전송 대기 · 429 차단이
+    /// 있으면 미룬다. 다른 프로필의 일은 막는 사유가 아니고, 차단기가 탐침을 허락하면 연다.
     #[test]
-    fn a_background_sync_waits_for_the_others_and_for_a_recent_429() {
+    fn a_background_sync_waits_for_its_own_profile_only() {
+        use crate::rate_block::Blocks;
+        let tab = |profile: &str| {
+            let mut c = idle_tab(10);
+            c.agent_name = Some(profile.into());
+            c
+        };
         let now = at(1_000);
-        let quiet = idle_tab(10);
-        assert_eq!(background_sync_hold([&quiet], None, now), None);
+        let none = Blocks::default();
+        let quiet = tab("a");
+        assert_eq!(background_sync_hold([&quiet], "a", &none, now), None);
+
+        let mut blocked = Blocks::default();
+        blocked.note_rejected("a", at(1_000 - 30));
         assert_eq!(
-            background_sync_hold([&quiet], Some(at(1_000 - 299)), now),
-            Some(Hold::RecentRateLimit)
+            background_sync_hold([&quiet], "a", &blocked, now),
+            Some(Hold::RateLimited)
         );
         assert_eq!(
-            background_sync_hold([&quiet], Some(at(1_000 - 300)), now),
+            background_sync_hold([&quiet], "b", &blocked, now),
             None,
-            "5분이 지났는데 막는다"
+            "다른 프로필의 429 로 막았다"
         );
+        assert_eq!(
+            background_sync_hold([&quiet], "a", &blocked, at(1_000 + 30)),
+            None,
+            "기다림이 끝났는데 탐침을 안 연다"
+        );
+
         for (mode, held) in [
             (Mode::Idle, true),
             (Mode::Limit, true),
             (Mode::Auto, false),
             (Mode::Manual, false),
         ] {
-            let mut other = idle_tab(10);
+            let mut other = tab("a");
             other.sync.phase = Phase::Syncing {
                 prompt: "p".into(),
                 mode,
             };
             assert_eq!(
-                background_sync_hold([&quiet, &other], None, now).is_some(),
+                background_sync_hold([&quiet, &other], "a", &none, now).is_some(),
                 held,
                 "{mode:?}"
             );
             other.sync.phase = Phase::Compacting { mode };
             assert_eq!(
-                background_sync_hold([&quiet, &other], None, now).is_some(),
+                background_sync_hold([&quiet, &other], "a", &none, now).is_some(),
                 held,
                 "compact 중 {mode:?}"
             );
+            assert_eq!(
+                background_sync_hold([&quiet, &other], "b", &none, now),
+                None,
+                "다른 프로필의 현행화로 막았다 {mode:?}"
+            );
         }
-        let mut waiting = idle_tab(10);
+        let mut waiting = tab("a");
         waiting.retry.pending = Some(crate::retry_429::Pending {
             text: "일".into(),
             due: now,
         });
         assert_eq!(
-            background_sync_hold([&quiet, &waiting], None, now),
+            background_sync_hold([&quiet, &waiting], "a", &none, now),
             Some(Hold::RetryPending)
+        );
+        assert_eq!(
+            background_sync_hold([&quiet, &waiting], "b", &none, now),
+            None
         );
     }
 
@@ -1638,13 +1719,27 @@ mod tests {
             idle.contains("background_sync_hold("),
             "유휴 현행화가 줄을 안 선다"
         );
-        assert!(idle.contains("hold = Some("), "한 판정에서 여러 탭을 연다");
+        assert!(
+            idle.contains("opened.insert(profile);") && idle.contains("Hold::OpenedThisPass"),
+            "한 판정에서 같은 프로필에 여러 탭을 연다"
+        );
+        assert!(
+            idle.contains("self.blocks.take_probe(&profile, now);"),
+            "탐침으로 적지 않는다"
+        );
+        assert!(
+            body("fn after_idle_sync(").contains("self.blocks.gate(&profile"),
+            "막힌 프로필의 세션을 회수한다"
+        );
         let limit = body("fn run_limit_syncs(");
         assert!(
             limit.contains("background_sync_hold("),
             "한도 현행화가 줄을 안 선다"
         );
-        assert!(limit.contains(".find_map("), "한도 현행화를 한꺼번에 연다");
+        assert!(
+            limit.contains("Hold::OpenedThisPass"),
+            "한도 현행화를 한꺼번에 연다"
+        );
         assert!(body("fn judge_after_result(").contains("c.sync.last_result = Some(now);"));
         // 유휴 현행화의 꼬리표는 유휴 기준을 적는다 — 임계 초과 기준(70%)과 섞이면 기록이 틀린다.
         assert!(

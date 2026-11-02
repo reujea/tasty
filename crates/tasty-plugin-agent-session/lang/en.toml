@@ -443,8 +443,8 @@ cause_command = "the last command {} changed the prefix"
 cause_unknown = "the system prompt or tool definitions may have changed"
 
 [sup.retry]
-waiting = "Blocked by the input tokens per minute limit (429) — sending the same message again in {} seconds ({}/{})"
-gave_up = "Blocked by the per-minute limit (429) {} more times, so automatic resending stopped — if the context is large, run project sync or clear it, then send again"
+waiting = "Blocked by the API rate limit (429) — automatic sends for profile {} are paused, and one will be tried again in {} seconds. This message is resent then"
+gave_up = "Profile {} has been blocked by the API rate limit (429) for more than {} minutes, so automatic resending stopped — this may be a spend cap, a daily limit or usage shared across the organization rather than the per-minute limit, so check the Console and send again once it clears"
 
 [sup.gate]
 sentinel_note = "When everything is really done, include exactly {} somewhere in your reply."
