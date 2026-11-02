@@ -349,7 +349,7 @@ fn a_full_disk_stops_before_syncing() {
     let (rc, text) = run(d.path(), true, true, &["test", "gates"], &env);
     assert_eq!(rc, 2, "{text}");
     assert!(
-        text.contains("디스크 여유가 2 GB 로 12 GB 보다 적다"),
+        text.contains("디스크 여유가 2 GB 로 필요한 12 GB 보다 적다"),
         "{text}"
     );
     assert!(text.contains("GB 보다 적다 — shell 로 들어가"), "{text}");
@@ -651,6 +651,40 @@ fn a_non_numeric_clean_threshold_is_refused() {
     assert_eq!(rc, 2, "{text}");
     assert!(
         text.contains("TASTY_VM_CLEAN_DIRTY_PCT 는 자연수다"),
+        "{text}"
+    );
+}
+
+/// 남긴 캐시는 빌드 몫을 이미 차지한다 — 캐시 10 GB · 여유 5 GB 면 하한(3 GB)만 요구하고 남긴다.
+/// 고정 문턱(12 GB)이면 unit 한 번 뒤 늘 지우게 된다.
+#[test]
+fn auto_keeps_a_full_cache_when_the_disk_fits_the_rebuild() {
+    let d = tempfile::tempdir().expect("임시 디렉토리");
+    let rev = seeded_repo(d.path());
+    let log = d.path().join("ssh.log");
+    let log = log.to_str().expect("경로");
+    let mut env = auto_env(&rev, log);
+    env.push(("STUB_TARGET_KB", "10485760"));
+    env.push(("STUB_FREE_KB", "5242880"));
+    let (rc, text) = run(d.path(), true, true, &["test", "gates"], &env);
+    assert_eq!(rc, 0, "{text}");
+    assert!(text.contains("빌드 캐시를 남긴다"), "{text}");
+    assert!(text.contains("디스크 여유 5 GB (필요 3 GB)"), "{text}");
+}
+
+/// 캐시가 작으면 처음 빌드 몫에 가깝게 요구한다 — 캐시 1 GB · 여유 5 GB 면 11 GB 가 모자라 지운다.
+#[test]
+fn auto_clears_a_small_cache_when_the_disk_is_short() {
+    let d = tempfile::tempdir().expect("임시 디렉토리");
+    let rev = seeded_repo(d.path());
+    let log = d.path().join("ssh.log");
+    let log = log.to_str().expect("경로");
+    let mut env = auto_env(&rev, log);
+    env.push(("STUB_FREE_KB", "5242880"));
+    let (rc, text) = run(d.path(), true, true, &["test", "gates"], &env);
+    assert_eq!(rc, 2, "{text}");
+    assert!(
+        text.contains("빌드 캐시를 지운다 — 디스크 여유 5 GB 가 필요한 11 GB 보다 적다"),
         "{text}"
     );
 }

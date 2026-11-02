@@ -49,7 +49,8 @@ bash scripts/macos-vm-test.sh test unit   # 범위 하나만
 | `TASTY_VM_CLEAN` | `auto` §3 의 문턱을 넘을 때만 빌드 캐시를 지운다 · `1` 늘 지운다 · `0` 늘 남긴다 | `auto` |
 | `TASTY_VM_CLEAN_MAX_TARGET_GB` | `auto` 에서 가상머신의 `target` 이 이보다 크면(GB) 지운다 | `24` |
 | `TASTY_VM_CLEAN_DIRTY_PCT` | `auto` 에서 지난 빌드 뒤 바뀐 크레이트가 전체의 이 비율(%)을 넘으면 지운다 | `50` |
-| `TASTY_VM_MIN_FREE_GB` | 정리한 뒤 남아야 하는 디스크 여유(GB). 모자라면 옮기기 전에 rc 2 로 멈춘다 | `12` |
+| `TASTY_VM_MIN_FREE_GB` | 처음부터 빌드할 때 남아야 하는 디스크 여유(GB). 캐시를 남기면 그 크기만큼 덜 요구한다. 모자라면 옮기기 전에 rc 2 로 멈춘다 | `12` |
+| `TASTY_VM_KEEP_MIN_FREE_GB` | 캐시를 남길 때 요구하는 디스크 여유의 하한(GB) | `3` |
 
 실측 2026-10-15(M5 Pro 호스트, macOS 26.6.2 게스트): `prepare` 30 초, 첫 `test unit` 529 초(빌드
 포함), `test gui` 약 160 초. 두 번째부터는 가상머신 안의 빌드 캐시를 쓴다.
@@ -101,7 +102,10 @@ C 를 짓는 build.rs 가 mingw-w64 컴파일러를 부르므로 `prepare` 가 �
   실패는 시험 실패처럼 보인다. 반대로 늘 지우면 외부 의존까지 새로 지어 `test unit` 이 늘 첫 실행
   시간이 든다(§2 의 실측). 그래서 `test` 는 옮기기 **전에** 아래 중 하나라도 맞으면 `~/tasty` 에서
   `cargo clean` 을 하고 단계 로그를 지운다(기본 `TASTY_VM_CLEAN=auto`). 지운 까닭은 진행 줄에 남는다.
-  1. 디스크 여유가 `TASTY_VM_MIN_FREE_GB` 보다 적다.
+  1. 디스크 여유가 필요한 여유보다 적다. 필요한 여유는 `TASTY_VM_MIN_FREE_GB` 에서 남길 캐시 크기를 뺀
+     값이고 `TASTY_VM_KEEP_MIN_FREE_GB` 아래로는 안 내린다 — 남긴 캐시는 빌드 몫을 이미 차지하고, 다시 지을
+     때는 바뀐 크레이트의 산출물만 덮어쓴다. 고정 문턱이면 `test unit` 한 번 뒤(캐시 10 GB 남짓 · 여유
+     2 GB 남짓, 실측 2026-11-02) 늘 지우게 된다.
   2. `target` 이 `TASTY_VM_CLEAN_MAX_TARGET_GB` 보다 크다 — cargo 는 옛 산출물을 안 거둔다.
   3. 지난 빌드의 커밋 표지(`target/.tasty-vm-built-rev`)가 없거나 이 저장소가 모르는 커밋이다. 표지는
      `target` 안에 있어 누가 `cargo clean` 을 하든 같이 사라진다 — 다른 lane 이 같은 게스트 트리를 쓴 뒤의
@@ -112,7 +116,7 @@ C 를 짓는 build.rs 가 mingw-w64 컴파일러를 부르므로 `prepare` 가 �
 
   남기면 옮긴 뒤 이번 커밋을 표지로 쓴다. 판정은 다시 짓는 양의 근사다 — 바뀐 크레이트에 기대는 쪽까지는
   세지 않고, 지난 실행에서 커밋 안 하고 옮긴 변경은 표지에 안 남는다(그 몫은 cargo 가 다시 짓는다).
-  지운(또는 남긴) 뒤 여유를 재고 `TASTY_VM_MIN_FREE_GB`(기본 12) 아래면 rc 2 로 멈춘다 — 그때는 `shell` 로
+  지운(또는 남긴) 뒤 여유를 재고 필요한 여유(지웠으면 `TASTY_VM_MIN_FREE_GB`, 기본 12) 아래면 rc 2 로 멈춘다 — 그때는 `shell` 로
   들어가 `du -sh ~/*` 로 큰 자리를 찾는다. 이 스크립트는 자기가 만든 자리만 지운다.
 
 - 커밋 안 한 변경까지 옮긴다 — 커밋 전 확인용이다.

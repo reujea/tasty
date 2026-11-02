@@ -24,7 +24,9 @@
 #   TASTY_VM_CLEAN  auto (기본) 이면 아래 문턱을 넘을 때만 빌드 캐시를 지운다 · 1 이면 늘 지운다 · 0 이면 늘 남긴다
 #   TASTY_VM_CLEAN_MAX_TARGET_GB  auto 에서 가상머신의 target 이 이보다 크면 지운다 (기본 24)
 #   TASTY_VM_CLEAN_DIRTY_PCT      auto 에서 지난 빌드 뒤 바뀐 크레이트가 전체의 이 비율(%)을 넘으면 지운다 (기본 50)
-#   TASTY_VM_MIN_FREE_GB  정리한 뒤 남아야 하는 디스크 여유 (기본 12) — 모자라면 옮기기 전에 멈춘다
+#   TASTY_VM_MIN_FREE_GB  처음부터 빌드할 때 남아야 하는 디스크 여유 (기본 12) — 모자라면 옮기기 전에 멈춘다.
+#                   캐시를 남기면 그 크기만큼 덜 요구한다(아래 하한까지)
+#   TASTY_VM_KEEP_MIN_FREE_GB  캐시를 남길 때 요구하는 디스크 여유의 하한 (기본 3)
 #
 # 종료 코드: 0 전부 통과 · 1 시험 실패 · 2 준비가 안 됐다(도구·가상머신·권한).
 set -euo pipefail
@@ -52,8 +54,9 @@ MIN_FREE_GB="${TASTY_VM_MIN_FREE_GB:-12}"
 # 외부 의존까지 새로 짓는 첫 빌드 시간이다(§2 실측 529 초) — 그래서 늘 지우지 않고 넘칠 때만 지운다.
 CLEAN_MAX_TARGET_GB="${TASTY_VM_CLEAN_MAX_TARGET_GB:-24}"
 CLEAN_DIRTY_PCT="${TASTY_VM_CLEAN_DIRTY_PCT:-50}"
+KEEP_MIN_FREE_GB="${TASTY_VM_KEEP_MIN_FREE_GB:-3}"
 case "$CLEAN" in 0|1|auto) ;; *) echo "[macos-vm] TASTY_VM_CLEAN 은 auto · 0 · 1 중 하나다: $CLEAN" >&2; exit 2 ;; esac
-for v in MIN_FREE_GB CLEAN_MAX_TARGET_GB CLEAN_DIRTY_PCT; do
+for v in MIN_FREE_GB KEEP_MIN_FREE_GB CLEAN_MAX_TARGET_GB CLEAN_DIRTY_PCT; do
     case "${!v}" in ''|*[!0-9]*) echo "[macos-vm] TASTY_VM_$v 는 자연수다: ${!v}" >&2; exit 2 ;; esac
 done
 # 네트워크. nat 은 Virtualization 의 공유 네트워크로, 호스트가 mDNSResponder 를 192.168.64.1:53 에
@@ -354,15 +357,31 @@ dirty_crates() {
     ' <<<"$files"
 }
 
+# 가상머신의 빌드 캐시 크기(KB). 못 읽으면 0.
+guest_target_kb() {
+    local kb
+    kb="$(guest "du -sk $GUEST_TREE/target 2>/dev/null | awk '{print \$1}'  # tasty-target-kb")"
+    case "$kb" in ''|*[!0-9]*) echo 0 ;; *) echo "$kb" ;; esac
+}
+
+# 빌드에 필요한 디스크 여유(KB). 남긴 캐시는 이미 빌드 몫을 차지하고 있어, 다시 지을 때는 바뀐 크레이트의
+# 산출물만 덮어쓴다(CARGO_INCREMENTAL=0) — 그래서 처음 빌드 몫에서 캐시 크기를 빼고, 하한을 둔다.
+# 고정 문턱이면 unit 한 번 뒤(캐시 10 GB 남짓 · 여유 2 GB 남짓, 실측 2026-11-02) 늘 지우게 된다.
+need_free_kb() {
+    local need=$((MIN_FREE_GB * 1048576 - $1)) floor=$((KEEP_MIN_FREE_GB * 1048576))
+    [ "$need" -ge "$floor" ] || need="$floor"
+    echo "$need"
+}
+
 # auto 에서 캐시를 지울 까닭 — 지울 일이 없으면 빈 값.
 clean_reason() {
-    local free kb rev counts dirty total
+    local free kb need rev counts dirty total
+    kb="$(guest_target_kb)"
     free="$(guest_free_kb)"
-    if [ -n "$free" ] && [ "$free" -lt $((MIN_FREE_GB * 1048576)) ]; then
-        echo "디스크 여유 $((free / 1048576)) GB 가 ${MIN_FREE_GB} GB 보다 적다"; return
+    need="$(need_free_kb "$kb")"
+    if [ -n "$free" ] && [ "$free" -lt "$need" ]; then
+        echo "디스크 여유 $((free / 1048576)) GB 가 필요한 $((need / 1048576)) GB 보다 적다"; return
     fi
-    kb="$(guest "du -sk $GUEST_TREE/target 2>/dev/null | awk '{print \$1}'  # tasty-target-kb")"
-    case "$kb" in ''|*[!0-9]*) kb=0 ;; esac
     [ "$kb" -gt 0 ] || return 0
     if [ "$kb" -gt $((CLEAN_MAX_TARGET_GB * 1048576)) ]; then
         echo "빌드 캐시 $((kb / 1048576)) GB 가 ${CLEAN_MAX_TARGET_GB} GB 를 넘는다"; return
@@ -402,12 +421,13 @@ clean_guest() {
     else
         say "빌드 캐시를 남긴다 ($keep)"
     fi
-    local kb
+    local kb need=$((MIN_FREE_GB * 1048576))
+    [ -n "$reason" ] || need="$(need_free_kb "$(guest_target_kb)")"
     kb="$(guest_free_kb)"
     [ -n "$kb" ] || die "가상머신의 디스크 여유를 못 읽었다"
-    say "디스크 여유 $((kb / 1048576)) GB"
-    [ "$kb" -ge $((MIN_FREE_GB * 1048576)) ] \
-        || die "디스크 여유가 $((kb / 1048576)) GB 로 ${MIN_FREE_GB} GB 보다 적다 — shell 로 들어가 홈의 큰 자리(du -sh ~/*)를 지우거나 디스크를 늘린다(docs/dev-guide/macos-vm-tests.md §3)"
+    say "디스크 여유 $((kb / 1048576)) GB (필요 $((need / 1048576)) GB)"
+    [ "$kb" -ge "$need" ] \
+        || die "디스크 여유가 $((kb / 1048576)) GB 로 필요한 $((need / 1048576)) GB 보다 적다 — shell 로 들어가 홈의 큰 자리(du -sh ~/*)를 지우거나 디스크를 늘린다(docs/dev-guide/macos-vm-tests.md §3)"
 }
 
 # 옮긴 트리의 커밋을 표지로 남긴다 — 다음 auto 판정이 그 커밋과 비교한다.
