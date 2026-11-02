@@ -176,6 +176,9 @@ struct SupervisorPlugin {
     reclaim_marked: std::collections::BTreeSet<u32>,
     /// 탭의 대화 비우기를 기다리는 `agent_session.clear` 들(`clear` 모듈).
     clears: clear::Waiting,
+    /// 어느 탭이든 마지막으로 분당 한도(429)에 막힌 시각 — 한도는 계정 단위라, 그 뒤 잠시 백그라운드
+    /// 현행화를 열지 않는다([`sync_compact::background_sync_hold`]).
+    last_429: Option<std::time::Instant>,
 }
 
 /// 피커 결과를 **어느 탭의 어떤 폴더**로 풀지 정한다.

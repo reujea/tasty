@@ -108,6 +108,48 @@ pub enum Mode {
     Limit,
 }
 
+/// 분당 한도(429)를 본 뒤 백그라운드 현행화를 열지 않는 시간 `[초기값]` — 재전송 대기([`crate::retry_429::RETRY_AFTER`])
+/// 두 번과 버킷이 다시 차는 여유.
+pub const RATE_LIMIT_HOLD: Duration = Duration::from_secs(300);
+
+/// 백그라운드 현행화를 미루는 사유 — 로그에만 쓴다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hold {
+    /// [`RATE_LIMIT_HOLD`] 안에 어느 탭이든 429 를 받았다.
+    RecentRateLimit,
+    /// 다른 탭이 유휴 · 한도 현행화 중이다.
+    OtherBackgroundSync,
+    /// 어느 탭이 429 재전송을 기다린다.
+    RetryPending,
+    /// 이번 판정에서 이미 하나를 열었다.
+    OpenedThisPass,
+}
+
+/// 사용자가 시키지 않은 현행화(유휴 · 한도)를 지금 열면 안 되는 사유 — 열어도 되면 `None`.
+///
+/// 분당 입력 한도는 계정 단위다. 쉰 탭의 현행화는 캐시가 식었으면 컨텍스트 전체를 다시 보내 그 한도를
+/// 크게 쓴다. 그래서 여러 탭이 한꺼번에 열거나 다른 탭의 429 재전송과 겹치면 서로를 429 로 막는다.
+/// 이런 현행화는 탭 전체에서 하나씩만 열고, 어느 탭이든 재전송을 기다리거나 [`RATE_LIMIT_HOLD`] 안에
+/// 429 를 받았으면 미룬다. 사용자가 연 현행화(`Manual`)와 임계 초과 자동(`Auto`)은 막지 않는다.
+pub fn background_sync_hold<'a>(
+    convos: impl IntoIterator<Item = &'a Convo>,
+    last_429: Option<Instant>,
+    now: Instant,
+) -> Option<Hold> {
+    if last_429.is_some_and(|t| now.saturating_duration_since(t) < RATE_LIMIT_HOLD) {
+        return Some(Hold::RecentRateLimit);
+    }
+    for c in convos {
+        if matches!(phase_mode(&c.sync.phase), Some(Mode::Idle | Mode::Limit)) {
+            return Some(Hold::OtherBackgroundSync);
+        }
+        if c.retry.pending.is_some() {
+            return Some(Hold::RetryPending);
+        }
+    }
+    None
+}
+
 /// 사용 한도 선제 현행화의 문턱 — 5시간·7일 창 중 큰 쪽의 사용률 `[초기값]`.
 pub const LIMIT_SHARE: f64 = 0.9;
 
@@ -712,7 +754,12 @@ impl crate::SupervisorPlugin {
     /// 한가한 탭만 연다(도는 턴 위에 얹지 않는다). 거절돼도 이 창에서는 다시 안 쏜다 — 2초마다 같은 거절을
     /// 되풀이하지 않게. 창이 풀려 시각이 바뀌면 다시 열 수 있다.
     fn run_limit_syncs(&mut self, host: &HostHandle) {
-        let due: Vec<(u32, i64)> = self
+        if let Some(why) = background_sync_hold(self.convos.values(), self.last_429, Instant::now())
+        {
+            tracing::debug!("[agent_session] 한도 현행화를 미룬다: {why:?}");
+            return;
+        }
+        let due: Option<(u32, i64)> = self
             .convos
             .iter()
             .filter(|(_, c)| {
@@ -721,9 +768,9 @@ impl crate::SupervisorPlugin {
                     && !c.clearing
                     && c.session_id.is_some()
             })
-            .filter_map(|(&sid, c)| limit_due(&c.usage, c.sync.limit_spent).map(|r| (sid, r)))
-            .collect();
-        for (sid, resets) in due {
+            .find_map(|(&sid, c)| limit_due(&c.usage, c.sync.limit_spent).map(|r| (sid, r)));
+        // 한 번에 하나 — 나머지 탭은 이것이 끝난 뒤 다음 판정에서 연다([`background_sync_hold`]).
+        if let Some((sid, resets)) = due {
             if let Some(c) = self.convos.get_mut(&sid) {
                 c.sync.limit_spent = Some(resets);
             }
@@ -751,14 +798,26 @@ impl crate::SupervisorPlugin {
             .map(|(&sid, c)| (sid, idle_step(c, self.activity.is_busy(c), now, &knobs)))
             .filter(|(_, step)| *step != IdleStep::Nothing)
             .collect();
+        let mut hold = background_sync_hold(self.convos.values(), self.last_429, now);
         for (sid, step) in due {
+            // 현행화할 탭은 막혔으면 표시 없이 넘긴다 — 다음 판정에서 다시 본다. 회수만 할 탭은 API 를
+            // 안 쓰니 막지 않는다.
+            if step == IdleStep::Sync
+                && let Some(why) = hold
+            {
+                tracing::debug!("[agent_session] surface={sid}: 유휴 현행화를 미룬다: {why:?}");
+                continue;
+            }
             // 시작이 거절돼도 이번 쉼에는 다시 안 쏜다 — 2초마다 같은 거절을 되풀이하지 않게.
             if let Some(c) = self.convos.get_mut(&sid) {
                 c.sync.idle_spent = true;
             }
             if step == IdleStep::Sync {
                 match self.start_sync(host, sid, Mode::Idle) {
-                    Ok(()) => continue,
+                    Ok(()) => {
+                        hold = Some(Hold::OpenedThisPass);
+                        continue;
+                    }
                     Err(why) => {
                         tracing::info!(
                             "[agent_session] surface={sid}: 유휴 현행화를 못 열었다: {why}"
@@ -1442,6 +1501,56 @@ mod tests {
         assert_eq!(idle_step(&gone, false, at(after), &on), IdleStep::Nothing);
     }
 
+    /// 백그라운드 현행화는 하나씩 — 다른 탭의 유휴·한도 현행화 · 429 재전송 대기 · 최근 429 가 있으면 미룬다.
+    /// 사용자가 연 현행화와 임계 초과 자동은 막는 사유가 아니다.
+    #[test]
+    fn a_background_sync_waits_for_the_others_and_for_a_recent_429() {
+        let now = at(1_000);
+        let quiet = idle_tab(10);
+        assert_eq!(background_sync_hold([&quiet], None, now), None);
+        assert_eq!(
+            background_sync_hold([&quiet], Some(at(1_000 - 299)), now),
+            Some(Hold::RecentRateLimit)
+        );
+        assert_eq!(
+            background_sync_hold([&quiet], Some(at(1_000 - 300)), now),
+            None,
+            "5분이 지났는데 막는다"
+        );
+        for (mode, held) in [
+            (Mode::Idle, true),
+            (Mode::Limit, true),
+            (Mode::Auto, false),
+            (Mode::Manual, false),
+        ] {
+            let mut other = idle_tab(10);
+            other.sync.phase = Phase::Syncing {
+                prompt: "p".into(),
+                mode,
+            };
+            assert_eq!(
+                background_sync_hold([&quiet, &other], None, now).is_some(),
+                held,
+                "{mode:?}"
+            );
+            other.sync.phase = Phase::Compacting { mode };
+            assert_eq!(
+                background_sync_hold([&quiet, &other], None, now).is_some(),
+                held,
+                "compact 중 {mode:?}"
+            );
+        }
+        let mut waiting = idle_tab(10);
+        waiting.retry.pending = Some(crate::retry_429::Pending {
+            text: "일".into(),
+            due: now,
+        });
+        assert_eq!(
+            background_sync_hold([&quiet, &waiting], None, now),
+            Some(Hold::RetryPending)
+        );
+    }
+
     /// 1시간 캐시 세션은 59분을 기다린다 — 5분 쉼마다 끼어들지 않는다.
     #[test]
     fn a_one_hour_cache_waits_until_a_minute_before_it_expires() {
@@ -1519,6 +1628,23 @@ mod tests {
             "쉼을 쓴 것으로 안 적는다"
         );
         assert!(idle.contains("Mode::Idle"), "유휴로 안 연다");
+        // 막혔으면 쉼을 쓴 것으로 적기 전에 넘긴다 — 적고 넘기면 그 쉼에는 다시 안 열린다.
+        let hold_at = idle.find("let Some(why) = hold").expect("막는 판정이 없다");
+        assert!(
+            hold_at < idle.find("c.sync.idle_spent = true;").unwrap_or(0),
+            "쉼을 쓴 뒤에 막는다"
+        );
+        assert!(
+            idle.contains("background_sync_hold("),
+            "유휴 현행화가 줄을 안 선다"
+        );
+        assert!(idle.contains("hold = Some("), "한 판정에서 여러 탭을 연다");
+        let limit = body("fn run_limit_syncs(");
+        assert!(
+            limit.contains("background_sync_hold("),
+            "한도 현행화가 줄을 안 선다"
+        );
+        assert!(limit.contains(".find_map("), "한도 현행화를 한꺼번에 연다");
         assert!(body("fn judge_after_result(").contains("c.sync.last_result = Some(now);"));
         // 유휴 현행화의 꼬리표는 유휴 기준을 적는다 — 임계 초과 기준(70%)과 섞이면 기록이 틀린다.
         assert!(

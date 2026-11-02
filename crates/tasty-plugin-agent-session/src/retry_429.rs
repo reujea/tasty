@@ -121,6 +121,10 @@ impl crate::SupervisorPlugin {
         let Some(host) = self.host.clone() else {
             return;
         };
+        // 현행화 턴의 429 도 센다 — 다시 보내지는 않지만 한도가 찼다는 신호는 같다.
+        if got.as_ref().is_err_and(|e| is_rate_limited(e)) {
+            self.last_429 = Some(Instant::now());
+        }
         let Some(c) = self.convos.get_mut(&sid) else {
             return;
         };
@@ -297,6 +301,20 @@ mod tests {
         let prod = main.split("#[cfg(test)]").next().unwrap_or(main);
         assert!(prod.contains("self.note_turn_for_retry(sid, sent.as_deref(), &got, stopped);"));
         assert!(prod.contains("self.run_pending_retries();"));
+        // 429 시각은 탭을 찾기 전에, 현행화 턴의 것까지 남긴다 — 백그라운드 현행화가 그것을 보고 미룬다.
+        let src = include_str!("retry_429.rs");
+        let note = src
+            .split("fn note_turn_for_retry(")
+            .nth(1)
+            .and_then(|s| s.split("\n    }\n").next())
+            .expect("note_turn_for_retry 가 없다");
+        let stamp = note
+            .find("self.last_429 = Some(Instant::now());")
+            .expect("429 시각을 안 남긴다");
+        assert!(
+            stamp < note.find("let syncing").unwrap_or(0),
+            "현행화 턴의 429 를 뺀다"
+        );
         let src = include_str!("retry_429.rs");
         let body = src
             .split("fn run_pending_retries(")
