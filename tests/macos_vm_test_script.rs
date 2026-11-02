@@ -306,6 +306,7 @@ fn a_test_run_clears_the_build_cache_before_syncing() {
     ];
     let (rc, text) = run(d.path(), true, true, &["test", "gates"], &env);
     assert_eq!(rc, 0, "{text}");
+    assert!(text.contains("빌드 캐시를 지운다"), "{text}");
     assert!(
         text.contains("빌드 캐시를 지운다 — 지난 빌드의 커밋 표지가 없다"),
         "{text}"
