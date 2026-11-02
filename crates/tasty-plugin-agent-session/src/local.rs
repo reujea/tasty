@@ -1242,7 +1242,8 @@ mod tests {
         assert!(!g.turn_active);
     }
 
-    /// API 오류로 끝난 턴은 `subtype` 이 `success` 다 — 사유에 본문을 실어야 429 를 알아본다.
+    /// API 오류로 끝난 턴은 `subtype` 이 `success` 다 — 사유에 본문을 실어야 429 를 알아보고,
+    /// `success` 는 실패 사유로 읽히지 않게 뺀다.
     #[test]
     fn a_rejected_turn_carries_its_text_in_the_reason() {
         let mut g = Inner::default();
@@ -1260,7 +1261,11 @@ mod tests {
         );
         let why = rx.recv().unwrap().unwrap_err().to_string();
         assert!(crate::retry_429::is_rate_limited(&why), "{why}");
-        assert!(why.starts_with("success"), "{why}");
+        assert!(why.starts_with("API Error"), "{why}");
+        assert!(
+            !why.contains("success"),
+            "실패 사유에 success 가 남았다: {why}"
+        );
     }
 
     /// pi 의 실행 하나는 그 사이 쌓인 입력(`followUp`)을 함께 처리한다 — 바꾼 `result` 하나가

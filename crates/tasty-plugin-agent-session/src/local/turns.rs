@@ -58,13 +58,16 @@ pub fn progress_of(line: &Value) -> Value {
 }
 
 /// 실패한 턴의 사유 — API 오류는 `subtype` 이 `success` 인 채 본문에만 실려 온다(예: `API Error: Request
-/// rejected (429) …`). 본문을 붙여야 429 재전송·차단기(`retry_429` · `rate_block`)가 알아본다.
+/// rejected (429) …`). 본문을 실어야 429 재전송·차단기(`retry_429` · `rate_block`)가 알아본다. 그때의
+/// `success` 는 실패 사유로 읽히면 거꾸로라 빼고 본문만 싣는다.
 fn failed_detail(line: &Value, text: &str) -> String {
-    let reason = finish_reason(line).unwrap_or_else(|| "error".into());
-    if text.trim().is_empty() {
-        reason
-    } else {
-        crate::i18n::tn("sup.err.failed_with_output", &[&reason, text.trim()])
+    let text = text.trim();
+    let reason = finish_reason(line).filter(|r| r != "success");
+    match (reason, text.is_empty()) {
+        (None, false) => text.to_string(),
+        (None, true) => "error".into(),
+        (Some(reason), true) => reason,
+        (Some(reason), false) => crate::i18n::tn("sup.err.failed_with_output", &[&reason, text]),
     }
 }
 
