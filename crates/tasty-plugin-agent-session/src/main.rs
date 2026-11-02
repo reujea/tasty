@@ -57,6 +57,7 @@ mod session_info;
 mod session_log;
 mod session_resolve;
 mod session_surface;
+mod shell_path;
 mod start;
 mod statusline;
 mod stream;
@@ -1333,6 +1334,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Ok(env) = tasty_plugin_sdk::PluginEnv::load() {
         i18n::init(tasty_plugin_sdk::i18n::Translator::from_plugin_env(&env));
     }
+    shell_path::warm();
     let ran = tasty_plugin_sdk::run(SupervisorPlugin::default());
     // 호스트가 plugin 을 내리면 띄운 claude 자식도 함께 내린다 — 남기면 아무도 답을 안 읽는 프로세스가 된다.
     supervisor::LocalSupervisor::shutdown();

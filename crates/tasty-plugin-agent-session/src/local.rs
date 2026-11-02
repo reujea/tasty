@@ -631,7 +631,13 @@ fn launch(
         })?;
     let roles = roles_of(reg, &inner.rec);
     let (program, args) = build_args(&profile, &inner.rec, resume, fresh_name, &roles);
-    let mut cmd = Command::new(&program);
+    // 앱으로 띄운 tasty 의 PATH 에는 CLI 설치 위치가 없을 수 있다 — 로그인 셸의 PATH 로 찾고 물린다.
+    // 프로필이 PATH 를 정했으면 그것이 이긴다.
+    let path: Option<&std::ffi::OsStr> = match profile.env.get("PATH") {
+        Some(p) => Some(p.as_ref()),
+        None => crate::shell_path::get(),
+    };
+    let mut cmd = Command::new(crate::shell_path::resolve(&program, path));
     cmd.args(&args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -640,6 +646,9 @@ fn launch(
         if k.to_str().is_some_and(stripped_env) {
             cmd.env_remove(&k);
         }
+    }
+    if let Some(p) = path {
+        cmd.env("PATH", p);
     }
     if profile.kind == "claude" && !roles.is_empty() {
         cmd.env(crate::roles::CLAUDE_ADD_DIR_GUIDE_ENV, "1");

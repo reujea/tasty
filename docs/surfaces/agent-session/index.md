@@ -73,6 +73,7 @@ pi 프로필은 `model` · `env` · `cwd` · `args` 와 `add_dirs` 만 쓴다(`p
 ## 생성·갱신·종료
 
 - 생성: 탭 만들기(preset 칸 `session_id` · `agent` · `cwd` · `model` · `name` · `prompt`) 또는 `tasty agent-session start`. 세션이 없으면 시작 폼을 그린다.
+- 실행 파일: 프로필의 실행 명령이 이름뿐이면(`claude` · `pi`) 사용자의 대화형 로그인 셸(`$SHELL -ilc`)이 쓰는 PATH 에서 찾아 절대 경로로 띄우고, 그 PATH 를 자식 환경에도 넣는다. 앱 아이콘·런처로 띄운 tasty 의 PATH 에는 `~/.local/bin` 같은 설치 위치가 없을 수 있어서다. 셸 PATH 는 plugin 이 뜰 때 한 번 받는다(상한 5초). 못 받으면 plugin 의 PATH 를 쓴다. 프로필 `env` 에 `PATH` 가 있으면 그 값이 이긴다.
 - 시작: `claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --session-id <id>` 에 프로필과 폼 값을 붙인다. 대화 탭에서 띄운 세션은 `--permission-prompt-tool stdio` 로 권한 확인을 탭이 받는다.
 - 턴: stdin 에 `uuid` 꼬리표를 실은 `user` 메시지를 쓰고 `result` 줄에서 턴을 닫는다. 취소는 `control_request{subtype: interrupt}` 다.
 - 자가 턴: 백그라운드 작업이 끝나면 claude 가 입력 없이 턴을 연다(`system/task_notification` → `system/init` → … → `result`). 탭은 이 턴도 도는 턴으로 보이고 답을 기록에 남긴다. 턴 끝의 답은 `command_lifecycle` 에서 `started` 로 보고된 입력에만 간다. 그래서 자가 턴 도중 보낸 입력은 자가 턴이 아니라 제 턴의 답을 받고, 한 턴에 합쳐진 입력들은 모두 같은 답을 받는다. `command_lifecycle` 을 내지 않는 claude 에서는 도착 순서로 짝짓는다.
@@ -129,6 +130,7 @@ kind 는 헤드리스에서도 등록된다(webview kind 공통 규칙, [작업 
 - Given 권한 확인이 필요한 도구를 claude 가 쓰려 한다 When 탭의 허용 단추를 누른다 Then 그 도구가 실행되고 턴이 이어진다.
 - Given `agent_type` 이 `pi` 인 프로필 When 그 프로필로 세션을 시작해 말을 보낸다 Then `pi --mode rpc --session-id <좌표>` 로 떠 답이 대화 탭에 온다. `/clear` 뒤에는 새 좌표로 다시 뜬다.
 - Given 역할 `builder` 를 골랐다 When claude 세션을 시작한다 Then 인자에 `--add-dir <builder 폴더>` 가 붙고 자식 환경에 `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1` 이 들어간다. pi 세션이면 `--append-system-prompt <builder>/CLAUDE.md` 가 붙는다.
+- Given 앱으로 띄워 plugin PATH 에 `~/.local/bin` 이 없고 `claude` 가 거기에만 있다 When 기본 프로필로 세션을 시작한다 Then 로그인 셸 PATH 에서 찾은 절대 경로로 떠서 답한다(`No such file or directory` 가 나지 않는다).
 - Given 턴이 끝난 뒤 백그라운드 작업이 남았다 When 정지 전 질의 · 유휴 회수가 세션을 본다 Then 바쁨으로 보고 내리지 않는다. 대화 입력은 그대로 보낸다.
 
 ## 화면

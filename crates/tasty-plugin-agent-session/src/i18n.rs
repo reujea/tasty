@@ -218,6 +218,7 @@ mod tests {
             "session_surface/start_form.rs",
             include_str!("session_surface/start_form.rs"),
         ),
+        ("shell_path.rs", include_str!("shell_path.rs")),
         ("start.rs", include_str!("start.rs")),
         ("statusline.rs", include_str!("statusline.rs")),
         ("stream.rs", include_str!("stream.rs")),
