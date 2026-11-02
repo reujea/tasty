@@ -7,7 +7,7 @@
 
 | 명령 | 하는 일 |
 |---|---|
-| `prepare` | 이미지를 받아 가상머신을 만들고 rustup · shellcheck · tokei · bash 5 · mingw-w64 를 깐다. 화면 기록 권한을 넣고, 입력 권한을 확인한다. 다시 돌려도 된다 |
+| `prepare` | 이미지를 받아 가상머신을 만들고(새로 만들면 디스크를 `TASTY_VM_DISK_GB` 로 늘린다) rustup · shellcheck · tokei · bash 5 · mingw-w64 를 깐다. 화면 기록 권한을 넣고, 입력 권한을 확인한다. 다시 돌려도 된다 |
 | `test [all·unit·gates·gui·windows·pkg]` | 필요하면 가상머신의 빌드 캐시를 지우고 디스크 여유를 잰 뒤(§3) 작업 트리를 옮겨 고른 범위를 돌린다. 한 단계가 실패해도 다음 단계로 간다. `windows`(§2.2) · `pkg`(`TASTY_VM_PKG` 의 패키지만) 는 `all` 에 안 들고 따로 부른다 |
 | `shell` | 가상머신에 들어간다(ssh, `exec` 길이면 `tart exec`) |
 | `stop` / `destroy` | 끈다(디스크·빌드 캐시는 남는다) / 지운다 |
@@ -49,6 +49,7 @@ bash scripts/macos-vm-test.sh test unit   # 범위 하나만
 | `TASTY_VM_CLEAN` | `auto` §3 의 문턱을 넘을 때만 빌드 캐시를 지운다 · `1` 늘 지운다 · `0` 늘 남긴다 | `auto` |
 | `TASTY_VM_CLEAN_MAX_TARGET_GB` | `auto` 에서 가상머신의 `target` 이 이보다 크면(GB) 지운다 | `24` |
 | `TASTY_VM_CLEAN_DIRTY_PCT` | `auto` 에서 지난 빌드 뒤 바뀐 크레이트가 전체의 이 비율(%)을 넘으면 지운다 | `50` |
+| `TASTY_VM_DISK_GB` | `prepare` 가 새로 만든 가상머신의 디스크 크기(GB). 이미지는 50 GB 다 | `100` |
 | `TASTY_VM_MIN_FREE_GB` | 처음부터 빌드할 때 남아야 하는 디스크 여유(GB). 캐시를 남기면 그 크기만큼 덜 요구한다. 모자라면 옮기기 전에 rc 2 로 멈춘다 | `12` |
 | `TASTY_VM_KEEP_MIN_FREE_GB` | 캐시를 남길 때 요구하는 디스크 여유의 하한(GB) | `3` |
 
@@ -97,8 +98,19 @@ C 를 짓는 build.rs 가 mingw-w64 컴파일러를 부르므로 `prepare` 가 �
 
 - 스크립트는 **실행해서** 쓴다(`bash scripts/macos-vm-test.sh …`). 다른 셸에서 source 하면 레포 위치를
   못 구한다 — 그때는 옮기기 전에 rc 2 로 멈춘다.
-- **빌드 캐시는 넘칠 때만 지운다.** 이미지 디스크는 50 GB 이고 캐시가 그 사이에 쌓인다(실측 2026-10-27:
-  `~/tasty/target` 11 GB, 여유 2.2 GB). 모자란 채로 빌드하면 수십 분 뒤 rustc 가 디스크 부족으로 죽고, 그
+- **디스크는 100 GB 로 늘려 쓴다.** 이미지 디스크는 50 GB 라 빈 캐시 기준 여유가 12 GB 남짓이고, 빌드 캐시
+  하나(10 GB 남짓)로 거의 찬다(실측 2026-10-27: `~/tasty/target` 11 GB, 여유 2.2 GB). `prepare` 가 새로 만든
+  가상머신은 첫 부팅 전에 `TASTY_VM_DISK_GB` 로 늘린다. 이미 있는 가상머신은 손으로 늘린다 — 디스크는 끈
+  채로만 바꾼다(tart 디스크는 sparse 라 호스트에서는 쓴 만큼만 차지한다).
+
+  ```bash
+  tart stop tasty-macos && tart set tasty-macos --disk-size 100
+  bash scripts/macos-vm-test.sh shell   # 부팅 뒤 안에서:
+  sudo diskutil apfs resizeContainer disk0s2 0   # 부팅이 이미 넓혔으면 -69743(크기가 같다)
+  ```
+
+  실측 2026-11-02: 100 GB 로 늘린 뒤 빈 캐시 기준 여유 59 GB.
+- **빌드 캐시는 넘칠 때만 지운다.** 모자란 채로 빌드하면 수십 분 뒤 rustc 가 디스크 부족으로 죽고, 그
   실패는 시험 실패처럼 보인다. 반대로 늘 지우면 외부 의존까지 새로 지어 `test unit` 이 늘 첫 실행
   시간이 든다(§2 의 실측). 그래서 `test` 는 옮기기 **전에** 아래 중 하나라도 맞으면 `~/tasty` 에서
   `cargo clean` 을 하고 단계 로그를 지운다(기본 `TASTY_VM_CLEAN=auto`). 지운 까닭은 진행 줄에 남는다.

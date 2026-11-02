@@ -24,6 +24,7 @@
 #   TASTY_VM_CLEAN  auto (기본) 이면 아래 문턱을 넘을 때만 빌드 캐시를 지운다 · 1 이면 늘 지운다 · 0 이면 늘 남긴다
 #   TASTY_VM_CLEAN_MAX_TARGET_GB  auto 에서 가상머신의 target 이 이보다 크면 지운다 (기본 24)
 #   TASTY_VM_CLEAN_DIRTY_PCT      auto 에서 지난 빌드 뒤 바뀐 크레이트가 전체의 이 비율(%)을 넘으면 지운다 (기본 50)
+#   TASTY_VM_DISK_GB  prepare 가 새로 복제한 가상머신의 디스크 크기 (기본 100) — 이미지는 50 GB 다
 #   TASTY_VM_MIN_FREE_GB  처음부터 빌드할 때 남아야 하는 디스크 여유 (기본 12) — 모자라면 옮기기 전에 멈춘다.
 #                   캐시를 남기면 그 크기만큼 덜 요구한다(아래 하한까지)
 #   TASTY_VM_KEEP_MIN_FREE_GB  캐시를 남길 때 요구하는 디스크 여유의 하한 (기본 3)
@@ -47,6 +48,9 @@ GUEST_TREE=tasty
 # 부팅 뒤 ssh 를 2 초 간격으로 몇 번 두드리나. 시험이 줄여 쓴다.
 SSH_TRIES="${TASTY_VM_SSH_TRIES:-60}"
 # 이미지 디스크는 50 GB 이고 빌드 캐시가 그 사이에 쌓인다 — 실측 2026-10-27: `~/tasty/target` 11 GB, 여유 2.2 GB.
+# 그래서 prepare 가 새 가상머신의 디스크를 늘린다(실측 2026-11-02: 100 GB 로 늘린 뒤 빈 캐시 기준 여유 59 GB).
+DISK_GB="${TASTY_VM_DISK_GB:-100}"
+case "$DISK_GB" in ''|*[!0-9]*) echo "[macos-vm] TASTY_VM_DISK_GB 는 자연수다: $DISK_GB" >&2; exit 2 ;; esac
 # 빌드 하나(CARGO_INCREMENTAL=0)가 10 GB 남짓을 쓰므로 그만큼 남지 않으면 빌드 도중 rustc 가 죽는다.
 CLEAN="${TASTY_VM_CLEAN:-auto}"
 MIN_FREE_GB="${TASTY_VM_MIN_FREE_GB:-12}"
@@ -187,8 +191,13 @@ cmd_prepare() {
     if ! vm_exists; then
         say "이미지를 받아 $VM 로 복제한다: $IMAGE (처음이면 수십 GB 를 받는다)"
         tart clone "$IMAGE" "$VM"
+        # 디스크는 끈 채로만 늘릴 수 있다 — 첫 부팅 전에 한다. tart 디스크는 sparse 라 쓴 만큼만 차지한다.
+        say "디스크를 ${DISK_GB} GB 로 늘린다"
+        tart set "$VM" --disk-size "$DISK_GB"
     fi
     boot
+    # 늘린 디스크를 APFS 컨테이너가 차지하게 한다. 부팅이 이미 넓혔으면 크기가 같다는 오류(-69743)만 낸다.
+    guest "echo $VM_PASS | sudo -S diskutil apfs resizeContainer disk0s2 0 >/dev/null 2>&1 || true"
     say "toolchain 을 깐다 (rustup · shellcheck · tokei · bash 5 · mingw-w64)"
     # 판은 레포의 rust-toolchain.toml 이 정한다 — 첫 cargo 호출이 그 판을 받는다.
     guest 'command -v rustup >/dev/null || curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none'
@@ -443,7 +452,7 @@ step() {
     local name="$1" script="$2"
     say "▶ $name"
     local rc=0
-    # 증분 컴파일 캐시를 안 만든다 — 이미지 디스크(50 GB)에서 첫 빌드 캐시 16 GB 중 9.4 GB 가
+    # 증분 컴파일 캐시를 안 만든다 — 늘리기 전 이미지 디스크(50 GB)에서 첫 빌드 캐시 16 GB 중 9.4 GB 가
     # 그것이었고, 두 번째 빌드에서 디스크가 차 rustc 가 죽었다(실측 2026-10-15). CI 와 같은 설정이다.
     guest "cd $GUEST_TREE && export CARGO_INCREMENTAL=0 && { $script ; } > ~/vm-$name.log 2>&1" || rc=$?
     guest "cat ~/vm-$name.log" > "$OUT/$name.log" || true
