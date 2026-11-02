@@ -37,7 +37,7 @@ busy를 해제하는 조건은 (1)과 (2)다. 입력은 해제 조건이 아니�
 | idle인 마우스 트래킹 TUI에서 마우스 이동 | 마우스 보고도 입력이므로 (3)에 따라 idle. 직전이 busy라면 출력이 이어지는 동안 busy 유지 |
 | DSR(`ESC[6n`)·DA·OSC 색상 질의를 반복하면서 출력하는 TUI | 터미널의 질의 응답은 입력이 아니므로 busy |
 
-200ms보다 짧은 간격으로 계속 타이핑하면 그동안의 출력도 에코 구간에 들어가 busy 전환이 늦어질 수 있다. 타이핑이 멈춘 뒤 다음 폴링에서 다시 판단한다. 비터미널 surface(Markdown/Explorer/Image)는 항상 idle이다. 단, plugin surface는 소유 plugin이 `surface.set_busy`로 알린 값을 쓴다 — 아래 (P).
+200ms보다 짧은 간격으로 계속 타이핑하면 그동안의 출력도 에코 구간에 들어가 busy 전환이 늦어질 수 있다. 타이핑이 멈춘 뒤 다음 폴링에서 다시 판단한다. 비터미널 surface(Markdown/Explorer/Image)는 항상 idle이다. 단, plugin surface는 소유 plugin이 `surface.set_busy`로 알린 값을 쓴다 — 아래 (P). 터미널도 같은 입구로 알린 값을 위 판정과 합친다 — 아래 (R).
 
 ### (3) 의 억제 창을 갱신하는 write / 갱신하지 않는 write
 
@@ -55,16 +55,26 @@ PTY로 보내는 데이터는 같은 채널을 사용하지만, `last_input_at`�
 
 plugin이 그리는 surface(webview 등)에는 전경 프로세스가 없어 호스트가 판단하지 못한다. 소유 plugin이 `surface.set_busy { surface_id, busy }`로 알린 값을 쓴다.
 
-- 호출자는 그 surface를 소유한 plugin이어야 한다. 다른 호출자와 터미널 surface는 `-32000`으로 거절한다.
+- 호출자는 그 surface를 소유한 plugin이어야 한다. 다른 호출자는 `-32000`으로 거절한다. 터미널도 plugin도 아닌 surface(Markdown 등)도 거절한다.
 - 값은 폴링이 다시 계산하는 터미널 busy와 따로 보관하고, 판정은 둘의 합집합이다. 폴링이 plugin 값을 지우지 않는다.
 - surface가 닫히면 값도 지운다. 턴 도중 닫힌 탭이 워크스페이스를 busy로 남기지 않는다.
 - plugin이 내려가며 끄지 못한 값은 surface가 닫힐 때까지 남는다.
+
+### (R) 터미널에 알린 busy
+
+터미널의 판정은 PTY 출력으로 한다. 그래서 출력 없이 일하는 프로그램은 2초 뒤 idle로 보인다. 응답을 기다리는 에이전트가 그렇다. 그 프로그램이나 그 훅이 같은 입구 `surface.set_busy`(CLI `tasty surface set-busy --surface <id> --busy true|false`)로 알린다.
+
+- 터미널에는 소유자가 없다. 셸(로컬 CLI)과 plugin 누구나 알린다.
+- 판정은 위 (1)~(4)의 결과와 알린 값의 합집합이다. 알린 값이 출력 판정을 끄지는 않는다.
+- 알린 뒤 첫 폴링에서 본 전경 pid를 기억한다. 전경이 셸 자신이 되거나 비거나 다른 pid로 바뀌면 지운다. 알린 프로그램이 idle을 알리지 못하고 끝나도 점이 남지 않는다. 그래서 셸 프롬프트에서 직접 부른 표시는 다음 폴링에서 지워진다. 스크립트 안에서 부르면 스크립트가 끝날 때까지 남는다.
+- surface가 닫히면 값도 지운다.
 
 ## 집계 — OR
 
 | 단위 | busy 판정 |
 |------|-----------|
 | Surface(terminal) | 위 판정 |
+| Surface(terminal) — 알린 값 | 위 판정과 합집합 (R) |
 | Surface(plugin) | 소유 plugin이 알린 값 (P) |
 | Tab | 포함 surface 중 하나라도 busy |
 | Workspace | 포함 surface 중 하나라도 busy. 개수도 제공 |

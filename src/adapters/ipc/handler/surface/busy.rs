@@ -1,13 +1,13 @@
-//! `surface.set_busy` — plugin이 자기 surface의 실행 중 상태를 알린다.
-//! 터미널은 호스트가 전경 프로세스로 판단하므로 받지 않는다(docs/design/policies/busy-indicator.md (P)).
+//! `surface.set_busy` — surface가 실행 중이라고 알리는 입구. plugin surface는 소유 plugin이,
+//! 터미널은 셸·plugin 누구나 알린다(docs/design/policies/busy-indicator.md (P)·(R)).
 
 use serde_json::json;
 use tasty_ipc::protocol::JsonRpcResponse;
 
 use super::require_surface_id;
 
-/// 호출자가 소유한 plugin surface의 busy를 켜거나 끈다. 탭 점·사이드바 점과 개수·`surface.list`의
-/// `busy`가 같은 판정을 읽는다.
+/// surface의 busy를 켜거나 끈다. 탭 점·사이드바 점과 개수·`surface.list`의 `busy`가 같은 판정을
+/// 읽는다. plugin surface는 소유 plugin만, 터미널은 누구나 바꿀 수 있고 나머지 surface는 거절한다.
 pub(crate) fn handle_set_busy(
     engine: &mut crate::runtime::engine_access::EngineMut<'_>,
     caller: &tasty_ipc::caller::CallerContext,
@@ -21,24 +21,32 @@ pub(crate) fn handle_set_busy(
     let Some(busy) = params.get("busy").and_then(|v| v.as_bool()) else {
         return JsonRpcResponse::invalid_params(id, "missing boolean 'busy'");
     };
-    let Some(surface) = engine.find_surface_by_id(surface_id) else {
-        return JsonRpcResponse::error(id, -32000, "surface_id not found");
-    };
-    let Some(rs) = surface
-        .as_any()
-        .downcast_ref::<crate::plugin_bridge::remote_surface::RemoteSurface>()
-    else {
-        return JsonRpcResponse::error(id, -32000, "surface is not a plugin surface");
-    };
-    let owner = matches!(
-        caller,
-        tasty_ipc::caller::CallerContext::Plugin { plugin_id, .. } if *plugin_id == rs.plugin_id
-    );
-    if !owner {
-        tracing::warn!("surface.set_busy: surface {surface_id} refused: caller does not own it");
-        return JsonRpcResponse::error(id, -32000, "caller does not own this surface");
+    if engine.runtime.terminals.get(surface_id).is_none() {
+        let Some(surface) = engine.find_surface_by_id(surface_id) else {
+            return JsonRpcResponse::error(id, -32000, "surface_id not found");
+        };
+        let Some(rs) = surface
+            .as_any()
+            .downcast_ref::<crate::plugin_bridge::remote_surface::RemoteSurface>()
+        else {
+            return JsonRpcResponse::error(
+                id,
+                -32000,
+                "surface is neither a terminal nor a plugin surface",
+            );
+        };
+        let owner = matches!(
+            caller,
+            tasty_ipc::caller::CallerContext::Plugin { plugin_id, .. } if *plugin_id == rs.plugin_id
+        );
+        if !owner {
+            tracing::warn!(
+                "surface.set_busy: surface {surface_id} refused: caller does not own it"
+            );
+            return JsonRpcResponse::error(id, -32000, "caller does not own this surface");
+        }
     }
-    engine.set_plugin_surface_busy(surface_id, busy);
+    engine.set_reported_surface_busy(surface_id, busy);
     JsonRpcResponse::success(
         id,
         json!({ "ok": true, "surface_id": surface_id, "busy": busy }),
@@ -131,6 +139,25 @@ mod tests {
         );
         assert!(missing.error.is_some());
         assert!(!e.read().is_surface_busy(7));
+    }
+
+    // 터미널은 소유자가 없다 — 셸(로컬 CLI)과 plugin 모두 알릴 수 있고, 판정은 전경 판단과 합집합이다.
+    #[test]
+    fn anyone_reports_a_terminal_busy() {
+        let mut s = engine();
+        let mut e = s.borrow_mut();
+        e.runtime
+            .terminals
+            .insert(5, tasty_terminal::Terminal::new_detached(80, 24), None);
+        let shell = tasty_ipc::caller::CallerContext::local();
+        assert!(set(&mut e, &shell, 5, true).error.is_none());
+        assert!(e.read().is_surface_busy(5));
+        assert!(
+            set(&mut e, &plugin("com.example.hook"), 5, false)
+                .error
+                .is_none()
+        );
+        assert!(!e.read().is_surface_busy(5));
     }
 
     // 폴링은 터미널 busy 집합을 통째로 바꾼다. plugin 값이 그때 지워지면 점이 1초 만에 꺼진다.
