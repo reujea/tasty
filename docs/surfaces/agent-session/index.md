@@ -131,13 +131,14 @@ kind 는 헤드리스에서도 등록된다(webview kind 공통 규칙, [작업 
 - Given `agent_type` 이 `pi` 인 프로필 When 그 프로필로 세션을 시작해 말을 보낸다 Then `pi --mode rpc --session-id <좌표>` 로 떠 답이 대화 탭에 온다. `/clear` 뒤에는 새 좌표로 다시 뜬다.
 - Given 역할 `builder` 를 골랐다 When claude 세션을 시작한다 Then 인자에 `--add-dir <builder 폴더>` 가 붙고 자식 환경에 `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1` 이 들어간다. pi 세션이면 `--append-system-prompt <builder>/CLAUDE.md` 가 붙는다.
 - Given 앱으로 띄워 plugin PATH 에 `~/.local/bin` 이 없고 `claude` 가 거기에만 있다 When 기본 프로필로 세션을 시작한다 Then 로그인 셸 PATH 에서 찾은 절대 경로로 떠서 답한다(`No such file or directory` 가 나지 않는다).
+- Given 탭 스트립 빈 곳 우클릭 When **새 에이전트 세션** 을 고른다 Then 그 pane 에 agent_session 탭이 생기고 시작 폼의 연결 탭이 열린다.
 - Given 턴이 끝난 뒤 백그라운드 작업이 남았다 When 정지 전 질의 · 유휴 회수가 세션을 본다 Then 바쁨으로 보고 내리지 않는다. 대화 입력은 그대로 보낸다.
 
 ## 화면
 
 ### 트리거
 
-탭 만들기 메뉴의 agent session 항목 · `tasty agent-session start` · 탭 복원.
+탭 만들기 메뉴의 agent session 항목 · 탭 스트립 빈 곳 우클릭 메뉴의 **새 에이전트 세션**(그 pane 에 빈 파라미터로 탭을 만들어 시작 폼을 연다) · `tasty agent-session start` · 탭 복원.
 
 ### UI 요소 인벤토리
 

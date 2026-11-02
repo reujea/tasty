@@ -778,6 +778,7 @@ impl MainView {
             MenuItem::new(2, crate::i18n::t("pane_context_menu.new_markdown")),
             MenuItem::new(4, crate::i18n::t("pane_context_menu.new_html")),
             MenuItem::new(5, crate::i18n::t("pane_context_menu.new_image")),
+            MenuItem::new(9, crate::i18n::t("pane_context_menu.new_agent_session")),
             MenuItem::separator(),
             MenuItem::new(6, crate::i18n::t("preset.context.save_as_pane_preset")),
             MenuItem::separator(),
@@ -847,6 +848,20 @@ impl MainView {
                         pane_id,
                         cwd: None,
                         kind: "image".into(),
+                        name: None,
+                        surface_params: serde_json::json!({}),
+                        activate: true,
+                    }
+                    .from_user_context_menu(),
+                );
+            }
+            // 빈 파라미터면 plugin 이 시작 폼을 보인다 — 프로필·폴더는 거기서 고른다.
+            Some(9) => {
+                self.state.dispatch_intent(
+                    crate::app::command::DomainIntent::CreateTab {
+                        pane_id,
+                        cwd: None,
+                        kind: "agent_session".into(),
                         name: None,
                         surface_params: serde_json::json!({}),
                         activate: true,
