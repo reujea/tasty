@@ -206,6 +206,7 @@ mod tests {
         ("own_turns.rs", include_str!("own_turns.rs")),
         ("prompts.rs", include_str!("prompts.rs")),
         ("rate_block.rs", include_str!("rate_block.rs")),
+        ("rate_meter.rs", include_str!("rate_meter.rs")),
         ("remaining.rs", include_str!("remaining.rs")),
         ("retry_429.rs", include_str!("retry_429.rs")),
         ("send_queue.rs", include_str!("send_queue.rs")),

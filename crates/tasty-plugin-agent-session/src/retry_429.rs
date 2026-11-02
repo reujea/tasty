@@ -167,7 +167,7 @@ impl crate::SupervisorPlugin {
                 );
             }
             Ok(_) => {
-                if let Some(b) = self.blocks.note_reached(&profile) {
+                if let Some(b) = self.blocks.note_reached(&profile, now) {
                     tracing::info!(
                         "[agent_session] surface={sid}: 프로필 {profile:?} 429 차단이 풀렸다 ({}초 · {}회)",
                         now.saturating_duration_since(b.since).as_secs(),
@@ -421,7 +421,7 @@ mod tests {
         );
         assert_eq!(on_due(&mut b, "a", at(60)), Due::Send);
         assert_eq!(on_due(&mut b, "a", at(60)), Due::Wait, "탐침을 둘 보냈다");
-        b.note_reached("a");
+        b.note_reached("a", at(61));
         assert_eq!(on_due(&mut b, "a", at(61)), Due::Send);
         assert_eq!(
             on_due(&mut b, "a", at(61)),
@@ -454,7 +454,7 @@ mod tests {
             "현행화 턴의 429 를 뺀다"
         );
         assert!(
-            note.contains("self.blocks.note_reached(&profile)"),
+            note.contains("self.blocks.note_reached(&profile, now)"),
             "성공해도 차단을 안 푼다"
         );
         let src = include_str!("retry_429.rs");

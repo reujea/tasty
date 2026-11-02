@@ -308,8 +308,9 @@ fn full_lines(convo: &Convo, busy: bool) -> Vec<Vec<String>> {
     }
     out.push(l);
 
-    // 4 — 한도 · 비용.
+    // 4 — 한도 · 비용 · 그 프로필의 최근 1분.
     let mut l = limit_tokens(u);
+    l.extend(meter_tokens(convo));
     if let Some(c) = u.cost_usd {
         let val = if c >= 1.0 {
             format!("${c:.2}")
@@ -404,6 +405,47 @@ fn limit_tokens(u: &Usage) -> Vec<String> {
             None if seen => l.push(tok(Some(label), "-", "", Some("sup.status.account_pending"))),
             None => {}
         }
+    }
+    l
+}
+
+/// 그 agent 프로필 전체의 최근 1분 사용 · 최근 5분 429 · 차단 — 한도는 프로필이 쓰는 계정에 걸린다
+/// (`rate_meter` · `rate_block`). 아직 못 쟀으면 빼고, 1분 동안 요청이 없으면 `-` 다.
+fn meter_tokens(convo: &Convo) -> Vec<String> {
+    let mut l = Vec::new();
+    if let Some(m) = convo.meter {
+        let val = if m.requests == 0 {
+            "-".to_string()
+        } else {
+            format!(
+                "{}req ↑{}/↓{}",
+                m.requests,
+                tokens(m.input),
+                tokens(m.output)
+            )
+        };
+        l.push(tok(
+            Some("sup.line.minute"),
+            &val,
+            "",
+            Some("sup.status.minute_hint"),
+        ));
+        if m.rejected > 0 {
+            l.push(tok(
+                Some("sup.line.rejected"),
+                &m.rejected.to_string(),
+                "bad",
+                Some("sup.status.rejected_hint"),
+            ));
+        }
+    }
+    if let Some(secs) = convo.held_secs {
+        l.push(tok(
+            Some("sup.line.held"),
+            &crate::session_info::elapsed(secs as i64),
+            "bad",
+            Some("sup.status.held_hint"),
+        ));
     }
     l
 }
@@ -605,6 +647,49 @@ mod tests {
             at += i;
         }
         assert_eq!(h.matches(r#"<div class="ln">"#).count(), 5);
+    }
+
+    /// 넷째 줄 끝에 그 프로필의 최근 1분 · 최근 5분 429 · 차단이 붙는다. 아직 못 쟀으면 없고, 요청이
+    /// 없던 1분은 `-` 다. 429 와 차단은 있을 때만, 붉게.
+    #[test]
+    fn the_profile_minute_rides_on_the_limit_line() {
+        let mut c = convo(&[INIT, RESULT]);
+        let quiet = render(&c, false);
+        assert!(!quiet.contains("req ↑"), "{quiet}");
+        c.meter = Some(crate::rate_meter::Meter::default());
+        let h = render(&c, false);
+        assert!(
+            h.contains(&format!(
+                "{}:</span><b>-</b>",
+                crate::i18n::t("sup.line.minute")
+            )),
+            "{h}"
+        );
+        let rejected = format!("{}:</span>", crate::i18n::t("sup.line.rejected"));
+        assert!(!h.contains(&rejected), "429 가 없는데 칸을 그렸다: {h}");
+        c.meter = Some(crate::rate_meter::Meter {
+            requests: 21,
+            input: 406_000,
+            output: 38_000,
+            rejected: 4,
+            ..Default::default()
+        });
+        c.held_secs = Some(720);
+        let h = render(&c, false);
+        let line = h
+            .split(r#"<div class="ln">"#)
+            .nth(4)
+            .unwrap_or_else(|| panic!("넷째 줄이 없다: {h}"));
+        let mut at = 0;
+        for w in [
+            "21req ↑406k/↓38k",
+            r#"class="bad">4<"#,
+            r#"class="bad">12m"#,
+        ] {
+            at += line[at..]
+                .find(w)
+                .unwrap_or_else(|| panic!("{w} 이 없거나 순서가 다르다: {line}"));
+        }
     }
 
     /// 접으면 한 줄 — `{작업 폴더} {프로필}({계정}) {종류}({대화 id})`, 그 순서로. 단추는 펴기로 바뀐다.

@@ -20,6 +20,10 @@ pub const FIRST_WAIT: Duration = Duration::from_secs(60);
 /// 기다림의 상한 `[초기값]`.
 pub const MAX_WAIT: Duration = Duration::from_secs(15 * 60);
 
+/// 다른 세션의 429 를 지금 막힌 신호로 보는 나이 — 그보다 오래된 429 뒤에 성공이 없을 뿐이면(그 프로필이
+/// 그 뒤로 쉬었다) 차단을 열지 않는다 `[초기값]`.
+pub const OBSERVED_FRESH: Duration = Duration::from_secs(120);
+
 /// 이만큼 이어지면 분당 한도가 아니라 긴 차단(지출 상한 · 일 한도 · 조직 공유 소진)으로 본다 `[초기값]`.
 pub const LONG_BLOCK: Duration = Duration::from_secs(15 * 60);
 
@@ -58,6 +62,16 @@ pub enum Gate {
 #[derive(Debug, Default)]
 pub struct Blocks {
     by_profile: HashMap<String, Block>,
+    /// 마지막으로 풀린 시각 — 그보다 앞선 429 관측으로 다시 닫지 않는다.
+    cleared: HashMap<String, Instant>,
+}
+
+/// 다른 세션의 결과를 반영한 결과.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Observed {
+    Unchanged,
+    Opened,
+    Released,
 }
 
 impl Blocks {
@@ -78,9 +92,43 @@ impl Blocks {
         b
     }
 
-    /// 그 프로필의 턴이 API 에 닿았다(성공 · 429 가 아닌 실패) — 차단을 푼다. 풀렸으면 그 차단을 돌려준다.
-    pub fn note_reached(&mut self, profile: &str) -> Option<Block> {
+    /// 그 프로필의 턴이 API 에 닿았다(성공) — 차단을 푼다. 풀렸으면 그 차단을 돌려준다.
+    pub fn note_reached(&mut self, profile: &str, now: Instant) -> Option<Block> {
+        self.cleared.insert(profile.to_string(), now);
         self.by_profile.remove(profile)
+    }
+
+    /// 같은 프로필의 **다른 세션**(다른 탭 · 터미널의 claude · 하위 에이전트)이 낸 마지막 성공 · 429
+    /// 시각을 반영한다(`rate_meter`). 이 탭의 턴만 보면 그 프로필이 이미 막힌 것을 모른 채 자동 전송을 연다.
+    ///
+    /// - 막혀 있을 때 차단 시작 뒤의 성공이 마지막 결과면 푼다.
+    /// - 안 막혔을 때 마지막 결과가 [`OBSERVED_FRESH`] 안의 429 이고 마지막 해제 뒤의 것이면 연다. 측정은
+    ///   주기마다 늦게 오므로, 해제 직전의 오래된 429 로 방금 푼 차단을 다시 닫지 않는다.
+    pub fn note_observed(
+        &mut self,
+        profile: &str,
+        last_rejected: Option<Instant>,
+        last_ok: Option<Instant>,
+        now: Instant,
+    ) -> Observed {
+        let ok_last = last_ok.is_some_and(|o| last_rejected.is_none_or(|r| o > r));
+        if let Some(b) = self.by_profile.get(profile) {
+            if ok_last && last_ok.is_some_and(|o| o > b.since) {
+                self.note_reached(profile, now);
+                return Observed::Released;
+            }
+            return Observed::Unchanged;
+        }
+        let Some(r) = last_rejected else {
+            return Observed::Unchanged;
+        };
+        let fresh = now.saturating_duration_since(r) < OBSERVED_FRESH;
+        let after_clear = self.cleared.get(profile).is_none_or(|c| r > *c);
+        if !ok_last && fresh && after_clear {
+            self.note_rejected(profile, now);
+            return Observed::Opened;
+        }
+        Observed::Unchanged
     }
 
     pub fn gate(&self, profile: &str, now: Instant) -> Gate {
@@ -172,8 +220,51 @@ mod tests {
             Gate::Probe,
             "결과가 안 오는 탐침이 프로필을 영영 닫았다"
         );
-        assert!(b.note_reached("secloud").is_some());
+        assert!(b.note_reached("secloud", at(1_100)).is_some());
         assert_eq!(b.gate("secloud", at(200)), Gate::Open, "닿았는데 안 풀렸다");
+    }
+
+    /// 다른 세션의 결과 — 최근 429 가 마지막이면 열고, 차단 뒤 성공이 보이면 푼다. 오래된 429 · 해제 앞의
+    /// 429 로는 다시 닫지 않는다.
+    #[test]
+    fn other_sessions_open_and_release_a_block() {
+        let mut b = Blocks::default();
+        assert_eq!(
+            b.note_observed("p", Some(at(10)), Some(at(5)), at(20)),
+            Observed::Opened
+        );
+        assert_eq!(b.gate("p", at(21)), Gate::Closed);
+        assert_eq!(
+            b.note_observed("p", Some(at(10)), Some(at(5)), at(22)),
+            Observed::Unchanged,
+            "막힌 채인데 바꿨다"
+        );
+        assert_eq!(
+            b.note_observed("p", Some(at(10)), Some(at(25)), at(30)),
+            Observed::Released
+        );
+        assert_eq!(
+            b.note_observed("p", Some(at(10)), Some(at(5)), at(31)),
+            Observed::Unchanged,
+            "늦게 온 측정의 옛 429 로 방금 푼 차단을 다시 닫았다"
+        );
+        let mut c = Blocks::default();
+        assert_eq!(
+            c.note_observed("q", Some(at(0)), None, at(120)),
+            Observed::Unchanged,
+            "2분 지난 429 로 닫았다"
+        );
+        assert_eq!(
+            c.note_observed("q", Some(at(100)), Some(at(110)), at(115)),
+            Observed::Unchanged,
+            "성공이 마지막인데 닫았다"
+        );
+        c.note_rejected("q", at(200));
+        assert_eq!(
+            c.note_observed("q", Some(at(150)), Some(at(160)), at(210)),
+            Observed::Unchanged,
+            "차단보다 앞선 성공으로 풀었다"
+        );
     }
 
     #[test]

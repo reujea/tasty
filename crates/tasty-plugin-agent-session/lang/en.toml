@@ -195,6 +195,9 @@ deny = "Deny"
 failed = "Could not send the answer: {}"
 
 [sup.line]
+minute = "1m"
+rejected = "429"
+held = "blocked"
 copy_cwd = "click to copy the full path"
 copied = "copied"
 copy_surface = "click to copy the surface id"
@@ -216,6 +219,9 @@ fold = "Fold the status line"
 unfold = "Unfold the status line"
 
 [sup.status]
+minute_hint = "Requests sent in the last minute by every session of this agent profile, including other tabs, terminals and subagents · input plus cache-write tokens, which count toward the input tokens per minute limit · output tokens. Estimated from the transcripts"
+rejected_hint = "Requests of this profile rejected by the API rate limit (429) in the last five minutes"
+held_hint = "How long this profile has been blocked by the API rate limit (429), pausing automatic sends (retries and automatic syncs). One send is tried again after a wait that doubles from one minute"
 last_ok = "last reply ok"
 last_err = "last reply failed"
 last_stopped = "last reply stopped"

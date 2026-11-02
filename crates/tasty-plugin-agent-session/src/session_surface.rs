@@ -220,6 +220,10 @@ pub struct Convo {
     pub account_email: Option<String>,
     /// 이 탭의 surface id — 상태줄에 보이고 누르면 복사한다(`statusline::copy_surface`). 0 이면 모른다.
     pub surface_id: u32,
+    /// 그 agent 프로필 전체의 최근 1분 사용(`rate_meter`) — 상태줄 넷째 줄. 저장하지 않는다.
+    pub meter: Option<crate::rate_meter::Meter>,
+    /// 그 프로필이 429 로 막힌 지 몇 초째인가(`rate_block`) — 막히지 않았으면 `None`. 저장하지 않는다.
+    pub held_secs: Option<u64>,
     /// 시작 화면의 프로필별 모델 — 데몬에서 받은 것(`models`). 없는 프로필은 별칭을 보인다. 저장하지 않는다.
     pub models: std::collections::BTreeMap<String, crate::models::Choices>,
     /// 세션이 기다리는 물음 — 데몬 행의 `needs_input`(protocol 13). 저장하지 않는다.

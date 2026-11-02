@@ -195,6 +195,9 @@ deny = "거부"
 failed = "답을 보내지 못했다: {}"
 
 [sup.line]
+minute = "1m"
+rejected = "429"
+held = "차단"
 copy_cwd = "누르면 전체 경로를 복사한다"
 copied = "복사함"
 copy_surface = "누르면 surface id 를 복사한다"
@@ -216,6 +219,9 @@ fold = "상태줄 접기"
 unfold = "상태줄 펴기"
 
 [sup.status]
+minute_hint = "이 agent 프로필로 도는 모든 세션(다른 탭 · 터미널 · 하위 에이전트 포함)이 최근 1분에 보낸 요청 수 · 분당 입력 한도(ITPM)에 세는 입력+캐시 쓰기 토큰 · 출력 토큰. 대화 기록으로 센 추정이다"
+rejected_hint = "이 프로필이 최근 5분에 API 한도(429)로 거절된 요청 수"
+held_hint = "이 프로필이 API 한도(429)로 막혀 자동 전송(재전송 · 자동 현행화)을 멈춘 지 지난 시간. 1분부터 두 배씩 기다리며 하나만 다시 보내 확인한다"
 last_ok = "마지막 응답 정상"
 last_err = "마지막 응답 실패"
 last_stopped = "마지막 응답 중지"

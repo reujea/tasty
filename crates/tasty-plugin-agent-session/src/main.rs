@@ -48,6 +48,7 @@ mod overdue;
 mod own_turns;
 mod prompts;
 mod rate_block;
+mod rate_meter;
 mod remaining;
 mod retry_429;
 mod roles;
@@ -179,6 +180,8 @@ struct SupervisorPlugin {
     clears: clear::Waiting,
     /// agent 프로필별 429 차단 — 막힌 프로필의 자동 전송을 함께 멈춘다(`rate_block`).
     blocks: rate_block::Blocks,
+    /// agent 프로필별 최근 1분 사용 — 별도 스레드가 잰다(`rate_meter`).
+    meters: rate_meter::Meters,
 }
 
 /// 피커 결과를 **어느 탭의 어떤 폴더**로 풀지 정한다.
@@ -475,6 +478,7 @@ impl SupervisorPlugin {
         }
         // 턴 끝 · 구독 · 폴링이 모두 여기를 지난다 — 게이트(먼저)와 현행화의 다음 단계도 여기서 판정한다.
         self.run_pending_gates();
+        self.apply_meters();
         self.run_pending_syncs();
         self.run_pending_retries();
     }
@@ -726,6 +730,7 @@ impl Plugin for SupervisorPlugin {
     fn on_start(&mut self, host: HostHandle, _bus: tasty_plugin_sdk::BusHandle) {
         self.host = Some(host.clone());
         self.activity.spawn_poller(host.clone());
+        self.meters.start();
         if std::thread::Builder::new()
             .name("agent-session-autosync".to_string())
             .spawn(move || {
