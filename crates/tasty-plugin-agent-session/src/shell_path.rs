@@ -36,6 +36,20 @@ pub fn get() -> Option<&'static OsStr> {
         .as_deref()
 }
 
+/// 에이전트 CLI 를 띄울 명령 — 이름은 PATH 에서 찾은 절대 경로로 바꾸고, 그 PATH 를 자식에 물린다.
+/// 프로필 `env` 의 `PATH`(`profile_path`)가 있으면 그것이 이긴다.
+pub fn command(program: &str, profile_path: Option<&String>) -> std::process::Command {
+    let path = match profile_path {
+        Some(p) => Some(OsStr::new(p.as_str())),
+        None => get(),
+    };
+    let mut cmd = std::process::Command::new(resolve(program, path));
+    if let Some(p) = path {
+        cmd.env("PATH", p);
+    }
+    cmd
+}
+
 /// 경로 구분자가 없는 이름이면 `path` 에서 찾아 절대 경로로 바꾼다. 못 찾으면 그대로 둔다 —
 /// 그러면 spawn 이 원래 오류(`No such file or directory`)를 낸다.
 pub fn resolve(program: &str, path: Option<&OsStr>) -> PathBuf {
