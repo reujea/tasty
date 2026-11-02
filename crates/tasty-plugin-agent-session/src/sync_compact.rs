@@ -1142,6 +1142,7 @@ mod tests {
             sent: sent.into(),
             got: String::new(),
             pending,
+            at: None,
             error: error.map(str::to_string),
         }
     }

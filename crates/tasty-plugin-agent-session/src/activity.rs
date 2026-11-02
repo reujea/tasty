@@ -489,6 +489,7 @@ mod tests {
                 got: String::new(),
                 error: None,
                 pending,
+                at: None,
             }],
             ..Default::default()
         }

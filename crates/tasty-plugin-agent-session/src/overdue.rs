@@ -122,6 +122,7 @@ mod tests {
             sent: "긴 일".into(),
             got: String::new(),
             pending: true,
+            at: None,
             error: None,
         });
         c.overdue.push(0);
@@ -171,6 +172,7 @@ mod tests {
             sent: "다음 말".into(),
             got: String::new(),
             pending: true,
+            at: None,
             error: None,
         });
         assert!(

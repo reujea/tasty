@@ -386,6 +386,7 @@ fn turn_of(done: Cur, finished: &Value) -> Option<Turn> {
         sent: String::new(),
         got,
         pending: false,
+        at: Some(crate::budget::now()),
         error,
     })
 }
@@ -654,6 +655,7 @@ mod tests {
                 got: String::new(),
                 error: None,
                 pending: true,
+                at: None,
             });
         }
         let mut c = HashMap::new();
@@ -836,6 +838,7 @@ mod tests {
                 got: String::new(),
                 error: None,
                 pending: true,
+                at: None,
             });
         }
         feed(&mut s, &h, &mut c, json!({"phase":"started"}));
@@ -1111,6 +1114,7 @@ mod tests {
             got: String::new(),
             error: None,
             pending: false,
+            at: None,
         });
         cv.stopped.push(cv.turns.len() - 1);
         assert!(
@@ -1203,6 +1207,7 @@ mod tests {
             got: "<img src=x onerror=alert(1)></script>".into(),
             error: None,
             pending: false,
+            at: None,
         };
         let js = append_script(&t);
         assert!(js.contains("g.textContent="));

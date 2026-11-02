@@ -225,6 +225,7 @@ mod tests {
         ("sys_note.rs", include_str!("sys_note.rs")),
         ("tell.rs", include_str!("tell.rs")),
         ("turn_archive.rs", include_str!("turn_archive.rs")),
+        ("turn_time.rs", include_str!("turn_time.rs")),
         ("usage.rs", include_str!("usage.rs")),
     ];
 

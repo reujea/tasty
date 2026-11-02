@@ -112,6 +112,9 @@ pub struct Turn {
     pub pending: bool,
     /// 실패면 사유. 성공이면 `None`.
     pub error: Option<String>,
+    /// 턴이 열린 시각(유닉스 초) — 화면의 날짜 줄과 `[HH:MM:ss]` 가 쓴다(`turn_time`).
+    /// 모르면(시각이 없던 스냅샷 · 기록) `None` 이고 그 턴에는 시각을 안 붙인다.
+    pub at: Option<i64>,
 }
 
 /// surface 하나의 대화 상태.
@@ -393,7 +396,8 @@ fn older_html(convo: &Convo) -> String {
         };
         // 위와 같은 축 — `String` 쓰기는 실패하지 않는다.
         h.push_str(&format!(
-            r#"<div class="oturn"><div class="sent">{}</div>{body}</div>"#,
+            r#"<div{} class="oturn"><div class="sent">{}</div>{body}</div>"#,
+            crate::turn_time::attr(t.at),
             escape(&t.sent)
         ));
     }
@@ -741,7 +745,8 @@ pub fn render(convo: &Convo, busy: bool) -> String {
         // `String` 에 쓰는 `write!` 는 실패할 수 없다(`fmt::Error` 는 포매터
         // 구현이 내는 것이고 `String` 은 안 낸다). 이 루프의 셋 다 같은 축이다.
         h.push_str(&format!(
-            r#"<div class="turn{}"><div class="sent{}">{}</div>"#,
+            r#"<div{} class="turn{}"><div class="sent{}">{}</div>"#,
+            crate::turn_time::attr(t.at),
             if t.pending { " pending" } else { "" },
             // 보낸 말이 없는 턴 — 에이전트가 스스로 이어 간 것이다(`stream` 모듈).
             if t.sent.is_empty() { " auto" } else { "" },
@@ -1026,6 +1031,7 @@ if(log)log.scrollTop=log.scrollHeight;
     h.push_str(&crate::md_table::script_html());
     h.push_str(&crate::commands::script_html(convo.agent_kind.as_deref()));
     h.push_str(&crate::statusline::script_html());
+    h.push_str(crate::turn_time::script_html());
     h
 }
 
@@ -1236,6 +1242,7 @@ pub fn begin_turn(convo: &mut Convo, text: &str) -> usize {
         got: String::new(),
         error: None,
         pending: true,
+        at: Some(crate::budget::now()),
     });
     convo.turns.len() - 1
 }
@@ -1345,6 +1352,7 @@ pub fn send<S: Supervisor>(sup: &S, convo: &mut Convo, text: &str) {
             got: String::new(),
             error: Some(crate::i18n::t("sup.err.tab_has_no_session")),
             pending: false,
+            at: None,
         });
         return;
     };
@@ -1484,6 +1492,7 @@ mod tests {
                 got: "hello".into(),
                 error: None,
                 pending: false,
+                at: None,
             }],
             ..Default::default()
         };
@@ -1952,6 +1961,7 @@ mod tests {
                 got: "<b>bold</b>".into(),
                 error: None,
                 pending: false,
+                at: None,
             }],
             nonce: 0,
             ..Default::default()
@@ -2145,6 +2155,7 @@ mod tests {
                 sent: format!("old {i}"),
                 got: String::new(),
                 pending: false,
+                at: None,
                 error: None,
             })
             .collect();
@@ -2412,7 +2423,7 @@ mod tests {
         // 처음 그렇게 적었다가 헛통과했다 — `disabled` 때와 같은 함정).
         let h = render(&c, false);
         assert!(
-            h.contains(r#"<div class="turn pending">"#),
+            h.contains(r#"class="turn pending">"#),
             "다시 실으니 대기 표시가 사라졌다"
         );
         assert!(h.contains(r#"class="spin""#), "진행 표시가 없다");
@@ -2422,7 +2433,7 @@ mod tests {
         finish_turn(&mut c, 0, Ok("반가워".into()));
         let h2 = render(&c, false);
         assert!(
-            !h2.contains(r#"<div class="turn pending">"#),
+            !h2.contains(r#"class="turn pending">"#),
             "답이 왔는데 대기 표시가 남았다"
         );
         assert!(h2.contains("반가워"), "답이 안 보인다");
@@ -2533,6 +2544,7 @@ mod tests {
                 got: "yo".into(),
                 error: None,
                 pending: false,
+                at: None,
             }],
             ..Default::default()
         };
@@ -2543,6 +2555,7 @@ mod tests {
                 got: String::new(),
                 error: Some("소켓 없음".into()),
                 pending: false,
+                at: None,
             }],
             ..Default::default()
         };
@@ -3289,6 +3302,7 @@ mod start_form_tests {
             got: String::new(),
             error: None,
             pending: false,
+            at: None,
         };
         let c = Convo {
             turns: vec![
@@ -3573,6 +3587,7 @@ pub fn snapshot_with_turns(session_id: Option<&str>, turns: &[Turn]) -> serde_js
                 "got": t.got,
                 // 실패를 삼키지 않는다 — 답이 안 온 것과 실패한 것은 다르다.
                 "error": t.error,
+                "at": t.at,
             })
         })
         .collect();
@@ -3604,6 +3619,7 @@ pub fn turns_from_snapshot(snap: &serde_json::Value) -> Vec<Turn> {
                 //  **복원된 턴은 대기 중이 아니다.** 그 워커는 이미
                 // 사라졌으므로, 대기로 두면 영영 도는 점 셋이 남는다.
                 pending: false,
+                at: r.get("at").and_then(serde_json::Value::as_i64),
                 error: r
                     .get("error")
                     .and_then(serde_json::Value::as_str)
@@ -3850,12 +3866,14 @@ mod reopen_tests {
                 got: "반가워".into(),
                 error: None,
                 pending: false,
+                at: None,
             },
             Turn {
                 sent: "1+1".into(),
                 got: String::new(),
                 error: Some("데몬 없음".into()),
                 pending: false,
+                at: None,
             },
         ];
         let snap = snapshot_with_turns(Some("s-1"), &turns);

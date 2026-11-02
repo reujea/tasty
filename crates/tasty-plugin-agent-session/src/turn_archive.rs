@@ -94,7 +94,7 @@ pub fn data_dir() -> Option<PathBuf> {
 }
 
 fn row(t: &Turn) -> Value {
-    json!({ "sent": t.sent, "got": t.got, "error": t.error })
+    json!({ "sent": t.sent, "got": t.got, "error": t.error, "at": t.at })
 }
 
 fn turn_of(v: &Value) -> Option<Turn> {
@@ -106,6 +106,7 @@ fn turn_of(v: &Value) -> Option<Turn> {
             .unwrap_or("")
             .to_string(),
         pending: false,
+        at: v.get("at").and_then(Value::as_i64),
         error: v.get("error").and_then(Value::as_str).map(str::to_string),
     })
 }
@@ -285,6 +286,7 @@ pub(crate) mod tests {
             sent: s.into(),
             got: format!("re {s}"),
             pending: false,
+            at: None,
             error: None,
         }
     }

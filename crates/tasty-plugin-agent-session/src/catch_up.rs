@@ -165,6 +165,7 @@ mod tests {
             sent: sent.into(),
             got: got.into(),
             pending: false,
+            at: None,
             error: None,
         }
     }
@@ -221,6 +222,7 @@ mod tests {
                 session_id: Some("s".into()),
                 turns: vec![Turn {
                     pending: true,
+                    at: None,
                     ..t("b", "")
                 }],
                 ..Default::default()

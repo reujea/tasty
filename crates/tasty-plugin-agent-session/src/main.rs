@@ -65,6 +65,7 @@ mod sync_compact;
 mod sys_note;
 mod tell;
 mod turn_archive;
+mod turn_time;
 mod usage;
 
 /// 자동 sync 주기. 회수 임계(기본 600초)보다 훨씬 촘촘하되, 호출 비용

@@ -120,6 +120,7 @@ mod tests {
             sent: "x".into(),
             got: "y".into(),
             pending: false,
+            at: None,
             error: None,
         }
     }

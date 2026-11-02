@@ -279,6 +279,7 @@ mod tests {
             sent: sent.into(),
             got: got.into(),
             pending: false,
+            at: None,
             error: None,
         }
     }

@@ -218,6 +218,10 @@ pub fn load(path: &Path, keep: usize, archive: Option<&Path>) -> std::io::Result
                         sent,
                         got: String::new(),
                         pending: false,
+                        at: v
+                            .get("timestamp")
+                            .and_then(Value::as_str)
+                            .and_then(crate::budget::epoch),
                         error: None,
                     });
                 }
@@ -394,6 +398,22 @@ mod tests {
         p
     }
 
+    /// 턴의 시각은 사람 글 줄의 `timestamp` 다 — 화면의 날짜 줄과 `[HH:MM:ss]` 가 그 값을 쓴다.
+    #[test]
+    fn a_loaded_turn_takes_its_time_from_the_human_line() {
+        let d = tmp("hist-time");
+        let mut u = user("질문");
+        u["timestamp"] = json!("2026-11-02T01:02:03.456Z");
+        let p = write(&d, &[u, asst("답"), user("시각 없는 질문")]);
+        let l = load(&p, 0, None).expect("load");
+        assert_eq!(
+            l.turns[0].at,
+            Some(1_793_581_323),
+            "기록의 시각을 안 읽었다"
+        );
+        assert_eq!(l.turns[1].at, None, "시각 없는 줄에 시각이 생겼다");
+    }
+
     /// 사람 글 하나와 그 뒤 답 글들이 한 턴이다 — 도구·생각·메타·하위 에이전트는 빠진다.
     /// 탭이 숨겨 보낸 안내 턴은 그 답까지 이전 대화로 실리지 않는다.
     #[test]
@@ -551,6 +571,7 @@ mod tests {
             got: "답".into(),
             error: None,
             pending: false,
+            at: None,
         };
         let msg = |sid: u32, session: &str| {
             json!({ "surface_id": sid, "session": session, "archived": 3,
