@@ -62,17 +62,17 @@ plugin이 그리는 surface(webview 등)에는 전경 프로세스가 없어 호
 
 ### (R) 터미널에 알린 busy
 
-터미널의 판정은 PTY 출력으로 한다. 그래서 출력 없이 일하는 프로그램은 2초 뒤 idle로 보인다. 응답을 기다리는 에이전트가 그렇다. 그 프로그램이나 그 훅이 같은 입구 `surface.set_busy`(CLI `tasty surface set-busy --surface <id> --busy true|false`)로 알린다.
+터미널의 판정은 PTY 출력으로 한다. 그래서 출력 없이 일하는 프로그램은 2초 뒤 idle로 보인다. 응답을 기다리는 에이전트가 그렇다. 그 프로그램이나 그 훅이 같은 입구 `surface.set_busy`(CLI `tasty surface set-busy [--surface <id>] --busy true|false`, `--surface`를 생략하면 그 터미널의 `TASTY_SURFACE_ID`)로 알린다.
 
 - 터미널에는 소유자가 없다. 셸(로컬 CLI)과 plugin 누구나 알린다.
 - 판정은 위 (1)~(4)의 결과와 알린 값의 합집합이다. 알린 값이 출력 판정을 끄지는 않는다.
 - 알린 뒤 첫 폴링에서 본 전경 pid를 기억한다. 전경이 셸 자신이 되거나 비거나 다른 pid로 바뀌면 지운다. 알린 프로그램이 idle을 알리지 못하고 끝나도 점이 남지 않는다. 그래서 셸 프롬프트에서 직접 부른 표시는 다음 폴링에서 지워진다. 스크립트 안에서 부르면 스크립트가 끝날 때까지 남는다.
 - surface가 닫히면 값도 지운다.
-- 번들 Claude plugin의 훅은 자식 상태를 `active`로 알릴 때 켜고 idle·입력 대기로 알릴 때 끈다. 세션 시작은 끄기만 한다. 사용자가 아직 아무것도 시키지 않았으면 Stop이 오지 않아 점이 계속 켜져 있게 되기 때문이다.
+- 번들 Claude·Codex plugin의 훅은 자식 상태를 `active`로 알릴 때 켜고 idle·입력 대기로 알릴 때 끈다. 세션 시작은 끄기만 한다. 사용자가 아직 아무것도 시키지 않았으면 Stop이 오지 않아 점이 계속 켜져 있게 되기 때문이다.
 
 | 상황 | 판정 |
 |---|---|
-| `claude`가 API 응답을 기다리며 출력이 없음 | 프롬프트 제출 훅이 켠 값으로 busy |
+| `claude`·`codex`가 API 응답을 기다리며 출력이 없음 | 프롬프트 제출 훅이 켠 값으로 busy |
 | `claude` 턴이 끝남(Stop 훅) | 훅이 끈다. 출력 판정도 idle이면 idle |
 | `claude`가 훅 없이 죽어 셸이 앞으로 옴 | 다음 폴링이 지워 idle |
 

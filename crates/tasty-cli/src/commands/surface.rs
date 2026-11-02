@@ -23,12 +23,12 @@ pub enum SurfaceCommands {
     /// Use it from a long-running program inside a terminal whose foreground
     /// process alone does not show that it is working, such as an agent
     /// waiting on a network reply. A terminal mark clears itself when the
-    /// program in front at the time of the mark leaves the foreground. The
-    /// target surface is always given explicitly with --surface.
+    /// program in front at the time of the mark leaves the foreground.
+    /// Without --surface it marks the surface it runs in (TASTY_SURFACE_ID).
     SetBusy {
-        /// Surface ID (required)
+        /// Surface ID (default: TASTY_SURFACE_ID)
         #[arg(long)]
-        surface: u32,
+        surface: Option<u32>,
         /// true to mark busy, false to clear the mark
         #[arg(long, action = clap::ArgAction::Set)]
         busy: bool,
