@@ -12,6 +12,7 @@
 // 안에서 찾는다. 그래서 markdown 의 src 폴더를 가리키는 인라인 모듈 안에 선언해 원래 자리에서 찾게 한다.
 #[path = "../../tasty-plugin-markdown/src"]
 mod shared {
+    // 이유: 렌더러는 markdown 뷰어 전용 항목(찾기·주소 결합 등)도 함께 실려 오는데 미리보기는 쓰지 않는다.
     #[allow(dead_code, unused_imports)]
     pub(crate) mod render;
 }
