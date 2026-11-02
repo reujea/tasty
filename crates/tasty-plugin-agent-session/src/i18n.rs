@@ -198,6 +198,7 @@ mod tests {
         ("roles.rs", include_str!("roles.rs")),
         ("ipc.rs", include_str!("ipc.rs")),
         ("local.rs", include_str!("local.rs")),
+        ("local/turns.rs", include_str!("local/turns.rs")),
         ("models.rs", include_str!("models.rs")),
         ("main.rs", include_str!("main.rs")),
         ("md_table.rs", include_str!("md_table.rs")),

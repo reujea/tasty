@@ -57,6 +57,17 @@ pub fn progress_of(line: &Value) -> Value {
     }
 }
 
+/// 실패한 턴의 사유 — API 오류는 `subtype` 이 `success` 인 채 본문에만 실려 온다(예: `API Error: Request
+/// rejected (429) …`). 본문을 붙여야 429 재전송·차단기(`retry_429` · `rate_block`)가 알아본다.
+fn failed_detail(line: &Value, text: &str) -> String {
+    let reason = finish_reason(line).unwrap_or_else(|| "error".into());
+    if text.trim().is_empty() {
+        reason
+    } else {
+        crate::i18n::tn("sup.err.failed_with_output", &[&reason, text.trim()])
+    }
+}
+
 /// `result` 줄의 사유 — `errors[]` 를 ` · ` 로 잇고, 없으면 `subtype`.
 fn finish_reason(line: &Value) -> Option<String> {
     let errs: Vec<&str> = line
@@ -203,7 +214,7 @@ pub(super) fn apply_line(inner: &mut Inner, line: &str) -> bool {
             let outcome = if v.get("is_error").and_then(Value::as_bool).unwrap_or(false) {
                 Err(ClientError::Daemon {
                     kind: "precondition".into(),
-                    detail: finish_reason(&v).unwrap_or_else(|| "error".into()),
+                    detail: failed_detail(&v, &text),
                 })
             } else {
                 Ok(text)

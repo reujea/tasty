@@ -73,6 +73,7 @@ add_dir = "Give the session another working directory — /add-dir <absolute pat
 compacted = "Compacted the conversation into a summary to free context."
 
 [sup.err]
+failed_with_output = "{} (output: {})"
 stream_ended = "The stream ended before the turn finished"
 not_running = "The session is not running"
 unknown_profile = "No such agent profile: {}"

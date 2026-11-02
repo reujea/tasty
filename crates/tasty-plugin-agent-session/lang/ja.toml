@@ -73,6 +73,7 @@ add_dir = "セッションに作業フォルダを追加する — /add-dir <絶
 compacted = "会話を要約してコンテキストを空けました。"
 
 [sup.err]
+failed_with_output = "{} (出力: {})"
 stream_ended = "ターンが完了する前にストリームが終了しました"
 not_running = "セッションは実行中ではありません"
 unknown_profile = "そのエージェントプロファイルはありません: {}"

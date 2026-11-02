@@ -1242,6 +1242,27 @@ mod tests {
         assert!(!g.turn_active);
     }
 
+    /// API 오류로 끝난 턴은 `subtype` 이 `success` 다 — 사유에 본문을 실어야 429 를 알아본다.
+    #[test]
+    fn a_rejected_turn_carries_its_text_in_the_reason() {
+        let mut g = Inner::default();
+        let (tx, rx) = mpsc::channel();
+        g.waiters.push_back(waiter("u1", Some(tx)));
+        apply_line(
+            &mut g,
+            &said(
+                "API Error: Request rejected (429) · This request would exceed your account's rate limit. Please try again later.",
+            ),
+        );
+        apply_line(
+            &mut g,
+            &line(json!({"type":"result","subtype":"success","is_error":true})),
+        );
+        let why = rx.recv().unwrap().unwrap_err().to_string();
+        assert!(crate::retry_429::is_rate_limited(&why), "{why}");
+        assert!(why.starts_with("success"), "{why}");
+    }
+
     /// pi 의 실행 하나는 그 사이 쌓인 입력(`followUp`)을 함께 처리한다 — 바꾼 `result` 하나가
     /// 기다리는 입력 **모두**를 깨운다. 도착 순서로 짝지으면 둘째 입력은 오지 않을 답을 기다린다.
     #[test]
