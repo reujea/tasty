@@ -2584,6 +2584,55 @@ mod tests {
 mod start_form_tests {
     use super::*;
 
+    /// 시작 폼은 두 탭이다 — 연결(선택 · 옵션 · 세션 목록)과 에이전트 관리(생성 · 목록).
+    /// 평소에는 연결 탭이 열리고, 관리 결과가 있으면 관리 탭이 열린다.
+    #[test]
+    fn the_start_form_is_split_into_connect_and_manage_tabs() {
+        let plain = render(&Convo::default(), false);
+        let connect = plain.find(r#"id="tab-connect""#).expect("연결 탭이 없다");
+        let manage = plain.find(r#"id="tab-manage""#).expect("관리 탭이 없다");
+        assert!(connect < manage);
+        let (c, m) = plain.split_at(manage);
+        assert!(
+            c[connect..].contains(r#"name="a""#),
+            "에이전트 선택이 연결 탭 밖이다"
+        );
+        assert!(c[connect..].contains(r#"id="pm""#), "옵션이 연결 탭 밖이다");
+        assert!(
+            m.contains(r#"id="pform""#),
+            "에이전트 생성이 관리 탭 밖이다"
+        );
+        assert!(plain.contains(r#"class="pane on" id="tab-connect""#));
+        assert!(plain.contains(r#"class="pane" id="tab-manage""#));
+
+        let after = render(
+            &Convo {
+                manage_note: Some("saved".into()),
+                ..Default::default()
+            },
+            false,
+        );
+        assert!(after.contains(r#"class="pane" id="tab-connect""#));
+        assert!(after.contains(r#"class="pane on" id="tab-manage""#));
+        assert!(after.contains("if(true){show('manage');}"));
+    }
+
+    /// 옆에 surface 를 열어 폭이 줄면 세션 표가 카드처럼 접힌다 — 고정 열 8개가 가로로 넘치지 않게.
+    #[test]
+    fn the_session_table_folds_on_narrow_widths() {
+        let h = render(&Convo::default(), false);
+        let narrow = h
+            .split("@media (max-width:760px){")
+            .nth(1)
+            .expect("좁은 폭 규칙이 없다");
+        let rule = &narrow[..narrow.find("\n }").unwrap_or(narrow.len())];
+        assert!(
+            rule.contains("#rows tr{display:block}")
+                || rule.contains("#rows,#rows tbody,#rows tr{display:block}")
+        );
+        assert!(rule.contains("#rows td.path{display:block;max-width:none;white-space:normal}"));
+    }
+
     /// 세션이 없으면 **시작 폼**이다 — 빈 대화창이 아니다.
     ///
     /// 빈 대화창을 주면 입력해도 "세션이 없다" 만 나와, 사용자가 무엇을
@@ -3420,7 +3469,7 @@ mod start_form_tests {
     #[test]
     fn existing_sessions_are_listed_to_attach() {
         let h = render_start(&[], &[att("aaaaaaaa-1", "running", false)], &[], "", None);
-        assert!(h.contains("이미 있는 세션에 붙기"), "목록 절이 없다");
+        assert!(h.contains("세션 목록"), "목록 절이 없다");
         assert!(h.contains("aaaaaaaa"), "세션 id 가 없다");
         assert!(h.contains("이 탭에 붙이기"), "붙이는 길이 없다");
     }
@@ -3769,7 +3818,7 @@ mod spec_conformance {
             remaining: Default::default(),
         };
         let h = render_start(&[], &[att], &[], "", None);
-        assert!(h.contains("이미 있는 세션에 붙기"), "그 절이 없다");
+        assert!(h.contains("세션 목록"), "그 절이 없다");
         assert!(h.contains("aaaaaaaa"), "세션이 안 보인다");
         assert!(h.contains("이 탭에 붙이기"), "누를 자리가 없다");
     }

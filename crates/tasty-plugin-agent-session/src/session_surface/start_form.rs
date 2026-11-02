@@ -48,6 +48,14 @@ pub fn render_start_with(
     extras: &Extras<'_>,
 ) -> String {
     let mut h = String::with_capacity(2048);
+    // 관리 탭에서 한 일(프로필 저장 · 역할 추가)의 결과는 그 탭에서 보여야 한다 — 문서가 다시 그려져도
+    // 관리 탭으로 연다. 그 밖에는 스크립트가 탭이 마지막으로 고른 탭을 되살린다.
+    let manage_first = extras.manage_note.is_some();
+    let (on_connect, on_manage) = if manage_first {
+        ("", " on")
+    } else {
+        (" on", "")
+    };
     h.push_str(
         // `r##` — 본문에 `action="#"` 가 있어 `r#` 는 거기서 끝난다.
         r##"<!doctype html><meta charset="utf-8">
@@ -99,7 +107,7 @@ pub fn render_start_with(
  /* select-all: visible rows only (see the Rust comment at its markup) */
  .all{display:flex;align-items:center;gap:5px;color:#8b93a1;font-size:12px;
       cursor:pointer;user-select:none;white-space:nowrap}
- .all input{cursor:pointer;margin:0}
+ .all input{cursor:pointer;margin:0;width:auto}
  .all input:disabled{cursor:default;opacity:.4}
  /* ── 단추 ────────────────────────────────────────────────
     누를 수 있는 것은 **눌러 보이게** 한다. 종전에는 `<a>` 를 색만
@@ -166,6 +174,24 @@ pub fn render_start_with(
  .start-err{background:#2a1f21;border:1px solid #5a3438;color:#e06c75;
             border-radius:4px;padding:9px 12px;margin:12px 0}
  .rem{color:#d8a33c;white-space:nowrap}
+ .tabs{display:flex;gap:4px;border-bottom:1px solid #2a2e37;margin:-8px 0 20px}
+ .tabs .tab{background:none;border:0;border-bottom:2px solid transparent;border-radius:0;
+            color:#7d8694;font-weight:400;padding:8px 14px;margin-bottom:-1px;cursor:pointer}
+ .tabs .tab:hover{color:#c8ccd4}
+ .tabs .tab.on{color:#e6e9ef;border-bottom-color:#5ac17d;font-weight:600}
+ .pane{display:none} .pane.on{display:block}
+ h2{font-size:13px;font-weight:600;margin:22px 0 4px;color:#e6e9ef}
+ h2:first-child{margin-top:0}
+ td.mono,td.path{overflow-wrap:anywhere}
+ .tools,.row,.bulk,.pager{flex-wrap:wrap}
+ .tools input{min-width:140px}
+ @media (max-width:760px){
+  #rows,#rows tbody,#rows tr{display:block}
+  #rows tr{border-bottom:1px solid #21242b;padding:6px 0}
+  #rows td{display:inline-block;border:0;padding:2px 10px 2px 0;vertical-align:middle}
+  #rows td.path{display:block;max-width:none;white-space:normal}
+ }
+ @media (max-width:480px){body{padding:20px 12px}}
 </style>
 "##,
     );
@@ -173,12 +199,21 @@ pub fn render_start_with(
     // 있었고, 그래서 영어 로케일에서 한국어와 섞여 나왔다(실물 확인
     // 2026-09-30 — 화면 절반이 영어, 절반이 한국어였다).
     h.push_str(&format!(
-        r##"<h1>{title}</h1>
-<p class="sub">{sub}</p>
+        r##"<nav class="tabs" role="tablist">
+ <button type="button" class="tab{on_connect}" data-tab="connect" role="tab">{tab_connect}</button>
+ <button type="button" class="tab{on_manage}" data-tab="manage" role="tab">{tab_manage}</button>
+</nav>
 <div id="starting"><div class="spin"></div><div class="starting-msg" id="starting-msg"></div></div>
+<section class="pane{on_connect}" id="tab-connect">
+<h1>{title}</h1>
+<p class="sub">{sub}</p>
 <form method="get" action="#">
+ <h2>{section_agent}</h2>
  <label for="a">{agent}</label>
 "##,
+        tab_connect = escape(&crate::i18n::t("sup.form.tab_connect")),
+        tab_manage = escape(&crate::i18n::t("sup.form.tab_manage")),
+        section_agent = escape(&crate::i18n::t("sup.form.section_agent")),
         title = escape(&crate::i18n::t("sup.form.title")),
         sub = escape(&crate::i18n::t("sup.form.subtitle")),
         agent = escape(&crate::i18n::t("sup.form.agent_label")),
@@ -253,6 +288,14 @@ pub fn render_start_with(
         escape(&crate::i18n::t("sup.form.cwd_hint"))
     ));
 
+    // 폴더 찾기는 폴더 칸 바로 아래다 — 같은 값을 정하는 두 길이다.
+    h.push_str(&format!(
+        r##" <div class="browse"><a href="#{BROWSE_MARK}=1">{browse}</a>
+ <span class="note">{note}</span></div>"##,
+        browse = escape(&crate::i18n::t("sup.form.browse")),
+        note = escape(&crate::i18n::t("sup.form.browse_note"))
+    ));
+
     // 역할 폴더 — 여럿을 고른다(프로필은 위 select 하나). 명부가 비면 칸을 안 그린다 — 관리 절이
     // 더하는 법을 보인다.
     h.push_str(&crate::manage::role_picker(extras.roles));
@@ -287,6 +330,7 @@ pub fn render_start_with(
     // 시작 폼에 두면 같은 일을 두 자리에서 하게 된다.
     h.push_str(&format!(
         r##"
+ <h2>{section_options}</h2>
  <details class="more"><summary>{more}</summary>
  <label for="m">{model_label}</label>
  {model_pick}<input id="m" name="m" autocomplete="off" placeholder="{model_hint}">
@@ -300,6 +344,7 @@ pub fn render_start_with(
  <select id="pm" name="pm">{pm_options}</select>
  <div class="note">{pm_note}</div>
  </details>"##,
+        section_options = escape(&crate::i18n::t("sup.form.section_options")),
         more = escape(&crate::i18n::t("sup.form.more")),
         model_label = escape(&crate::i18n::t("sup.form.model_label")),
         model_hint = escape(&crate::i18n::t("sup.form.model_hint")),
@@ -327,12 +372,6 @@ pub fn render_start_with(
     // 찾기는 늘 있다 — 명부가 비어도(단추가 하나도 없어도) 폴더를 정할
     // 길이 있어야 한다.
     // `String` 쓰기는 실패하지 않는다(이 함수의 다른 `write!` 와 같은 축).
-    h.push_str(&format!(
-        r##" <div class="browse"><a href="#{BROWSE_MARK}=1">{browse}</a>
- <span class="note">{note}</span></div>"##,
-        browse = escape(&crate::i18n::t("sup.form.browse")),
-        note = escape(&crate::i18n::t("sup.form.browse_note"))
-    ));
     // **프로필 경로 단추 목록을 없앴다**(0.1.18).
     //
     // 종전에는 폴더 찾기 아래에 프로필들이 쓰는 경로를 단추로 늘어놓았다.
@@ -669,7 +708,7 @@ document.addEventListener('click',function(e){{
     // 기존 세션에 붙는 길 — 새로 띄우는 것과 **나란히** 둔다. 이 목록이
     // 없으면 사용자가 세션 id 를 CLI 로 찾아 손으로 옮겨 적어야 한다.
     h.push_str(&format!(
-        r##"<div class="sect"><h1>{}</h1>"##,
+        r##"<div class="sect"><h2>{}</h2>"##,
         crate::i18n::t("sup.form.attach_title")
     ));
     if attachable.is_empty() {
@@ -863,15 +902,44 @@ document.addEventListener('click',function(e){{
     // 스크립트는 **여기서** 붙인다 — 위 마크업이 전부 자리를 잡은 뒤라야
     // `getElementById` 가 요소를 찾는다(위 주석의 실측 참조).
     h.push_str(&script);
-    // 프로필 · 역할 관리 — 시작 폼과 같은 화면에서 고치고 바로 고른다. 자기 스크립트를 가지므로
-    // **문서 맨 끝**이다 — 시작 폼의 스크립트가 문서의 첫 스크립트로 남는다(그 스크립트를 재는
-    // 시험들이 첫 `<script>` 를 본다).
+    h.push_str("</section>");
+    // 에이전트 관리 탭 — 자기 스크립트를 가지므로 시작 폼 스크립트 **뒤**다. 시작 폼의 스크립트가
+    // 문서의 첫 스크립트로 남는다(그 스크립트를 재는 시험들이 첫 `<script>` 를 본다).
+    h.push_str(&format!(
+        r##"<section class="pane{on_manage}" id="tab-manage">"##
+    ));
     h.push_str(&crate::manage::render(
         profiles,
         extras.roles,
         extras.manage_note,
     ));
+    h.push_str("</section>");
+    h.push_str(&tab_script(manage_first));
     h
+}
+
+/// 탭 전환 — 문서를 다시 받지 않는다. 주소의 `#` 은 plugin 으로 가는 신호라 탭은 단추로 바꾼다.
+///
+/// 고른 탭은 `sessionStorage` 에 둔다 — 붙기 · 지우기 같은 조작마다 문서가 다시 그려져도 같은 탭이
+/// 남는다. 저장소를 못 쓰면 서버가 정한 탭이다. 관리 결과(`manage_first`)가 있으면 그 탭이 이긴다.
+fn tab_script(manage_first: bool) -> String {
+    format!(
+        r##"<script>(function(){{
+var tabs=document.querySelectorAll('.tabs .tab');
+function show(name){{
+  for(var i=0;i<tabs.length;i++){{
+    var t=tabs[i], on=t.getAttribute('data-tab')===name;
+    t.classList.toggle('on',on); t.setAttribute('aria-selected',on?'true':'false');
+    var p=document.getElementById('tab-'+t.getAttribute('data-tab')); if(p)p.classList.toggle('on',on);
+  }}
+  try{{sessionStorage.setItem('agent-start-tab',name);}}catch(e){{}}
+}}
+for(var i=0;i<tabs.length;i++)tabs[i].addEventListener('click',function(){{show(this.getAttribute('data-tab'));}});
+var kept=null; try{{kept=sessionStorage.getItem('agent-start-tab');}}catch(e){{}}
+if({forced}){{show('manage');}}else if(kept&&document.getElementById('tab-'+kept)){{show(kept);}}
+}})();</script>"##,
+        forced = manage_first
+    )
 }
 
 /// 기동 권한 모드 — 데몬이 받는 6종(protocol 13 · consumer-contract §7-B). 맨 앞의 빈 값은 프로필의 모드다.

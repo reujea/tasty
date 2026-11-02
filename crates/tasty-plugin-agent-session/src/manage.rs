@@ -263,7 +263,52 @@ fn fill_data(profiles: &[AgentProfile]) -> String {
     Value::Object(map).to_string().replace("</", r"<\/")
 }
 
-/// 관리 절 — 접힌 두 묶음(프로필 · 역할)과 그 제출 스크립트.
+/// 에이전트 목록 — 프로필마다 카드 한 장. 고치기는 생성 폼을 채우고, 지우기는 두 번 눌러야 간다.
+fn profile_cards(profiles: &[AgentProfile]) -> String {
+    if profiles.is_empty() {
+        return format!(
+            r##"<p class="none">{}</p>"##,
+            escape(&t("sup.manage.no_profiles"))
+        );
+    }
+    profiles
+        .iter()
+        .map(|p| {
+            let name = escape(&p.name);
+            let command = if p.command.is_empty() {
+                escape(&p.kind)
+            } else {
+                escape(&p.command)
+            };
+            let cwd = p
+                .cwd
+                .as_deref()
+                .map(|c| format!(r##"<div class="env">{}</div>"##, escape(c)))
+                .unwrap_or_default();
+            let env: String = p
+                .env
+                .iter()
+                .map(|(k, v)| format!("<code>{}={}</code> ", escape(k), escape(v)))
+                .collect();
+            let env = if env.is_empty() {
+                String::new()
+            } else {
+                format!(r##"<div class="env">{env}</div>"##)
+            };
+            format!(
+                r##"<div class="prof"><div class="mg-head"><b>{name}</b> <span class="mono">{kind} · {command}</span>
+ <span class="mg-acts"><button type="button" class="btn mg-edit" data-name="{name}">{edit}</button>
+ <a class="btn danger mg-del" href="#pn={name}&amp;{PROFILE_DELETE}=1" data-ask="{ask}">{delete}</a></span></div>{cwd}{env}</div>"##,
+                kind = escape(&p.kind),
+                edit = escape(&t("sup.manage.edit")),
+                ask = escape(&t("sup.manage.delete_ask")),
+                delete = escape(&t("sup.manage.delete")),
+            )
+        })
+        .collect()
+}
+
+/// 에이전트 관리 탭 — 에이전트 생성 · 에이전트 목록 · 역할 폴더와 그 제출 스크립트.
 pub fn render(profiles: &[AgentProfile], roles: &[Role], note: Option<&str>) -> String {
     let types: String = agents::AGENT_TYPES
         .iter()
@@ -293,12 +338,13 @@ pub fn render(profiles: &[AgentProfile], roles: &[Role], note: Option<&str>) -> 
         .map(|n| format!(r##"<p class="mg-note">{}</p>"##, escape(n)))
         .unwrap_or_default();
     format!(
-        r##"<div class="sect" id="manage"><h1>{title}</h1>{note}
-<style>.mg{{margin:6px 0 12px}} .mg textarea{{width:100%;box-sizing:border-box;min-height:4.5em;background:#0f1114;
+        r##"<div id="manage">{note}
+<style>.mg{{margin:6px 0 12px}} .mg-head{{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center}}
+ .mg-acts{{margin-left:auto;display:inline-flex;gap:6px}} .prof .env{{overflow-wrap:anywhere}} .mg textarea{{width:100%;box-sizing:border-box;min-height:4.5em;background:#0f1114;
  border:1px solid #2a2e37;color:#c8ccd4;font:inherit}} .mg-note{{color:#5ac17d}} .mg-list{{margin:4px 0 8px;padding-left:18px;color:#8b93a1}}
  .mg-list b{{color:#c8ccd4;font-weight:600}}</style>
-<details class="more"><summary>{profiles_sum}</summary>
-<form class="mg" method="get" action="#">
+<h2>{create_title}</h2>
+<form class="mg" id="pform" method="get" action="#">
  <label for="pn">{name}</label><input id="pn" name="pn" list="pnl" autocomplete="off">
  <datalist id="pnl">{profile_names}</datalist>
  <label for="pt">{kind}</label><select id="pt" name="pt">{types}</select>
@@ -309,12 +355,9 @@ pub fn render(profiles: &[AgentProfile], roles: &[Role], note: Option<&str>) -> 
  <input type="hidden" name="{PROFILE_SAVE}" value="1">
  <div class="row"><button type="submit">{save}</button></div>
 </form>
-<form class="mg" method="get" action="#">
- <label>{profile_delete}</label><select name="pn">{profile_names}</select>
- <input type="hidden" name="{PROFILE_DELETE}" value="1">
- <div class="row"><button type="submit">{delete}</button></div>
-</form>
-</details>
+<div class="note">{create_note}</div>
+<h2>{list_title}</h2>
+{cards}
 <details class="more"><summary>{roles_sum}</summary>
 {role_rows}
 <form class="mg" method="get" action="#">
@@ -341,14 +384,28 @@ if(n)n.addEventListener('change',function(){{
   var p=P[n.value]; if(!p)return;
   for(var k in p){{var e=document.getElementById(k); if(e)e.value=p[k];}}
 }});
+var eds=document.querySelectorAll('.mg-edit');
+for(var j=0;j<eds.length;j++)eds[j].addEventListener('click',function(){{
+  var nm=this.getAttribute('data-name'), p=P[nm]; if(!n||!p)return;
+  n.value=nm; for(var k in p){{var e=document.getElementById(k); if(e)e.value=p[k];}}
+  var f=document.getElementById('pform'); if(f)f.scrollIntoView();
+  n.focus();
+}});
+var dels=document.querySelectorAll('.mg-del');
+for(var d=0;d<dels.length;d++)dels[d].addEventListener('click',function(e){{
+  if(this.getAttribute('data-armed'))return;
+  e.preventDefault(); this.setAttribute('data-armed','1'); this.textContent=this.getAttribute('data-ask');
+}});
 var fs=document.querySelectorAll('form.mg');
 for(var i=0;i<fs.length;i++)fs[i].addEventListener('submit',function(e){{
   e.preventDefault();
   location.hash=new URLSearchParams(new FormData(e.target)).toString();
 }});
 }})();</script>"##,
-        title = escape(&t("sup.manage.title")),
-        profiles_sum = escape(&t("sup.manage.profiles")),
+        create_title = escape(&t("sup.manage.create")),
+        create_note = escape(&t("sup.manage.create_note")),
+        list_title = escape(&t("sup.manage.list")),
+        cards = profile_cards(profiles),
         name = escape(&t("sup.manage.name")),
         kind = escape(&t("sup.manage.agent_type")),
         command = escape(&t("sup.manage.command")),
@@ -358,7 +415,6 @@ for(var i=0;i<fs.length;i++)fs[i].addEventListener('submit',function(e){{
         env = escape(&t("sup.manage.env")),
         env_hint = escape(&t("sup.manage.env_hint")),
         save = escape(&t("sup.manage.save")),
-        profile_delete = escape(&t("sup.manage.profile_delete")),
         delete = escape(&t("sup.manage.delete")),
         roles_sum = escape(&t("sup.manage.roles")),
         role_name = escape(&t("sup.manage.role_name")),
@@ -490,6 +546,22 @@ mod tests {
         assert!(bad.is_err(), "모르는 종류는 거절한다");
     }
 
+    /// 목록 카드의 지우기 링크(브라우저가 `&amp;` 를 푼 모양)가 지우기로 읽힌다.
+    #[test]
+    fn a_card_delete_link_is_read_back() {
+        let h = render(&[AgentProfile::default_claude()], &[], None);
+        let href = h
+            .split(r#"class="btn danger mg-del" href=""#)
+            .nth(1)
+            .and_then(|r| r.split('"').next())
+            .expect("지우기 링크가 없다")
+            .replace("&amp;", "&");
+        assert_eq!(
+            parse(&format!("about:blank{href}")),
+            Some(Action::DeleteProfile("claude".into()))
+        );
+    }
+
     /// 화면에 다섯 표식이 모두 있고, 역할 칸은 명부의 이름을 체크 칸 `r` 로 싣는다.
     #[test]
     fn the_section_carries_every_mark_and_the_picker_every_role() {
@@ -498,13 +570,12 @@ mod tests {
             path: "/r/builder".into(),
         }];
         let h = render(&[AgentProfile::default_claude()], &roles, Some("ok"));
-        for m in [
-            PROFILE_SAVE,
-            PROFILE_DELETE,
-            ROLE_ADD,
-            ROLE_SCAN,
-            ROLE_DELETE,
-        ] {
+        // 지우기는 폼이 아니라 목록 카드의 링크다.
+        assert!(
+            h.contains(&format!("#pn=claude&amp;{PROFILE_DELETE}=1")),
+            "카드에 지우기 표식이 없다"
+        );
+        for m in [PROFILE_SAVE, ROLE_ADD, ROLE_SCAN, ROLE_DELETE] {
             assert!(h.contains(&format!(r#"name="{m}""#)), "{m} 표식이 없다");
         }
         assert!(
