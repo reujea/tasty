@@ -195,7 +195,7 @@ deny = "拒否"
 failed = "回答を送れなかった: {}"
 
 [sup.line]
-minute = "1m"
+minute = "1分"
 rejected = "429"
 held = "停止"
 copy_cwd = "クリックでフルパスをコピー"

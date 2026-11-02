@@ -195,7 +195,7 @@ deny = "거부"
 failed = "답을 보내지 못했다: {}"
 
 [sup.line]
-minute = "1m"
+minute = "1분"
 rejected = "429"
 held = "차단"
 copy_cwd = "누르면 전체 경로를 복사한다"

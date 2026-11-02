@@ -301,7 +301,10 @@ impl crate::SupervisorPlugin {
 }
 
 fn lock(m: &Mutex<Shared>) -> std::sync::MutexGuard<'_, Shared> {
-    m.lock().unwrap_or_else(|p| p.into_inner())
+    m.lock().unwrap_or_else(|p| {
+        tracing::warn!("rate meter lock poisoned; keeping the last readings");
+        p.into_inner()
+    })
 }
 
 #[cfg(test)]
