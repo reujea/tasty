@@ -19,7 +19,7 @@
 
 ### Added
 
-- **탭이 실행 중임을 알리는 입구 하나로 plugin surface 와 터미널을 함께 받는다.** IPC `surface.set_busy {surface_id, busy}`(plugin 권한 `surface.write`)·CLI `tasty surface set-busy --surface <id> --busy true|false` 로 busy 를 켜고 끄면 탭 점·사이드바 워크스페이스 점과 개수·`surface.list` 의 `busy` 가 그 값을 쓴다. plugin surface 는 소유 plugin 만 바꾸고, 터미널은 셸·plugin 누구나 알리며 전경 프로세스 판정과 합친다. 터미널에 알린 값은 그때 앞에 있던 프로그램이 전경에서 빠지면 지워지므로, 알린 프로그램이 끄지 못하고 끝나도 점이 남지 않는다. 값은 1초 폴링이 지우지 않고, surface 가 닫히면 지워진다.
+- **탭이 실행 중임을 알리는 입구 하나로 plugin surface 와 터미널을 함께 받는다.** IPC `surface.set_busy {surface_id, busy}`(plugin 권한 `surface.write`)·CLI `tasty surface set-busy --surface <id> --busy true|false` 로 busy 를 켜고 끄면 탭 점·사이드바 워크스페이스 점과 개수·`surface.list` 의 `busy` 가 그 값을 쓴다. plugin surface 는 소유 plugin 만 바꾸고, 터미널은 셸·plugin 누구나 알리며 전경 프로세스 판정과 합친다. 터미널에 알린 값은 그때 앞에 있던 프로그램이 전경에서 빠지면 지워지므로, 알린 프로그램이 끄지 못하고 끝나도 점이 남지 않는다. 번들 Claude plugin 훅이 이 입구로 턴 동안 터미널을 busy 로 둬, API 응답을 기다리며 출력이 없는 동안에도 점이 꺼지지 않는다. 값은 1초 폴링이 지우지 않고, surface 가 닫히면 지워진다.
 
 ### Changed
 
