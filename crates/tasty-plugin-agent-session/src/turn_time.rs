@@ -1,4 +1,4 @@
-//! 대화 턴의 시각 표시 — 날짜가 바뀌는 자리에 `YYYY-MM-DD` 줄을 넣고, 그 아래 턴마다 보낸 말 앞에
+//! 대화 턴의 시각 표시 — 날짜가 바뀌는 자리에 `───[YYYY-MM-DD]───` 구분선을 넣고, 그 아래 턴마다 보낸 말 앞에
 //! `[HH:MM:ss]` 를 붙인다.
 //!
 //! # 누가 무엇을 만드나
@@ -29,7 +29,8 @@ pub fn attr(at: Option<i64>) -> String {
 /// 시각이 붙은 턴은 `::before` 를 끄고 시각 칸(`.ts`)의 `::after` 가 같은 표지를 그린다.
 pub fn script_html() -> &'static str {
     r#"<style>
- .day{color:#5a6070;margin:4px 0 10px}
+ .day{display:flex;align-items:center;gap:8px;color:#5a6070;margin:4px 0 10px}
+ .day::before,.day::after{content:"";flex:1;border-top:1px solid #3a3f4b}
  .ts{color:#5a6070}
  .sent:has(> .ts)::before{content:none}
  .sent > .ts::after{content:"> ";color:#5ac17d}
@@ -49,7 +50,7 @@ function stampIn(box,sel){
     if(!v)return;
     var d=new Date(v*1000);
     var day=d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate());
-    if(day!==last){var h=document.createElement('div');h.className='day';h.textContent=day;box.insertBefore(h,t);last=day;}
+    if(day!==last){var h=document.createElement('div');h.className='day';h.textContent='['+day+']';box.insertBefore(h,t);last=day;}
     var s=t.querySelector(':scope > .sent');
     if(s&&!s.querySelector(':scope > .ts')){
       var x=document.createElement('span');x.className='ts';
@@ -96,6 +97,14 @@ mod tests {
         assert!(
             s.contains("getFullYear()+'-'"),
             "날짜가 YYYY-MM-DD 꼴이 아니다"
+        );
+        assert!(
+            s.contains("h.textContent='['+day+']'"),
+            "날짜 줄이 [YYYY-MM-DD] 꼴이 아니다"
+        );
+        assert!(
+            s.contains(".day::before,.day::after{content:\"\";flex:1;border-top"),
+            "날짜 줄 양쪽에 선이 없다"
         );
         assert!(
             s.contains("'['+p(d.getHours())+':'"),
