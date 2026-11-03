@@ -703,7 +703,7 @@ pub fn render(convo: &Convo, busy: bool) -> String {
     h.push_str("</div>");
     h.push_str(&crate::activity::row_html());
     // 세션이 기다리는 물음(권한 확인 · 질문) — 답하는 카드. 없으면 숨긴 자리만 둔다(`prompts`).
-    h.push_str(&crate::prompts::doc_html(convo.needs_input.as_ref()));
+    h.push_str(r#"<div id="askbar"></div>"#);
 
     // **상태줄** — 대화창 하단, 입력 폼 바로 위.
     //
@@ -1989,15 +1989,10 @@ mod tests {
         assert!(c.stopped.contains(&a), "멈춘 턴으로 안 셌다");
         assert!(c.turns[a].error.is_none(), "멈춘 턴에 실패 사유가 남았다");
         assert!(!c.stop_requested, "중지 표시를 안 거뒀다");
-        let h = render(&c, false);
-        assert!(
-            h.contains(r#"<div class="got stopped">"#),
-            "멈춘 턴을 따로 안 그린다"
-        );
-        assert!(
-            !h.contains(r#"<div class="err">"#),
-            "멈춘 턴을 실패로 그린다"
-        );
+        // 문서에는 앱 코드가 함께 실려 마크업 낱말로는 가를 수 없다 — 그릴 값을 본다.
+        let st = crate::client::log_state(&c);
+        assert_eq!(st["turns"][a]["stopped"], true, "멈춘 턴을 따로 안 그린다");
+        assert!(st["turns"][a]["error"].is_null(), "멈춘 턴을 실패로 그린다");
         assert!(
             crate::statusline::render_html(&c, false)
                 .contains(&crate::i18n::t("sup.status.last_stopped"))

@@ -7,6 +7,7 @@
   var P = window.preact, Hk = window.preactHooks, htm = window.htm;
   var root = document.getElementById('log');
   var statusRoot = document.getElementById('statusbar');
+  var askRoot = document.getElementById('askbar');
   if (!P || !Hk || !htm || !root) return;
   var html = htm.bind(P.h);
   var S = window.__AS_STATE || {};
@@ -14,6 +15,7 @@
   var log = S.log || { turns: [], older: { archived: 0, items: [] }, sys: [], subs: '' };
   var status = S.status || { lines: [] };
   var copied = null;
+  var ask = S.ask || null, askError = null;
   var nextKey = 1;
   function keyed(t) { t.k = nextKey++; return t; }
   log.turns.forEach(keyed);
@@ -139,6 +141,23 @@
   }
   function drawStatus() { if (statusRoot) P.render(html`<${StatusBar} />`, statusRoot); }
 
+  // 질문 카드 — 선택은 일반 input 에 두고, 보내기는 문서의 tastyAsk 가 그 선택을 읽어 보낸다.
+  function respond(allow) {
+    return function (e) { e.preventDefault(); if (window.tastyAsk) window.tastyAsk(ask.id, allow); };
+  }
+  function AskCard() {
+    if (!ask) return html`<div id="ask" hidden></div>`;
+    var body = ask.questions
+      ? ask.questions.map(function (q, qi) {
+        return html`<div class="q" data-q=${q.text} key=${qi}><b>${q.text}</b>${q.options.map(function (o, oi) {
+          return html`<label key=${oi}><input type=${q.multi ? 'checkbox' : 'radio'} name=${'q' + qi} value=${o.label} />${' ' + o.label + ' '}<span>${o.desc}</span></label>`;
+        })}</div>`;
+      })
+      : html`<pre>${ask.preview}</pre>`;
+    return html`<div id="ask"><div class="t">${ask.title}</div>${body}<div class="acts"><a href="#" onClick=${respond(true)}>${ask.yes}</a><a class="no" href="#" onClick=${respond(false)}>${ask.no}</a></div>${askError != null ? html`<div class="err">${askError}</div>` : null}</div>`;
+  }
+  function drawAsk() { if (askRoot) P.render(html`<${AskCard} />`, askRoot); }
+
   function nearEnd() { return root.scrollHeight - root.scrollTop - root.clientHeight < 48; }
   function draw(scroll) {
     P.render(html`<${Log} />`, root);
@@ -149,6 +168,13 @@
   function apply(m) {
     var t;
     switch (m.type) {
+      case 'ask.set':
+        ask = m.ask; askError = null;
+        drawAsk();
+        return true;
+      case 'ask.error':
+        if (ask) { askError = m.text; drawAsk(); }
+        return true;
       case 'status.set':
         status = m.status;
         drawStatus();
@@ -207,5 +233,6 @@
 
   window.__asApp = { apply: apply, state: log, status: function () { return status; } };
   drawStatus();
+  drawAsk();
   draw(true);
 })();

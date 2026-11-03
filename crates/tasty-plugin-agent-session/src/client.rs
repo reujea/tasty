@@ -61,6 +61,7 @@ pub fn script_html(c: &Convo, busy: bool) -> String {
     let state = json!({
         "log": log_state(c),
         "status": crate::statusline::render(c, busy),
+        "ask": crate::prompts::card_state(c.needs_input.as_ref()),
         "labels": labels(),
     });
     // `<` 를 전부 `<` 로 — 이 값은 `<script>` 안에 그대로 실린다.
@@ -145,6 +146,24 @@ mod tests {
             utilization: 0.69,
             resets_at: 1_791_878_400,
         });
+        c.needs_input = Some(crate::prompts::Pending {
+            request_id: "r-1".into(),
+            kind: "question".into(),
+            tool: String::new(),
+            input: json!({ "questions": [{
+                "question": "DB?",
+                "multiSelect": false,
+                "options": [
+                    { "label": "Postgres", "description": "<b>rel</b>" },
+                    { "label": "Mongo", "description": "doc" }
+                ]
+            }] }),
+        });
+        std::fs::write(
+            format!("{path}.ask.html"),
+            crate::prompts::card_html(c.needs_input.as_ref()),
+        )
+        .expect("카드 쓰기");
         std::fs::write(&path, crate::session_surface::render(&c, false)).expect("문서 쓰기");
         std::fs::write(
             format!("{path}.status.html"),

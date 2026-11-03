@@ -21,7 +21,7 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::session_surface::{self, Convo, escape};
+use crate::session_surface::{self, Convo};
 use crate::supervisor::Supervisor;
 use crate::surface_link::HostCall;
 
@@ -207,11 +207,6 @@ pub fn handle_click<H: HostCall>(
     true
 }
 
-/// 문서에 처음 싣는 카드 자리 — 상태줄 위. 스크립트는 [`script_html`] 이 문서 끝에 싣는다.
-pub fn doc_html(pending: Option<&Pending>) -> String {
-    card_html(pending)
-}
-
 /// 카드 모양과 카드 단추가 부르는 함수 — 문서 끝에 한 번 싣는다.
 ///
 /// 카드는 뒤에서 `outerHTML` 로 갈아 끼우므로 그 안의 `<script>` 는 돌지 않는다. 그래서 단추가 부를
@@ -249,81 +244,98 @@ window.tastyAsk=function(id,allow){{
     )
 }
 
-/// 카드 — 물음이 없으면 숨긴 빈 자리.
-pub fn card_html(pending: Option<&Pending>) -> String {
+/// 질문 카드의 화면 값 — 페이지 앱의 `AskCard` 가 그린다. 묻는 것이 없으면 `null`(카드 숨김).
+pub fn card_state(pending: Option<&Pending>) -> Value {
     let Some(p) = pending else {
-        return r#"<div id="ask" hidden></div>"#.to_string();
+        return Value::Null;
     };
-    let id = Value::String(p.request_id.clone()).to_string();
-    let id = escape(&id);
-    let mut h = String::from(r#"<div id="ask">"#);
     let questions = p
         .input
         .get("questions")
         .and_then(Value::as_array)
         .filter(|_| p.kind == "question");
+    let deny = crate::i18n::t("sup.ask.deny");
     match questions {
         Some(qs) => {
-            h.push_str(&format!(
-                r#"<div class="t">{}</div>"#,
-                escape(&crate::i18n::t("sup.ask.question_title"))
-            ));
+            let qs: Vec<Value> = qs
+                .iter()
+                .map(|q| {
+                    let options: Vec<Value> = q
+                        .get("options")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .map(|o| {
+                            serde_json::json!({
+                                "label": o.get("label").and_then(Value::as_str).unwrap_or_default(),
+                                "desc": o.get("description").and_then(Value::as_str).unwrap_or_default(),
+                            })
+                        })
+                        .collect();
+                    serde_json::json!({
+                        "text": q.get("question").and_then(Value::as_str).unwrap_or_default(),
+                        "multi": q.get("multiSelect").and_then(Value::as_bool) == Some(true),
+                        "options": options,
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                "id": p.request_id,
+                "title": crate::i18n::t("sup.ask.question_title"),
+                "questions": qs,
+                "yes": crate::i18n::t("sup.ask.answer"),
+                "no": deny,
+            })
+        }
+        None => serde_json::json!({
+            "id": p.request_id,
+            "title": crate::i18n::t1("sup.ask.permission_title", &p.tool),
+            "preview": preview(&p.input),
+            "yes": crate::i18n::t("sup.ask.allow"),
+            "no": deny,
+        }),
+    }
+}
+
+/// 페이지 앱의 `AskCard` 와 같은 모양으로 그린다 — 시험 전용. 페이지 검사(jsdom)가 둘이 같은지 본다.
+#[cfg(test)]
+pub fn card_html(pending: Option<&Pending>) -> String {
+    let v = card_state(pending);
+    if v.is_null() {
+        return r#"<div id="ask" hidden=""></div>"#.to_string();
+    }
+    let s = |x: &Value| crate::session_surface::escape(x.as_str().unwrap_or_default());
+    let mut h = format!(r#"<div id="ask"><div class="t">{}</div>"#, s(&v["title"]));
+    match v["questions"].as_array() {
+        Some(qs) => {
             for (qi, q) in qs.iter().enumerate() {
-                let text = q
-                    .get("question")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let multi = q.get("multiSelect").and_then(Value::as_bool) == Some(true);
                 h.push_str(&format!(
                     r#"<div class="q" data-q="{}"><b>{}</b>"#,
-                    escape(text),
-                    escape(text)
+                    s(&q["text"]),
+                    s(&q["text"])
                 ));
-                for o in q
-                    .get("options")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
-                    let label = o.get("label").and_then(Value::as_str).unwrap_or_default();
-                    let desc = o
-                        .get("description")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
+                for o in q["options"].as_array().into_iter().flatten() {
                     h.push_str(&format!(
                         r#"<label><input type="{}" name="q{qi}" value="{}"> {} <span>{}</span></label>"#,
-                        if multi { "checkbox" } else { "radio" },
-                        escape(label),
-                        escape(label),
-                        escape(desc)
+                        if q["multi"] == true { "checkbox" } else { "radio" },
+                        s(&o["label"]),
+                        s(&o["label"]),
+                        s(&o["desc"])
                     ));
                 }
                 h.push_str("</div>");
             }
-            h.push_str(&acts(&id, "sup.ask.answer"));
         }
-        None => {
-            h.push_str(&format!(
-                r#"<div class="t">{}</div><pre>{}</pre>"#,
-                escape(&crate::i18n::t1("sup.ask.permission_title", &p.tool)),
-                escape(&preview(&p.input))
-            ));
-            h.push_str(&acts(&id, "sup.ask.allow"));
-        }
+        None => h.push_str(&format!("<pre>{}</pre>", s(&v["preview"]))),
     }
-    h.push_str("</div>");
+    h.push_str(&format!(
+        r##"<div class="acts"><a href="#">{}</a><a class="no" href="#">{}</a></div></div>"##,
+        s(&v["yes"]),
+        s(&v["no"])
+    ));
     h
 }
 
-fn acts(id_js: &str, yes_key: &'static str) -> String {
-    format!(
-        r##"<div class="acts"><a href="#" onclick="return tastyAsk({id_js},true)">{}</a><a class="no" href="#" onclick="return tastyAsk({id_js},false)">{}</a></div>"##,
-        escape(&crate::i18n::t(yes_key)),
-        escape(&crate::i18n::t("sup.ask.deny")),
-    )
-}
-
-/// 도구 입력을 카드에 보일 만큼 — 들여쓴 JSON, 길면 자른다.
 fn preview(input: &Value) -> String {
     let s = serde_json::to_string_pretty(input).unwrap_or_default();
     match s.char_indices().nth(INPUT_PREVIEW) {
@@ -334,7 +346,7 @@ fn preview(input: &Value) -> String {
 
 /// 카드만 갈아 끼우는 스크립트.
 pub fn ask_msg(pending: Option<&Pending>) -> Value {
-    serde_json::json!({ "type": "ask.set", "html": card_html(pending) })
+    serde_json::json!({ "type": "ask.set", "ask": card_state(pending) })
 }
 
 /// 보내기에 실패했다 — 카드는 두고 사유를 붙인다.
@@ -452,22 +464,26 @@ mod tests {
     #[test]
     fn the_card_shows_what_is_asked() {
         let h = card_html(Pending::from_row(&permission()).as_ref());
-        assert!(
-            h.contains("Bash")
-                && h.contains("rm -rf build")
-                && h.contains("tastyAsk(&quot;r-1&quot;,true)"),
-            "{h}"
+        assert_eq!(
+            card_state(Pending::from_row(&permission()).as_ref())["id"],
+            "r-1"
         );
+        assert!(include_str!("../assets/app.js").contains("window.tastyAsk(ask.id, allow)"));
+        assert!(h.contains("Bash") && h.contains("rm -rf build"), "{h}");
         let h = card_html(Pending::from_row(&question()).as_ref());
         assert!(
             h.contains(r#"type="radio""#) && h.contains("Postgres"),
             "{h}"
         );
         assert!(!h.contains("<b>x</b>"), "라벨이 escape 안 됐다: {h}");
-        assert_eq!(card_html(None), r#"<div id="ask" hidden></div>"#);
+        assert_eq!(card_html(None), r#"<div id="ask" hidden=""></div>"#);
+        assert!(card_state(None).is_null());
         let m = ask_msg(Pending::from_row(&question()).as_ref());
         assert_eq!(m["type"], "ask.set");
-        assert_eq!(m["html"].as_str(), Some(h.as_str()));
+        assert_eq!(
+            m["ask"],
+            card_state(Pending::from_row(&question()).as_ref())
+        );
     }
 
     /// 새 물음이면 카드 · attention · hook, 같은 물음이면 아무것도, 사라지면 거둔다.
