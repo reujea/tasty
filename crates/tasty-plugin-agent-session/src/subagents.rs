@@ -29,7 +29,9 @@ use tasty_plugin_agent_common::tail::{TailPoll, TailState};
 
 use serde_json::Value;
 
-use crate::session_surface::{Convo, escape};
+use crate::session_surface::Convo;
+#[cfg(test)]
+use crate::session_surface::escape;
 use crate::supervisor::Supervisor;
 
 /// "하위 에이전트" 줄의 링크 표지(패널 열기 · 닫기) — 다른 표지(`agent-older` 등)와 달라야 한다.
@@ -398,84 +400,48 @@ pub const STYLE: &str = r#"<style>
  #subpanel .sax.none{color:#5a6070}
 </style>"#;
 
-/// "하위 에이전트" 줄 — 이어진 세션이 없으면 숨긴다. 누르면 패널을 열고 닫는다.
-pub fn html(convo: &Convo) -> String {
+/// 하위 에이전트 줄과 패널의 화면 값 — 페이지 앱이 그린다. 카드 순서는 여기서 정한다(도는 것 먼저 · 최근 먼저).
+pub fn state(convo: &Convo) -> Value {
+    use crate::i18n::{t, t1, tn};
     let p = &convo.subs;
-    let mut h = String::new();
-    // `String` 쓰기는 실패하지 않는다(`session_surface` 의 다른 `write!` 와 같은 축).
-    h.push_str(&format!(
-        r#"<div id="subs" class="older"{}>"#,
-        if convo.session_id.is_none() {
-            " hidden"
-        } else {
-            ""
-        }
-    ));
     let label = match &p.view {
-        View::Loaded(t) if p.open => {
-            crate::i18n::t1("sup.chat.subs_link_open", &t.len().to_string())
-        }
-        View::Loaded(t) => crate::i18n::t1("sup.chat.subs_link_n", &t.len().to_string()),
-        _ => crate::i18n::t("sup.chat.subs_link"),
+        View::Loaded(th) if p.open => t1("sup.chat.subs_link_open", &th.len().to_string()),
+        View::Loaded(th) => t1("sup.chat.subs_link_n", &th.len().to_string()),
+        _ => t("sup.chat.subs_link"),
     };
-    // 위와 같은 축.
-    h.push_str(&format!(
-        r##"<a class="more" href="#{MARK}=1">{}</a></div>"##,
-        escape(&label)
-    ));
-    h
-}
-
-/// 오른쪽 패널 — 도는 것이 먼저, 그다음 최근에 시작한 것부터.
-pub fn panel_html(convo: &Convo) -> String {
-    let p = &convo.subs;
-    let mut h = String::new();
-    // `String` 쓰기는 실패하지 않는다(`session_surface` 의 다른 `write!` 와 같은 축).
-    h.push_str(&format!(
-        r##"<aside id="subpanel"{}><div class="sph"><b>{}</b><span class="cnt">{}</span><a href="#{RELOAD_MARK}=1" title="{}">&#x21BB;</a><a href="#{CLOSE_MARK}=1" title="{}">&#x2715;</a></div><div class="spl">"##,
-        if convo.session_id.is_some() && p.open {
-            ""
-        } else {
-            " hidden"
-        },
-        escape(&crate::i18n::t("sup.chat.subs_link")),
-        escape(&crate::i18n::tn(
-            "sup.chat.subs_count",
-            &[&p.threads().len().to_string(), &p.running().to_string()]
-        )),
-        escape(&crate::i18n::t("sup.chat.subs_reload")),
-        escape(&crate::i18n::t("sup.chat.subs_close")),
-    ));
-    match &p.view {
-        View::Closed => {}
-        View::Unavailable => {
-            // 위와 같은 축.
-            h.push_str(&format!(
-                r#"<div class="spe">{}</div>"#,
-                escape(&crate::i18n::t("sup.chat.subs_unavailable"))
-            ));
-        }
-        View::Loaded(threads) if threads.is_empty() => {
-            // 위와 같은 축.
-            h.push_str(&format!(
-                r#"<div class="spe">{}</div>"#,
-                escape(&crate::i18n::t("sup.chat.subs_none"))
-            ));
-        }
+    let (empty, cards): (Option<String>, Vec<Value>) = match &p.view {
+        View::Closed => (None, Vec::new()),
+        View::Unavailable => (Some(t("sup.chat.subs_unavailable")), Vec::new()),
+        View::Loaded(threads) if threads.is_empty() => (Some(t("sup.chat.subs_none")), Vec::new()),
         View::Loaded(threads) => {
             let mut order: Vec<usize> = (0..threads.len()).collect();
             order.sort_by_key(|&i| (threads[i].finished, std::cmp::Reverse(i)));
-            for i in order {
-                h.push_str(&card(i, &threads[i]));
-            }
+            (
+                None,
+                order.into_iter().map(|i| card(i, &threads[i])).collect(),
+            )
         }
-    }
-    h.push_str("</div></aside>");
-    h
+    };
+    serde_json::json!({
+        "row": { "hidden": convo.session_id.is_none(), "label": label, "mark": MARK },
+        "panel": {
+            "hidden": !(convo.session_id.is_some() && p.open),
+            "title": t("sup.chat.subs_link"),
+            "count": tn("sup.chat.subs_count", &[&p.threads().len().to_string(), &p.running().to_string()]),
+            "reloadTitle": t("sup.chat.subs_reload"),
+            "reloadMark": RELOAD_MARK,
+            "closeTitle": t("sup.chat.subs_close"),
+            "closeMark": CLOSE_MARK,
+            "empty": empty,
+            "cards": cards,
+            "promptLabel": t("sup.chat.subs_prompt"),
+            "answerLabel": t("sup.chat.subs_answer"),
+            "noAnswer": t("sup.chat.subs_no_answer"),
+        },
+    })
 }
 
-/// 스레드 카드 하나 — 머리는 상태 · 설명 · 종류 · 도구 수 · 걸린 시간, 펼치면 지시와 답.
-fn card(i: usize, t: &Thread) -> String {
+fn card(i: usize, t: &Thread) -> Value {
     let (cls, mark) = if t.finished {
         ("done", "\u{2714}")
     } else {
@@ -498,37 +464,89 @@ fn card(i: usize, t: &Thread) -> String {
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join(" · ");
-    let answer = if t.answer.is_empty() {
-        format!(
-            r#"<div class="sax none">{}</div>"#,
-            escape(&crate::i18n::t("sup.chat.subs_no_answer"))
-        )
-    } else {
-        format!(r#"<div class="sax">{}</div>"#, escape(&t.answer))
-    };
     let desc = if t.description.is_empty() {
         crate::i18n::t("sup.chat.subs_link")
     } else {
         t.description.clone()
     };
+    serde_json::json!({
+        "i": i,
+        "cls": cls,
+        "mark": mark,
+        "desc": desc,
+        "meta": meta,
+        "prompt": t.prompt,
+        "answer": t.answer,
+    })
+}
+
+/// 페이지 앱의 하위 에이전트 줄과 같은 모양 — 시험 전용(jsdom 대조).
+#[cfg(test)]
+pub fn html(convo: &Convo) -> String {
+    let r = &state(convo)["row"];
     format!(
-        r#"<details class="sa {cls}" data-i="{i}"><summary><span class="sat"><span class="sas">{mark}</span><span class="sad" title="{d}">{d}</span></span><span class="sam">{m}</span></summary><div class="sab">{pl}</div><div class="sax">{p}</div><div class="sab">{al}</div>{answer}</details>"#,
-        d = escape(&desc),
-        m = escape(&meta),
-        pl = escape(&crate::i18n::t("sup.chat.subs_prompt")),
-        p = escape(&t.prompt),
-        al = escape(&crate::i18n::t("sup.chat.subs_answer")),
+        r##"<div id="subs" class="older"{}><a class="more" href="#{}=1">{}</a></div>"##,
+        if r["hidden"] == true {
+            r#" hidden="""#
+        } else {
+            ""
+        },
+        r["mark"].as_str().unwrap_or_default(),
+        escape(r["label"].as_str().unwrap_or_default())
     )
 }
 
-/// 줄과 패널을 갈아 끼우는 스크립트 — 문서를 다시 싣지 않는다. 사람이 펼친 카드와 스크롤 자리를 옮겨 심는다.
+/// 페이지 앱의 하위 에이전트 패널과 같은 모양 — 시험 전용(jsdom 대조).
+#[cfg(test)]
+pub fn panel_html(convo: &Convo) -> String {
+    let p = &state(convo)["panel"];
+    let s = |x: &Value| escape(x.as_str().unwrap_or_default());
+    let mut h = format!(
+        r##"<aside id="subpanel"{}><div class="sph"><b>{}</b><span class="cnt">{}</span><a href="#{}=1" title="{}">↻</a><a href="#{}=1" title="{}">✕</a></div><div class="spl">"##,
+        if p["hidden"] == true {
+            r#" hidden="""#
+        } else {
+            ""
+        },
+        s(&p["title"]),
+        s(&p["count"]),
+        s(&p["reloadMark"]),
+        s(&p["reloadTitle"]),
+        s(&p["closeMark"]),
+        s(&p["closeTitle"]),
+    );
+    if let Some(e) = p["empty"].as_str() {
+        h.push_str(&format!(r#"<div class="spe">{}</div>"#, escape(e)));
+    }
+    for c in p["cards"].as_array().into_iter().flatten() {
+        let answer = match c["answer"].as_str().filter(|a| !a.is_empty()) {
+            Some(a) => format!(r#"<div class="sax">{}</div>"#, escape(a)),
+            None => format!(r#"<div class="sax none">{}</div>"#, s(&p["noAnswer"])),
+        };
+        h.push_str(&format!(
+            r#"<details class="sa {}" data-i="{}"><summary><span class="sat"><span class="sas">{}</span><span class="sad" title="{}">{}</span></span><span class="sam">{}</span></summary><div class="sab">{}</div><div class="sax">{}</div><div class="sab">{}</div>{answer}</details>"#,
+            s(&c["cls"]),
+            c["i"],
+            s(&c["mark"]),
+            s(&c["desc"]),
+            s(&c["desc"]),
+            s(&c["meta"]),
+            s(&p["promptLabel"]),
+            s(&c["prompt"]),
+            s(&p["answerLabel"]),
+        ));
+    }
+    h.push_str("</div></aside>");
+    h
+}
+
 pub fn message(convo: &Convo) -> Value {
-    serde_json::json!({ "type": "subs.set", "row": html(convo), "panel": panel_html(convo) })
+    serde_json::json!({ "type": "subs.set", "subs": state(convo) })
 }
 
 /// 다시 읽는다 — 대화 id 가 바뀌었으면 폴더를 다시 찾는다. 화면이 달라졌으면 `true`.
 pub fn refresh<S: Supervisor>(sup: &S, c: &mut Convo, now: Instant) -> bool {
-    let before = (html(c), panel_html(c));
+    let before = state(c);
     let Some(session) = c.session_id.clone() else {
         return false;
     };
@@ -546,7 +564,7 @@ pub fn refresh<S: Supervisor>(sup: &S, c: &mut Convo, now: Instant) -> bool {
         None => View::Unavailable,
     };
     c.subs.settle(view, now);
-    before != (html(c), panel_html(c))
+    before != state(c)
 }
 
 /// 눌렀다 — 다시 읽고 줄과 패널을 갈아 끼운다.
@@ -775,7 +793,7 @@ mod tests {
     fn the_row_and_panel_hide_without_a_session_and_escape_what_they_show() {
         let mut c = Convo::default();
         assert!(html(&c).contains(r#"id="subs" class="older" hidden"#));
-        assert!(panel_html(&c).contains(r#"<aside id="subpanel" hidden>"#));
+        assert!(panel_html(&c).contains(r#"<aside id="subpanel" hidden="">"#));
         c.session_id = Some("s".into());
         assert!(!html(&c).contains(" hidden"));
         c.subs
@@ -786,11 +804,7 @@ mod tests {
             "새 스레드에 패널이 안 열렸다"
         );
         assert!(h.contains("&lt;b&gt;") && !h.contains("<b><"));
-        assert_eq!(
-            message(&c)["panel"].as_str(),
-            Some(panel_html(&c).as_str()),
-            "패널 조각을 그대로 싣는다"
-        );
+        assert_eq!(message(&c)["subs"], state(&c), "패널 값을 그대로 싣는다");
     }
 
     #[test]
@@ -897,9 +911,9 @@ mod tests {
         assert!(main.contains("subagents::click("));
         let surface = include_str!("session_surface.rs");
         let render = &surface[surface.find("fn render(").unwrap()..];
-        assert!(include_str!("client.rs").contains("crate::subagents::html(c)"));
+        assert!(include_str!("client.rs").contains("crate::subagents::state(c)"));
         assert!(render.contains("crate::subagents::STYLE"));
-        assert!(render.contains("crate::subagents::panel_html(convo)"));
+        assert!(render.contains(r#"<div id="subpanelbar"></div>"#));
         let stream = shipped(include_str!("stream.rs"));
         assert!(stream.contains("convo.subs.dirty |= crate::subagents::signals(format, line)"));
         let catch_up = shipped(include_str!("catch_up.rs"));

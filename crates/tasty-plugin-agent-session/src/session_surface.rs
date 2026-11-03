@@ -725,7 +725,7 @@ pub fn render(convo: &Convo, busy: bool) -> String {
     // 하위 에이전트 패널 — 창 오른쪽에 붙고, 새 서브에이전트가 보이면 열린다(`subagents`).
     h.push_str(crate::subagents::STYLE);
     h.push_str(crate::sys_note::STYLE);
-    h.push_str(&crate::subagents::panel_html(convo));
+    h.push_str(r#"<div id="subpanelbar"></div>"#);
 
     // JS 를 쓰지 않는다 — 이 kind 의 webview 는 **기본이 sandbox(JS off)** 이고
     // 그 설정은 html·markdown kind 만 바꿀 수 있다(`webview_settings_plugin_id`).

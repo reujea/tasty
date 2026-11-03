@@ -14,7 +14,6 @@ pub fn script_html() -> &'static str {
 
 const SCRIPT: &str = r#"<script>(function(){
 function byId(i){return document.getElementById(i);}
-function swap(el,html){if(el)el.outerHTML=html;}
 var H={
 'activity.show':function(m){var a=byId('act');if(a)a.hidden=!m.show;},
 'note.set':function(m){var n=byId('clearnote');if(!n)return;n.textContent=m.text==null?'':m.text;n.hidden=m.text==null;},
@@ -29,23 +28,15 @@ q.hidden=!q.querySelector('.q');
 }
 if(m.sent!=null){var act=byId('act');if(act)act.hidden=true;}
 },
-'subs.set':function(m){
-swap(byId('subs'),m.row);
-var p=byId('subpanel');if(!p)return;
-var o={};p.querySelectorAll('details.sa').forEach(function(d){o[d.dataset.i]=d.open;});
-var l=p.querySelector('.spl'),y=l?l.scrollTop:0;p.outerHTML=m.panel;
-p=byId('subpanel');if(!p)return;
-p.querySelectorAll('details.sa').forEach(function(d){if(d.dataset.i in o)d.open=o[d.dataset.i];});
-l=p.querySelector('.spl');if(l)l.scrollTop=y;},
 };
 window.addEventListener('tasty:message',function(e){var m=e.detail;if(!m)return;if(window.__asApp&&window.__asApp.apply(m))return;var h=H[m.type];if(h)h(m);});
 })();</script>"#;
 
 /// 이 처리기 표가 받는 메시지 종류 — 대화 로그의 메시지는 페이지 앱(`client`)이 먼저 받는다.
 #[cfg(test)]
-pub const TYPES: &[&str] = &["activity.show", "note.set", "queue.settle", "subs.set"];
+pub const TYPES: &[&str] = &["activity.show", "note.set", "queue.settle"];
 
-/// 페이지 앱이 받는 메시지 종류. `queue.settle` · `subs.set` 은 둘이 나눠 맡는다(로그 쪽은 앱).
+/// 페이지 앱이 받는 메시지 종류. `queue.settle` 은 둘이 나눠 맡는다(로그 쪽은 앱, 대기열 칸은 처리기).
 #[cfg(test)]
 pub const APP_TYPES: &[&str] = &[
     "ask.set",

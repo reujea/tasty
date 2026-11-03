@@ -38,7 +38,6 @@ pub fn log_state(c: &Convo) -> Value {
         "sys": c.sys.iter().enumerate()
             .map(|(i, n)| crate::sys_note::note_json(i, n))
             .collect::<Vec<_>>(),
-        "subs": crate::subagents::html(c),
     })
 }
 
@@ -62,12 +61,13 @@ pub fn script_html(c: &Convo, busy: bool) -> String {
         "log": log_state(c),
         "status": crate::statusline::render(c, busy),
         "ask": crate::prompts::card_state(c.needs_input.as_ref()),
+        "subs": crate::subagents::state(c),
         "labels": labels(),
     });
     // `<` 를 전부 `<` 로 — 이 값은 `<script>` 안에 그대로 실린다.
     let boot = state.to_string().replace('<', "\\u003c");
     format!(
-        "<style>.subs-host{{display:contents}}#statusbar{{flex-shrink:0}}</style><script>{PREACT}\n{HOOKS}\n{HTM}</script>\
+        "<style>#subpanelbar{{display:contents}}#statusbar{{flex-shrink:0}}</style><script>{PREACT}\n{HOOKS}\n{HTM}</script>\
          <script>window.__AS_STATE={boot};</script><script>{APP}</script>"
     )
 }
@@ -164,6 +164,29 @@ mod tests {
             crate::prompts::card_html(c.needs_input.as_ref()),
         )
         .expect("카드 쓰기");
+        let thread = |d: &str, finished: bool| crate::subagents::Thread {
+            description: d.into(),
+            agent_type: "Explore".into(),
+            finished,
+            prompt: "look <here>".into(),
+            answer: if finished {
+                "found".into()
+            } else {
+                String::new()
+            },
+            tools: 3,
+            last_tool: Some("Grep".into()),
+            started: Some(100),
+            updated: Some(130),
+        };
+        c.subs.view =
+            crate::subagents::View::Loaded(vec![thread("done one", true), thread("<run>", false)]);
+        c.subs.open = true;
+        std::fs::write(
+            format!("{path}.subs.html"),
+            crate::subagents::html(&c) + &crate::subagents::panel_html(&c),
+        )
+        .expect("하위 에이전트 쓰기");
         std::fs::write(&path, crate::session_surface::render(&c, false)).expect("문서 쓰기");
         std::fs::write(
             format!("{path}.status.html"),

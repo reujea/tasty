@@ -8,11 +8,13 @@
   var root = document.getElementById('log');
   var statusRoot = document.getElementById('statusbar');
   var askRoot = document.getElementById('askbar');
+  var panelRoot = document.getElementById('subpanelbar');
   if (!P || !Hk || !htm || !root) return;
   var html = htm.bind(P.h);
   var S = window.__AS_STATE || {};
   var L = S.labels || {};
-  var log = S.log || { turns: [], older: { archived: 0, items: [] }, sys: [], subs: '' };
+  var log = S.log || { turns: [], older: { archived: 0, items: [] }, sys: [] };
+  var subs = S.subs || { row: { hidden: true }, panel: { hidden: true, cards: [] } };
   var status = S.status || { lines: [] };
   var copied = null;
   var ask = S.ask || null, askError = null;
@@ -87,8 +89,24 @@
     return html`<div id="older" class="older" hidden=${o.archived === 0}><a class="more" href=${'#' + L.olderMark + '=' + (o.items.length + 1)} hidden=${remaining === 0}>${L.older} (<span class="n">${remaining}</span>)</a>${withDays(o.items, OlderTurn)}</div>`;
   }
 
+  // 하위 에이전트 — 줄은 로그 안, 패널은 문서 오른쪽. 카드는 data-i 를 key 로 써서 다시 그려도
+  // 같은 details 가 남는다 — 펼침과 스크롤이 그대로다.
+  function SubsRow() {
+    var r = subs.row;
+    return html`<div id="subs" class="older" hidden=${!!r.hidden}><a class="more" href=${'#' + r.mark + '=1'}>${r.label}</a></div>`;
+  }
+  function SubCard(props) {
+    var c = props.c, p = subs.panel;
+    return html`<details class=${'sa ' + c.cls} data-i=${String(c.i)}><summary><span class="sat"><span class="sas">${c.mark}</span><span class="sad" title=${c.desc}>${c.desc}</span></span><span class="sam">${c.meta}</span></summary><div class="sab">${p.promptLabel}</div><div class="sax">${c.prompt}</div><div class="sab">${p.answerLabel}</div>${c.answer ? html`<div class="sax">${c.answer}</div>` : html`<div class="sax none">${p.noAnswer}</div>`}</details>`;
+  }
+  function SubPanel() {
+    var p = subs.panel;
+    return html`<aside id="subpanel" hidden=${!!p.hidden}><div class="sph"><b>${p.title}</b><span class="cnt">${p.count}</span><a href=${'#' + p.reloadMark + '=1'} title=${p.reloadTitle}>↻</a><a href=${'#' + p.closeMark + '=1'} title=${p.closeTitle}>✕</a></div><div class="spl">${p.empty != null ? html`<div class="spe">${p.empty}</div>` : null}${(p.cards || []).map(function (c) { return html`<${SubCard} key=${c.i} c=${c} />`; })}</div></aside>`;
+  }
+  function drawPanel() { if (panelRoot) P.render(html`<${SubPanel} />`, panelRoot); }
+
   function Log() {
-    var out = [html`<${Older} key="older" />`, html`<div class="subs-host" key="subs" dangerouslySetInnerHTML=${{ __html: log.subs }}></div>`];
+    var out = [html`<${Older} key="older" />`, html`<${SubsRow} key="subs" />`];
     if (!log.turns.length) out.push(html`<p class="empty" key="empty">${L.empty}</p>`);
     var last = '';
     for (var i = 0; i <= log.turns.length; i++) {
@@ -224,15 +242,17 @@
         }
         return false;
       case 'subs.set':
-        log.subs = m.row;
+        subs = m.subs;
         draw(false);
-        return false;
+        drawPanel();
+        return true;
     }
     return false;
   }
 
-  window.__asApp = { apply: apply, state: log, status: function () { return status; } };
+  window.__asApp = { apply: apply, state: log, status: function () { return status; }, subs: function () { return subs; } };
   drawStatus();
   drawAsk();
+  drawPanel();
   draw(true);
 })();
