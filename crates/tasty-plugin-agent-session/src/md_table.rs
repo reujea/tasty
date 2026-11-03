@@ -172,16 +172,27 @@ mod tests {
     /// 답이 들어가는 메시지마다 표를 짓는다 — 하나라도 빠지면 그 길로 온 답만 표가 안 된다.
     #[test]
     fn every_answer_message_builds_tables() {
-        let handlers = crate::messages::script_html();
-        for t in ["'turn.settle':function", "'turn.auto':function"] {
-            let body = handlers.split(t).nth(1).expect(t);
-            let body = body.split("\n'").next().unwrap_or(body);
-            assert!(body.contains("tables(g)"), "{t} 가 표를 안 짓는다");
-        }
+        let app = include_str!("../assets/app.js");
+        assert!(
+            app.contains("if (window.tastyTables) window.tastyTables(g);"),
+            "답 요소에 표를 안 짓는다"
+        );
+        assert!(
+            app.contains(r#"<${Answer} cls="got" text=${t.got} />"#),
+            "답 턴이 표를 거치지 않는다"
+        );
+        assert!(
+            app.contains(r#"<${Answer} cls="err" text=${t.error} />"#),
+            "실패 턴이 표를 거치지 않는다"
+        );
+        assert!(
+            app.contains("<${Answer} cls=${t.error != null"),
+            "이전 대화가 표를 거치지 않는다"
+        );
         let page = include_str!("session_surface.rs");
         assert!(
             page.contains("h.push_str(&crate::md_table::script_html());"),
-            "처음 그리는 길"
+            "표 스크립트를 안 싣는다"
         );
     }
 }

@@ -68,7 +68,7 @@ pi 프로필은 `model` · `env` · `cwd` · `args` 와 `add_dirs` 만 쓴다(`p
 - 구조 트리의 leaf: `SurfaceDescriptor`(kind `agent_session`). surface meta `agent-session-id` 가 이 탭에 이어진 세션 id 다.
 - 실행 자원: claude 자식 프로세스는 plugin 프로세스가 띄우고 쥔다. plugin 이 내려가면 자식도 내린다.
 - 세션 기록: `$TASTY_PLUGIN_DATA_DIR/sessions.json` — 세션 id · 프로필 이름 · claude 세션 id(재개 좌표) · cwd · 모델 · 권한 모드 · 추가 폴더.
-- View 상태: 턴 기록과 입력 중인 글은 plugin 이 그린 webview 문서 안에 있다. 증분 갱신은 `webview.post_message` 로 보내는 메시지(상태줄 · 진행 표시 · 대기열 · 턴 답 · 하위 에이전트 패널 등 13종)로 하고, 문서에 한 번 실린 처리기가 `type` 에 맞춰 그 자리만 고친다. 문서 전체 교체는 `webview.set_url` 로 하며, 그때는 그 시점 상태가 문서에 다 들어간다.
+- View 상태: 대화 로그(턴 · 이전 대화 · 시스템 줄 · 하위 에이전트 줄)는 페이지 앱이 그린다. plugin 은 문서에 상태 JSON 과 내장 Preact · htm(출처 · 라이선스는 plugin 의 `assets/NOTICE.md`)을 싣고, 앱이 그 상태로 컴포넌트를 그린다. 이후 변화는 `webview.post_message` 메시지로 오고, 로그 메시지(턴 답 · 늦어짐 · 이어 간 턴 · 자르기 · 시스템 줄 · 보낸 턴)는 앱의 store 를 바꿔 다시 그리며 나머지(상태줄 · 진행 표시 · 대기열 칸 · 질문 카드 · 안내 줄)는 문서의 처리기가 그 자리를 고친다. 답 글은 텍스트로만 넣고 마크다운 표는 그 요소 안에서 짓는다. 시각(`[HH:MM:ss]` · 날짜 줄)은 앱이 webview 의 지역 시간대로 그린다. 문서 전체 교체는 `webview.set_url` 로 하며, 그때는 그 시점 상태가 문서에 다 들어간다.
 
 ## 생성·갱신·종료
 

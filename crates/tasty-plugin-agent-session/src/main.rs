@@ -31,6 +31,7 @@ mod budget;
 mod cache_watch;
 mod catch_up;
 mod clear;
+mod client;
 mod commands;
 mod copy_from;
 mod folder_pick;

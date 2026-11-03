@@ -175,7 +175,9 @@ mod tests {
         assert_eq!(s["sent"], "</script>");
         assert_eq!(s["staged"], 1);
         let page = crate::messages::script_html();
-        assert!(page.contains("d.textContent=v") && page.contains("a.textContent=m.sent"));
+        assert!(page.contains("d.textContent=v"));
+        // 보낸 턴은 앱이 그린다 — 글은 자식 텍스트라 Preact 가 이스케이프한다.
+        assert!(include_str!("../assets/app.js").contains("${auto ? L.auto : t.sent}</div>"));
     }
 
     #[test]

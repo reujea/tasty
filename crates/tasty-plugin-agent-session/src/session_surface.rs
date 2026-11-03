@@ -65,7 +65,7 @@ const REFRESH_MARK: &str = "agent-refresh";
 const STOP_MARK: &str = "agent-stop";
 
 /// 보관된 이전 대화를 펼친다 — 한 번 누를 때마다 [`crate::turn_archive::OLDER_PAGE`] 개씩.
-const OLDER_MARK: &str = "agent-older";
+pub(crate) const OLDER_MARK: &str = "agent-older";
 
 /// 시작 폼이 보여 줄 기존 세션 하나.
 #[derive(Clone)]
@@ -372,41 +372,6 @@ pub fn parse_older(url: &str) -> bool {
         return false;
     };
     has_mark(&q.split('&').collect::<Vec<_>>(), OLDER_MARK)
-}
-
-/// 보관된 이전 대화 줄 — `#log` 의 맨 위에 두되 `.turn` 이 아니다(턴 자리를 세는 스크립트가
-/// `.turn` 만 센다). 펼친 턴은 읽기 전용으로 그 안에 그린다.
-fn older_html(convo: &Convo) -> String {
-    let mut h = String::new();
-    let remaining = convo.archived.saturating_sub(convo.older.len());
-    // `String` 쓰기는 실패하지 않는다(이 파일의 다른 `write!` 와 같은 축).
-    h.push_str(&format!(
-        r#"<div id="older" class="older"{}>"#,
-        if convo.archived == 0 { " hidden" } else { "" }
-    ));
-    // 링크는 맨 위 — 펼친 턴은 그 아래에 오래된 순으로 붙는다. **아직 안 펼친 수**를 싣고,
-    // 다 펼쳤으면 숨긴다(남은 것이 없는데 링크가 있으면 더 있는 줄 안다 — 실측 2026-10-16).
-    // 위와 같은 축 — `String` 쓰기는 실패하지 않는다.
-    h.push_str(&format!(
-        r##"<a class="more" href="#{OLDER_MARK}={n}"{hidden}>{label} (<span class="n">{remaining}</span>)</a>"##,
-        n = convo.older.len() + 1,
-        hidden = if remaining == 0 { " hidden" } else { "" },
-        label = escape(&crate::i18n::t("sup.chat.older_link")),
-    ));
-    for t in &convo.older {
-        let body = match &t.error {
-            Some(e) => format!(r#"<div class="err">{}</div>"#, escape(e)),
-            None => format!(r#"<div class="got">{}</div>"#, escape(&t.got)),
-        };
-        // 위와 같은 축 — `String` 쓰기는 실패하지 않는다.
-        h.push_str(&format!(
-            r#"<div{} class="oturn"><div class="sent">{}</div>{body}</div>"#,
-            crate::turn_time::attr(t.at),
-            escape(&t.sent)
-        ));
-    }
-    h.push_str("</div>");
-    h
 }
 
 /// **도는 턴을 멈춰 달라는 요청인가.**
@@ -734,69 +699,7 @@ pub fn render(convo: &Convo, busy: bool) -> String {
 <div id="log">
 "#,
     );
-    h.push_str(&older_html(convo));
-    h.push_str(&crate::subagents::html(convo));
-
-    if convo.turns.is_empty() {
-        // `String` 쓰기는 실패하지 않는다(이 파일의 다른 `write!` 와 같은 축).
-        h.push_str(&format!(
-            r#"<p class="empty">{}</p>"#,
-            crate::i18n::t("sup.chat.empty")
-        ));
-    }
-    for (i, t) in convo.turns.iter().enumerate() {
-        h.push_str(&crate::sys_note::html_at(convo, i));
-        // `String` 에 쓰는 `write!` 는 실패할 수 없다(`fmt::Error` 는 포매터
-        // 구현이 내는 것이고 `String` 은 안 낸다). 이 루프의 셋 다 같은 축이다.
-        h.push_str(&format!(
-            r#"<div{} class="turn{}"><div class="sent{}">{}</div>"#,
-            crate::turn_time::attr(t.at),
-            if t.pending { " pending" } else { "" },
-            // 보낸 말이 없는 턴 — 에이전트가 스스로 이어 간 것이다(`stream` 모듈).
-            if t.sent.is_empty() { " auto" } else { "" },
-            if t.sent.is_empty() {
-                escape(&crate::i18n::t("sup.chat.auto_turn"))
-            } else {
-                escape(&t.sent)
-            }
-        ));
-        match &t.error {
-            // 실패를 조용히 삼키지 않는다 — 답이 안 온 것과 실패한 것은 다르다.
-            Some(e) => {
-                // 위와 같은 축 — `String` 쓰기는 실패하지 않는다.
-                h.push_str(&format!(r#"<div class="err">{}</div>"#, escape(e)));
-            }
-            // 사용자가 멈춘 턴 — 실패가 아니다(`finish_turn`).
-            None if convo.stopped.contains(&i) => {
-                // 위와 같은 축 — `String` 쓰기는 실패하지 않는다.
-                h.push_str(&format!(
-                    r#"<div class="got stopped">{}</div>"#,
-                    escape(&crate::i18n::t("sup.chat.stopped"))
-                ));
-            }
-            //  아직 답을 기다린다 — **문서를 다시 실어도** 진행 표시가
-            // 남아야 한다. 스크립트가 그린 것은 재적재에 사라지므로,
-            // 서버가 같은 모양을 내야 이어진다.
-            None if t.pending => {
-                let key = if convo.overdue.contains(&i) {
-                    "sup.chat.overdue"
-                } else {
-                    "sup.chat.thinking"
-                };
-                // `String` 쓰기는 실패하지 않는다(이 파일의 다른 `write!` 와 같은 축).
-                h.push_str(&format!(
-                    r#"<div class="got"><span class="spin"></span><span class="think">{}…</span></div>"#,
-                    escape(&crate::i18n::t(key))
-                ));
-            }
-            None => {
-                // 위와 같은 축 — `String` 쓰기는 실패하지 않는다.
-                h.push_str(&format!(r#"<div class="got">{}</div>"#, escape(&t.got)));
-            }
-        }
-        h.push_str("</div>");
-    }
-    h.push_str(&crate::sys_note::html_at(convo, convo.turns.len()));
+    // 로그는 페이지 앱(`client`)이 상태 JSON 으로 그린다.
     h.push_str("</div>");
     h.push_str(&crate::activity::row_html());
     // 세션이 기다리는 물음(권한 확인 · 질문) — 답하는 카드. 없으면 숨긴 자리만 둔다(`prompts`).
@@ -1036,7 +939,8 @@ if(log)log.scrollTop=log.scrollHeight;
     h.push_str(&crate::md_table::script_html());
     h.push_str(&crate::commands::script_html(convo.agent_kind.as_deref()));
     h.push_str(&crate::statusline::script_html());
-    h.push_str(crate::turn_time::script_html());
+    h.push_str(crate::turn_time::style_html());
+    h.push_str(&crate::client::script_html(convo));
     h
 }
 
@@ -1939,7 +1843,10 @@ mod tests {
         };
         let h = render(&c, false);
         assert!(!h.contains("<script>alert"), "태그가 그대로 들어갔다");
-        assert!(h.contains("&lt;script&gt;"), "이스케이프가 안 됐다");
+        assert!(
+            h.contains(r"\u003cscript>alert(1)"),
+            "상태 JSON 이 `<` 를 안 바꿨다"
+        );
     }
 
     /// **브라우저가 실제로 만든 URL** 을 파서가 읽나 (0.1.16 회귀).
@@ -2005,12 +1912,15 @@ mod tests {
         assert!(h.contains(r#"id="log""#), "대화 걸이가 없다");
         // 진행 중 턴은 plugin 이 판정한 뒤 스크립트로 붙인다(`send_queue`) — 그 모양을 본다.
         let s = crate::send_queue::settle_msg(Some(1), &[], Some("x"));
-        let page = crate::messages::script_html();
+        let page = include_str!("../assets/app.js");
         assert!(
-            page.contains("d.className='turn pending'"),
+            page.contains("'turn' + (t.pending ? ' pending' : '')"),
             "진행 중 턴의 class 가 없다"
         );
-        assert!(page.contains("sp.className='spin'"), "진행 표시가 없다");
+        assert!(
+            page.contains(r#"<span class="spin"></span>"#),
+            "진행 표시가 없다"
+        );
         // 문구는 **번역**돼야 한다 — 박아 두면 영어 로케일에서 한국어가 뜬다.
         assert_eq!(
             s["thinking"],
@@ -2114,19 +2024,9 @@ mod tests {
             session_id: Some("s1".into()),
             ..Default::default()
         };
-        assert!(render(&c, false).contains(r#"<div id="older" class="older" hidden>"#));
+        assert_eq!(crate::client::log_state(&c)["older"]["archived"], 0);
         c.archived = 3;
-        let h = render(&c, false);
-        assert!(
-            h.contains(r#"<div id="older" class="older">"#),
-            "보관이 있는데 숨었다"
-        );
-        assert!(
-            h.contains(r#"<span class="n">3</span>"#),
-            "남은 수가 틀리다"
-        );
-        assert!(!h.contains(r##"class="more" href="#agent-older=1" hidden"##));
-        c.older = (0..3)
+        c.older = (0..2)
             .map(|i| Turn {
                 sent: format!("old {i}"),
                 got: String::new(),
@@ -2135,17 +2035,15 @@ mod tests {
                 error: None,
             })
             .collect();
-        let h = render(&c, false);
-        assert!(h.contains(r#"<span class="n">0</span>"#));
-        assert!(
-            h.contains(r##"href="#agent-older=4" hidden>"##),
-            "다 펼쳤는데 링크가 보인다"
-        );
-        assert!(
-            h.contains(".older .more[hidden]{display:none}"),
-            "hidden 이 CSS 에 진다"
-        );
-        assert_eq!(h.matches(r#"<div class="oturn">"#).count(), 3);
+        let st = crate::client::log_state(&c);
+        assert_eq!(st["older"]["archived"], 3);
+        assert_eq!(st["older"]["items"].as_array().map(Vec::len), Some(2));
+        // 숨김 · 남은 수 · 다음 번호는 앱이 그 값으로 낸다(jsdom 검사).
+        let app = include_str!("../assets/app.js");
+        assert!(app.contains("hidden=${o.archived === 0}"));
+        assert!(app.contains("remaining = Math.max(0, o.archived - o.items.length)"));
+        assert!(app.contains("hidden=${remaining === 0}"));
+        assert!(render(&c, false).contains(".older .more[hidden]{display:none}"));
     }
 
     /// 중지는 단추 링크(`#agent-stop=<n>`)로 온다 — 보내기·새로고침과 갈린다.
@@ -2202,7 +2100,9 @@ mod tests {
             "바깥 턴에 안 보인다"
         );
         // 그 두 신호를 실제로 만드는 쪽과 이름이 같아야 한다.
-        assert!(crate::messages::script_html().contains("d.className='turn pending'"));
+        assert!(
+            include_str!("../assets/app.js").contains("'turn' + (t.pending ? ' pending' : '')")
+        );
         assert_eq!(crate::activity::show_msg(true)["type"], "activity.show");
     }
 
@@ -2237,14 +2137,16 @@ mod tests {
             "친 말을 textContent 로 안 넣는다 — 입력이 HTML 로 실행될 수 있다"
         );
         let s = crate::messages::script_html();
+        let app = include_str!("../assets/app.js");
         assert!(
-            s.contains("a.textContent=m.sent") && s.contains("d.textContent=v"),
-            "보낸 말·쌓인 말을 textContent 로 안 넣는다"
+            app.contains("${auto ? L.auto : t.sent}</div>") && s.contains("d.textContent=v"),
+            "보낸 말·쌓인 말을 텍스트로 안 넣는다"
         );
-        // 점 셋은 우리가 만든 상수 마크업이라 `innerHTML` 이어도 된다.
-        // 다만 **사용자 값이 그 경로에 섞이면** 안 된다.
+        // 사용자 값이 HTML 로 해석되는 경로가 없어야 한다.
         assert!(
-            !s.contains("innerHTML=m.sent") && !s.contains("innerHTML=v"),
+            !s.contains("innerHTML=m.sent")
+                && !s.contains("innerHTML=v")
+                && !app.contains("innerHTML"),
             "사용자 값이 innerHTML 로 들어간다"
         );
     }
@@ -2279,22 +2181,22 @@ mod tests {
             ok,
             serde_json::json!({ "type": "turn.settle", "at": 2, "cls": "got", "text": "반가워" })
         );
-        let page = crate::messages::script_html();
+        let page = include_str!("../assets/app.js");
         // 자리를 index 로 찾는다 — 마지막 턴을 고치면 답이 엉뚱한 질문에 붙는다.
         assert!(
-            page.contains("querySelectorAll(':scope > .turn')[at]"),
+            page.contains("t = log.turns[m.at];"),
             "자리를 index 로 안 찾는다"
         );
         //  **문서를 다시 싣는 흔적이 없어야 한다.**
         assert!(!page.contains("document.write"), "문서를 다시 쓴다");
         // 텍스트는 textContent 로 — 답에 든 태그가 실행되면 안 된다.
         assert!(
-            page.contains("g.textContent=m.text"),
+            page.contains("g.textContent = props.text;"),
             "답을 textContent 로 안 넣는다"
         );
         // 대기 표시를 지운다.
         assert!(
-            page.contains("t.className='turn'"),
+            page.contains("t.pending = false;"),
             "대기 class 를 안 지운다"
         );
     }
@@ -2391,13 +2293,21 @@ mod tests {
         //  **낱말이 아니라 속성 자리를 본다.** 스크립트가 같은 낱말을
         // 늘 담고 있어, 문자열만 세면 어느 쪽이든 통과한다(이 시험을
         // 처음 그렇게 적었다가 헛통과했다 — `disabled` 때와 같은 함정).
-        let h = render(&c, false);
-        assert!(
-            h.contains(r#"class="turn pending">"#),
+        let st = crate::client::log_state(&c);
+        assert_eq!(
+            st["turns"][0]["pending"], true,
             "다시 실으니 대기 표시가 사라졌다"
         );
-        assert!(h.contains(r#"class="spin""#), "진행 표시가 없다");
-        assert!(h.contains("안녕"), "보낸 말이 사라졌다");
+        assert_eq!(st["turns"][0]["sent"], "안녕", "보낸 말이 사라졌다");
+        let app = include_str!("../assets/app.js");
+        assert!(
+            app.contains(r#"if (t.pending) {"#) && app.contains(r#"<span class="spin"></span>"#),
+            "진행 표시가 없다"
+        );
+        assert!(
+            render(&c, false).contains(r#""pending":true"#),
+            "문서 상태에 대기가 안 실렸다"
+        );
 
         // 답이 오면 그 자리가 **평범한 턴**이 된다.
         finish_turn(&mut c, 0, Ok("반가워".into()));

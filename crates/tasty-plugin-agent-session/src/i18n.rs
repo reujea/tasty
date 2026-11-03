@@ -186,6 +186,7 @@ mod tests {
         ("cache_watch.rs", include_str!("cache_watch.rs")),
         ("catch_up.rs", include_str!("catch_up.rs")),
         ("clear.rs", include_str!("clear.rs")),
+        ("client.rs", include_str!("client.rs")),
         ("commands.rs", include_str!("commands.rs")),
         ("copy_from.rs", include_str!("copy_from.rs")),
         ("folder_pick.rs", include_str!("folder_pick.rs")),

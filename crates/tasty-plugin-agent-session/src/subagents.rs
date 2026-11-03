@@ -897,7 +897,7 @@ mod tests {
         assert!(main.contains("subagents::click("));
         let surface = include_str!("session_surface.rs");
         let render = &surface[surface.find("fn render(").unwrap()..];
-        assert!(render.contains("crate::subagents::html(convo)"));
+        assert!(include_str!("client.rs").contains("crate::subagents::html(c)"));
         assert!(render.contains("crate::subagents::STYLE"));
         assert!(render.contains("crate::subagents::panel_html(convo)"));
         let stream = shipped(include_str!("stream.rs"));

@@ -15,8 +15,6 @@ pub fn script_html() -> &'static str {
 const SCRIPT: &str = r#"<script>(function(){
 function byId(i){return document.getElementById(i);}
 function swap(el,html){if(el)el.outerHTML=html;}
-function turnAt(at){var log=byId('log');if(!log)return null;return log.querySelectorAll(':scope > .turn')[at]||null;}
-function tables(g){if(window.tastyTables)tastyTables(g);}
 var H={
 'status.set':function(m){swap(document.querySelector('.status'),m.html);if(window.tastyTimes)tastyTimes();},
 'status.copied':function(m){var c=document.querySelector('.status .'+m.cls);if(!c)return;var n=document.createElement('span');n.className='ok';n.textContent=' '+m.text;c.after(n);setTimeout(function(){n.remove();},1500);},
@@ -25,7 +23,7 @@ var H={
 'ask.set':function(m){swap(byId('ask'),m.html);},
 'ask.error':function(m){var a=byId('ask');if(!a)return;var e=a.querySelector('.err')||a.appendChild(document.createElement('div'));e.className='err';e.textContent=m.text;},
 'queue.settle':function(m){
-var q=byId('queue'),log=byId('log');
+var q=byId('queue');
 if(q){
 if(m.staged!=null){var e=q.querySelector('.q.staged[data-n="'+m.staged+'"]');if(e)e.remove();}
 Array.prototype.slice.call(q.querySelectorAll('.q:not(.staged)')).forEach(function(e){e.remove();});
@@ -33,35 +31,8 @@ var first=q.querySelector('.q.staged');
 m.queued.forEach(function(v){var d=document.createElement('div');d.className='q';d.textContent=v;q.insertBefore(d,first);});
 q.hidden=!q.querySelector('.q');
 }
-if(m.sent!=null&&log){
-var em=log.querySelector('.empty');if(em)em.remove();
-var act=byId('act');if(act)act.hidden=true;
-var d=document.createElement('div');d.className='turn pending';
-var a=document.createElement('div');a.className='sent';a.textContent=m.sent;
-var g=document.createElement('div');g.className='got';
-var sp=document.createElement('span');sp.className='spin';
-var th=document.createElement('span');th.className='think';th.textContent=m.thinking;
-g.appendChild(sp);g.appendChild(th);
-d.appendChild(a);d.appendChild(g);log.appendChild(d);
-log.scrollTop=log.scrollHeight;
-}},
-'turn.settle':function(m){var t=turnAt(m.at);if(!t)return;t.className='turn';var g=t.querySelector('.got')||t.querySelector('.err');if(!g)return;g.className=m.cls;g.textContent=m.text;tables(g);},
-'turn.overdue':function(m){var t=turnAt(m.at);if(!t)return;var k=t.querySelector('.think');if(k)k.textContent=m.text;},
-'turn.auto':function(m){
-var log=byId('log');if(!log)return;
-var e=log.querySelector('.empty');if(e)e.remove();
-var near=log.scrollHeight-log.scrollTop-log.clientHeight<48;
-var d=document.createElement('div');d.className='turn';
-var s=document.createElement('div');s.className='sent auto';s.textContent=m.label;
-var g=document.createElement('div');g.className=m.cls;g.textContent=m.text;
-tables(g);
-d.appendChild(s);d.appendChild(g);log.appendChild(d);
-if(near)log.scrollTop=log.scrollHeight;},
-'turns.trim':function(m){
-var log=byId('log');
-if(log){var ts=log.querySelectorAll(':scope > .turn');for(var i=0;i<m.cut&&i<ts.length;i++)ts[i].remove();}
-var o=byId('older');
-if(o){o.hidden=m.archived===0;var a=o.querySelector('.more');if(a)a.hidden=m.remaining===0;var c=o.querySelector('.n');if(c)c.textContent=String(m.remaining);}},
+if(m.sent!=null){var act=byId('act');if(act)act.hidden=true;}
+},
 'subs.set':function(m){
 swap(byId('subs'),m.row);
 var p=byId('subpanel');if(!p)return;
@@ -70,15 +41,11 @@ var l=p.querySelector('.spl'),y=l?l.scrollTop:0;p.outerHTML=m.panel;
 p=byId('subpanel');if(!p)return;
 p.querySelectorAll('details.sa').forEach(function(d){if(d.dataset.i in o)d.open=o[d.dataset.i];});
 l=p.querySelector('.spl');if(l)l.scrollTop=y;},
-'sys.line':function(m){
-var l=byId('log');if(!l)return;
-var t=document.createElement('div');t.innerHTML=m.html;var e=t.firstChild;
-var o=byId('sys'+m.i);if(o){o.replaceWith(e);}else{l.appendChild(e);l.scrollTop=l.scrollHeight;}}
 };
-window.addEventListener('tasty:message',function(e){var m=e.detail;var h=m&&H[m.type];if(h)h(m);});
+window.addEventListener('tasty:message',function(e){var m=e.detail;if(!m)return;if(window.__asApp&&window.__asApp.apply(m))return;var h=H[m.type];if(h)h(m);});
 })();</script>"#;
 
-/// 처리기가 아는 메시지 종류 — 보내는 쪽이 이 밖의 이름을 쓰면 시험이 잡는다.
+/// 이 처리기 표가 받는 메시지 종류 — 대화 로그의 메시지는 페이지 앱(`client`)이 먼저 받는다.
 #[cfg(test)]
 pub const TYPES: &[&str] = &[
     "status.set",
@@ -88,12 +55,19 @@ pub const TYPES: &[&str] = &[
     "ask.set",
     "ask.error",
     "queue.settle",
+    "subs.set",
+];
+
+/// 페이지 앱이 받는 메시지 종류. `queue.settle` · `subs.set` 은 둘이 나눠 맡는다(로그 쪽은 앱).
+#[cfg(test)]
+pub const APP_TYPES: &[&str] = &[
     "turn.settle",
     "turn.overdue",
     "turn.auto",
     "turns.trim",
-    "subs.set",
     "sys.line",
+    "queue.settle",
+    "subs.set",
 ];
 
 #[cfg(test)]
@@ -113,11 +87,26 @@ mod tests {
         assert_eq!(SCRIPT.matches("':function(m)").count(), TYPES.len());
     }
 
-    /// 처리기는 받은 글을 HTML 로 해석하지 않는다 — `html` 필드만 조각으로 넣는다.
+    /// 앱이 받는다고 한 종류는 앱의 `apply` 에 갈래가 있다.
+    #[test]
+    fn every_app_type_has_a_case_in_the_app() {
+        let app = include_str!("../assets/app.js");
+        for t in APP_TYPES {
+            assert!(
+                app.contains(&format!("case '{t}':")),
+                "{t} 갈래가 앱에 없다"
+            );
+        }
+        assert!(
+            SCRIPT.contains("window.__asApp.apply(m)"),
+            "앱이 먼저 받지 않는다"
+        );
+    }
+
+    /// 처리기는 받은 글을 HTML 로 해석하지 않는다.
     #[test]
     fn text_fields_are_set_as_text() {
         assert!(!SCRIPT.contains("innerHTML=m.text"));
         assert!(!SCRIPT.contains("innerHTML=m.sent"));
-        assert!(SCRIPT.contains("innerHTML=m.html"));
     }
 }

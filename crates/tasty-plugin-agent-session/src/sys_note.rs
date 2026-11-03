@@ -79,28 +79,16 @@ fn class_and_status(state: &State) -> (&'static str, String) {
     }
 }
 
-fn line_html(i: usize, n: &Note) -> String {
+/// 줄 하나 — 페이지 앱이 그리는 값. 상태 문구는 로케일을 따라 여기서 만든다.
+pub fn note_json(i: usize, n: &Note) -> serde_json::Value {
     let (cls, st) = class_and_status(&n.state);
-    format!(
-        r#"<div class="sys{cls}" id="sys{i}">{}<span class="st">{}</span></div>"#,
-        crate::session_surface::escape(&n.text),
-        crate::session_surface::escape(&st),
-    )
-}
-
-/// 턴 `at` 자리(그 턴 앞)에 올 줄들 — 렌더가 턴마다 부르고, 끝에 `turns.len()` 로 한 번 더 부른다.
-pub fn html_at(c: &Convo, at: usize) -> String {
-    let mut h = String::new();
-    for (i, n) in c.sys.iter().enumerate().filter(|(_, n)| n.at == at) {
-        h.push_str(&line_html(i, n));
-    }
-    h
+    serde_json::json!({ "id": i, "at": n.at, "cls": cls, "text": n.text, "st": st })
 }
 
 /// 줄 하나를 문서에 넣거나 고친다 — 문서를 다시 싣지 않는다.
 pub fn message(c: &Convo, i: usize) -> Option<serde_json::Value> {
     let n = c.sys.get(i)?;
-    Some(serde_json::json!({ "type": "sys.line", "i": i, "html": line_html(i, n) }))
+    Some(serde_json::json!({ "type": "sys.line", "note": note_json(i, n) }))
 }
 
 #[cfg(test)]
@@ -126,10 +114,18 @@ mod tests {
         };
         let i = open(&mut c, compact_text(Mode::Idle));
         assert_eq!(c.sys[i].at, 2);
-        assert!(html_at(&c, 2).contains("[system]"), "{}", html_at(&c, 2));
-        assert!(html_at(&c, 1).is_empty());
+        let n = note_json(i, &c.sys[i]);
+        assert_eq!(n["at"], 2);
+        assert!(
+            n["text"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("[system]"),
+            "{n}"
+        );
+        assert_eq!(n["cls"], "");
         assert_eq!(settle(&mut c, State::Done), Some(i));
-        assert!(html_at(&c, 2).contains("sys done"));
+        assert_eq!(note_json(i, &c.sys[i])["cls"], " done");
         // 도는 줄이 없으면 아무것도 안 끝낸다.
         assert_eq!(settle(&mut c, State::Done), None);
     }
@@ -172,9 +168,15 @@ mod tests {
         let i = open(&mut c, "<b>".into());
         settle(&mut c, State::Failed("</script>".into()));
         let s = message(&c, i).expect("message");
-        let html = s["html"].as_str().unwrap_or_default();
-        assert!(!html.contains("</script>"), "{html}");
-        assert!(html.contains("sys failed"));
+        assert_eq!(s["type"], "sys.line");
+        assert_eq!(s["note"]["text"], "<b>", "원문 그대로 — 앱이 글로 넣는다");
+        assert_eq!(s["note"]["cls"], " failed");
+        assert!(
+            s["note"]["st"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("</script>")
+        );
         assert!(message(&c, i + 1).is_none());
     }
 
@@ -182,9 +184,8 @@ mod tests {
     fn the_lines_are_drawn_opened_and_settled_here() {
         // 배선 — 렌더가 그리고, compact 를 보낼 때 열고, 끝에서 닫고, 비우기 · 내리기가 따라온다.
         let src = |p: &str| std::fs::read_to_string(p).expect(p);
-        let surface = src("src/session_surface.rs");
-        assert!(surface.contains("crate::sys_note::html_at(convo, i)"));
-        assert!(surface.contains("crate::sys_note::html_at(convo, convo.turns.len())"));
+        assert!(src("src/client.rs").contains("crate::sys_note::note_json(i, n)"));
+        assert!(src("assets/app.js").contains("if (n.at === i)"));
         let sync = src("src/sync_compact.rs");
         assert!(sync.contains("crate::sys_note::open(c, crate::sys_note::compact_text(mode))"));
         assert!(sync.contains("crate::sys_note::settle(c, crate::sys_note::State::Done)"));

@@ -422,8 +422,8 @@ pub(crate) mod tests {
             trim_msg(3, 20, 15),
             serde_json::json!({ "type": "turns.trim", "cut": 3, "archived": 20, "remaining": 15 })
         );
-        let page = crate::messages::script_html();
-        assert!(page.contains("i<m.cut") && page.contains("o.hidden=m.archived===0"));
-        assert!(page.contains("a.hidden=m.remaining===0"));
+        let app = include_str!("../assets/app.js");
+        assert!(app.contains("log.turns.splice(0, m.cut);"));
+        assert!(app.contains("log.older.archived = m.archived;"));
     }
 }
