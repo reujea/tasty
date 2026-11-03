@@ -23,10 +23,10 @@
 //! consumer-contract · n70). 칸이 없으면 프로세스가 없거나 못 잰 것이라 그리지 않는다 —
 //! 옛 값을 남기면 재사용된 pid 를 그 세션으로 읽는다.
 
-use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
+use tasty_plugin_agent_common::tail::{TailPoll, TailState};
 
 /// 폴러가 실어 보낼 세션 행 — 상태줄에 쓰는 칸만.
 pub fn rows_json(rows: &[crate::supervisor::SessionRow]) -> Value {
@@ -147,7 +147,7 @@ fn cached_name(path: &Path) -> Option<String> {
 #[derive(Debug)]
 pub struct NameWatch {
     path: PathBuf,
-    offset: u64,
+    reader: TailState,
     custom: Option<String>,
     agent: Option<String>,
     /// 마지막 assistant 호출의 컨텍스트(입력 + 캐시 읽기 + 캐시 쓰기 + 출력) — 원문 `result` 줄을 놓친
@@ -159,7 +159,7 @@ impl NameWatch {
     pub fn new(path: PathBuf) -> Self {
         NameWatch {
             path,
-            offset: 0,
+            reader: TailState::default(),
             custom: None,
             agent: None,
             context: None,
@@ -190,24 +190,24 @@ impl NameWatch {
     }
 
     fn read_new(&mut self) -> std::io::Result<()> {
-        let mut f = std::fs::File::open(&self.path)?;
-        if f.metadata()?.len() < self.offset {
-            self.offset = 0;
-            self.custom = None;
-            self.agent = None;
-            self.context = None;
-        }
-        f.seek(SeekFrom::Start(self.offset))?;
-        let mut r = BufReader::new(f);
-        let mut line = Vec::new();
+        // 한 번에 읽는 양에 상한이 있어, 새 줄이 더 없을 때까지 이어 읽는다.
         loop {
-            line.clear();
-            let n = r.read_until(b'\n', &mut line)?;
-            if n == 0 || line.last() != Some(&b'\n') {
-                return Ok(());
+            match self.reader.poll(&self.path)? {
+                TailPoll::Missing => return Ok(()),
+                TailPoll::Lines { lines, resynced } => {
+                    if resynced {
+                        self.custom = None;
+                        self.agent = None;
+                        self.context = None;
+                    }
+                    if lines.is_empty() {
+                        return Ok(());
+                    }
+                    for line in &lines {
+                        self.note(line.as_bytes());
+                    }
+                }
             }
-            self.offset += n as u64;
-            self.note(&line);
         }
     }
 
@@ -333,6 +333,16 @@ mod tests {
             .expect("열기");
         writeln!(f, "{CUSTOM}").expect("쓰기");
         assert_eq!(w.catch_up().as_deref(), Some("renamed"));
+    }
+
+    /// 기록이 짧은 파일로 바뀌면 옛 파일에서 읽은 이름을 버리고 처음부터 다시 읽는다.
+    #[test]
+    fn a_replaced_transcript_forgets_the_old_names() {
+        let (_d, p) = transcript(&[CUSTOM, TALK]);
+        let mut w = NameWatch::new(p.clone());
+        assert_eq!(w.catch_up().as_deref(), Some("renamed"));
+        std::fs::write(&p, format!("{AGENT}\n")).expect("쓰기");
+        assert_eq!(w.catch_up().as_deref(), Some("agent-supervisor-18"));
     }
 
     /// 줄바꿈이 아직 안 온 꼬리는 미룬다 — 반쪽 줄을 읽고 지나치면 그 이름을 영영 놓친다.

@@ -23,9 +23,9 @@
 //! 글이 지워진다. 갈아 끼울 때 사람이 펼친 카드와 스크롤 자리는 스크립트가 옮겨 심는다.
 
 use std::collections::HashMap;
-use std::io::{Read as _, Seek as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use tasty_plugin_agent_common::tail::{TailPoll, TailState};
 
 use serde_json::Value;
 
@@ -68,11 +68,10 @@ pub struct Thread {
 }
 
 /// 기록 파일 하나를 어디까지 읽었나.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 struct Tail {
-    offset: u64,
-    /// 아직 줄바꿈이 안 온 마지막 조각 — 쓰는 도중에 읽으면 줄이 반만 있다.
-    partial: String,
+    /// 덧붙은 줄만 읽는다 — 쓰는 도중의 반쪽 줄은 다음으로 미루고, 파일이 바뀌면 처음부터다.
+    reader: TailState,
     thread: Thread,
     prompt_seen: bool,
 }
@@ -261,39 +260,34 @@ fn read_tail(jsonl: &Path, tail: &mut Tail) {
     tail.thread.agent_type = s("agentType");
     tail.thread.finished = meta.get("finished").and_then(Value::as_bool) == Some(true);
 
-    let len = std::fs::metadata(jsonl).map(|m| m.len()).unwrap_or(0);
-    if len < tail.offset {
-        // 줄어들었다 — 다른 파일로 바뀌었다. 처음부터.
-        *tail = Tail {
-            thread: tail.thread.clone(),
-            ..Tail::default()
-        };
-        tail.thread.prompt.clear();
-        tail.thread.answer.clear();
-        tail.thread.tools = 0;
-        tail.thread.last_tool = None;
-        tail.thread.started = None;
-        tail.thread.updated = None;
+    loop {
+        match tail.reader.poll(jsonl) {
+            Ok(TailPoll::Missing) => return,
+            Ok(TailPoll::Lines { lines, resynced }) => {
+                if resynced {
+                    // 다른 파일로 바뀌었다 — 처음부터 다시 센다.
+                    tail.prompt_seen = false;
+                    let t = &mut tail.thread;
+                    t.prompt.clear();
+                    t.answer.clear();
+                    t.tools = 0;
+                    t.last_tool = None;
+                    t.started = None;
+                    t.updated = None;
+                }
+                if lines.is_empty() {
+                    return;
+                }
+                for line in &lines {
+                    apply_line(tail, line);
+                }
+            }
+            Err(e) => {
+                tracing::warn!("[agent_session] 하위 에이전트 기록을 못 읽었다 {jsonl:?}: {e}");
+                return;
+            }
+        }
     }
-    let mut buf = String::new();
-    let read = std::fs::File::open(jsonl).and_then(|mut f| {
-        f.seek(std::io::SeekFrom::Start(tail.offset))?;
-        f.read_to_string(&mut buf)
-    });
-    if let Err(e) = read {
-        tracing::warn!("[agent_session] 하위 에이전트 기록을 못 읽었다 {jsonl:?}: {e}");
-        return;
-    }
-    tail.offset += buf.len() as u64;
-    let text = std::mem::take(&mut tail.partial) + &buf;
-    let (whole, rest) = match text.rfind('\n') {
-        Some(i) => (&text[..=i], &text[i + 1..]),
-        None => ("", text.as_str()),
-    };
-    for line in whole.lines() {
-        apply_line(tail, line);
-    }
-    tail.partial = rest.to_string();
 }
 
 /// 한 줄을 스레드에 반영한다 — 첫 user 글은 지시, 마지막 assistant 글은 답, 도구 호출은 센다. 깨진 줄은 건너뛴다.

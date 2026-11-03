@@ -101,14 +101,12 @@ pub fn account_email(file: &Path) -> Option<String> {
         .map(str::to_string)
 }
 
-/// 세션의 대화 기록 — 프로젝트 폴더 이름은 작업 폴더에서 파생돼 직접 짓지 않고 찾는다.
+/// 세션의 대화 기록 — 프로필마다 설정 폴더가 달라 그 아래 `projects` 에서 찾는다.
 pub fn find_transcript(config_dir: &Path, agent_session_id: &str) -> Option<PathBuf> {
-    let name = format!("{agent_session_id}.jsonl");
-    std::fs::read_dir(config_dir.join("projects"))
-        .ok()?
-        .flatten()
-        .map(|e| e.path().join(&name))
-        .find(|p| p.is_file())
+    tasty_plugin_agent_common::transcript::find_transcript(
+        &config_dir.join("projects"),
+        agent_session_id,
+    )
 }
 
 /// 대화 기록이 **처음** 남긴 작업 폴더 — 그 대화가 시작된 자리다.

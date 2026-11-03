@@ -28,7 +28,7 @@ pub const SENTINEL_KEY: &str = "gate_sentinel";
 pub const ROUNDS_KEY: &str = "gate_max_rounds";
 
 /// 기본값 — 터미널 claude 의 continue-checklist 문구 · 표지 · 상한과 같다.
-pub const DEFAULT_SENTINEL: &str = "[[TASTY-CHECKLIST-DONE]]";
+pub const DEFAULT_SENTINEL: &str = tasty_plugin_agent_common::checklist::DEFAULT_SENTINEL;
 pub const DEFAULT_MAX_ROUNDS: f64 = 3.0;
 /// 기본 점검 지시문 — 모델에게 가는 문구라 로케일을 따른다. 표지는 [`DEFAULT_SENTINEL`] 과 같아야 한다.
 pub fn default_prompt() -> String {
@@ -113,16 +113,12 @@ pub fn decide(turn: &Turn, stopped: bool, gate_text: &str, k: &Knobs, rounds: u3
     if turn.pending || turn.error.is_some() || stopped || turn.sent.is_empty() {
         return Decision::Pass;
     }
-    if turn.got.contains(&k.sentinel) {
-        return Decision::Pass;
-    }
     // 사용자가 보낸 새 일이면 0 부터 센다 — 점검 문구에 대한 답일 때만 이어 센다.
     let current = if turn.sent == gate_text { rounds } else { 0 };
-    if current >= k.max_rounds {
-        return Decision::Pass;
-    }
-    Decision::Send {
-        rounds: current + 1,
+    use tasty_plugin_agent_common::checklist;
+    match checklist::decide(&turn.got, &k.sentinel, current, k.max_rounds) {
+        checklist::Decision::Pass => Decision::Pass,
+        checklist::Decision::Continue { rounds } => Decision::Send { rounds },
     }
 }
 
@@ -430,14 +426,5 @@ mod tests {
             field(ROUNDS_KEY, "max").parse::<f64>().ok(),
             Some(ROUNDS_MAX)
         );
-    }
-
-    #[test]
-    fn the_default_sentinel_matches_the_terminal_gate() {
-        // 터미널 claude plugin 의 continue-checklist 와 같은 표지 — 사용자가 두 탭에서 같은 말로 끝낸다.
-        let claude = include_str!("../../tasty-plugin-claude/src/checklist.rs");
-        assert!(claude.contains(&format!(
-            "pub(crate) const SENTINEL: &str = \"{DEFAULT_SENTINEL}\";"
-        )));
     }
 }
