@@ -89,43 +89,14 @@ pub fn queue_html(queued: &[String]) -> String {
 /// - `sent`: 지금 보낸 말 — 대화 끝에 진행 중 턴으로 붙인다.
 ///
 /// 텍스트는 `textContent` 로 넣는다 — `innerHTML` 이면 사용자 입력의 태그가 실행된다.
-pub fn settle_script(staged: Option<u64>, queued: &[String], sent: Option<&str>) -> String {
-    let js = |s: &str| {
-        Value::String(s.to_string())
-            .to_string()
-            .replace("</", r"<\/")
-    };
-    let queued_js = format!(
-        "[{}]",
-        queued.iter().map(|q| js(q)).collect::<Vec<_>>().join(",")
-    );
-    format!(
-        r#"(function(){{
-var q=document.getElementById('queue'), log=document.getElementById('log');
-if(q){{
-  var s={staged}; if(s!==null){{var e=q.querySelector('.q.staged[data-n="'+s+'"]'); if(e)e.remove();}}
-  Array.prototype.slice.call(q.querySelectorAll('.q:not(.staged)')).forEach(function(e){{e.remove();}});
-  var first=q.querySelector('.q.staged');
-  {queued}.forEach(function(v){{var d=document.createElement('div'); d.className='q'; d.textContent=v; q.insertBefore(d, first);}});
-  q.hidden=!q.querySelector('.q');
-}}
-var sent={sent};
-if(sent!==null&&log){{
-  var em=log.querySelector('.empty'); if(em)em.remove();
-  var act=document.getElementById('act'); if(act)act.hidden=true;
-  var d=document.createElement('div'); d.className='turn pending';
-  var a=document.createElement('div'); a.className='sent'; a.textContent=sent;
-  var g=document.createElement('div'); g.className='got';
-  g.innerHTML='<span class="spin"></span><span class="think">'+{thinking}+'</span>';
-  d.appendChild(a); d.appendChild(g); log.appendChild(d);
-  log.scrollTop=log.scrollHeight;
-}}
-}})();"#,
-        staged = staged.map_or_else(|| "null".to_string(), |n| n.to_string()),
-        queued = queued_js,
-        sent = sent.map_or_else(|| "null".to_string(), js),
-        thinking = js(&(crate::i18n::t("sup.chat.thinking") + "…")),
-    )
+pub fn settle_msg(staged: Option<u64>, queued: &[String], sent: Option<&str>) -> serde_json::Value {
+    serde_json::json!({
+        "type": "queue.settle",
+        "staged": staged,
+        "queued": queued,
+        "sent": sent,
+        "thinking": crate::i18n::t("sup.chat.thinking") + "…",
+    })
 }
 
 /// 스냅샷에 쌓인 말을 싣는다 — 재시작으로 사용자가 친 말이 사라지면 안 된다.
@@ -196,12 +167,15 @@ mod tests {
         assert!(queued_from_snapshot(&serde_json::json!({ "queued": 3 })).is_empty());
     }
 
-    /// 사용자 텍스트는 스크립트 문자열로 갇힌다 — `</script>` 로 빠져나가지 못한다.
+    /// 사용자 텍스트는 데이터로 가고 처리기가 `textContent` 로 넣는다 — 원문 그대로 싣는다.
     #[test]
     fn user_text_cannot_break_out_of_the_script() {
-        let s = settle_script(Some(1), &["</script><b>x".into()], Some("</script>"));
-        assert!(!s.contains("</script>"), "{s}");
-        assert!(s.contains("textContent"));
+        let s = settle_msg(Some(1), &["</script><b>x".into()], Some("</script>"));
+        assert_eq!(s["queued"], serde_json::json!(["</script><b>x"]));
+        assert_eq!(s["sent"], "</script>");
+        assert_eq!(s["staged"], 1);
+        let page = crate::messages::script_html();
+        assert!(page.contains("d.textContent=v") && page.contains("a.textContent=m.sent"));
     }
 
     #[test]

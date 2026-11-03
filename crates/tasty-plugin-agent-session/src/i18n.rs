@@ -202,6 +202,7 @@ mod tests {
         ("models.rs", include_str!("models.rs")),
         ("main.rs", include_str!("main.rs")),
         ("md_table.rs", include_str!("md_table.rs")),
+        ("messages.rs", include_str!("messages.rs")),
         ("overdue.rs", include_str!("overdue.rs")),
         ("own_turns.rs", include_str!("own_turns.rs")),
         ("prompts.rs", include_str!("prompts.rs")),

@@ -81,13 +81,14 @@ fn copy_marked<H: crate::surface_link::HostCall>(
     };
     match host.call("clipboard.set_text", serde_json::json!({ "text": text })) {
         Ok(_) => {
-            let note = serde_json::Value::String(crate::i18n::t("sup.line.copied")).to_string();
             session_surface::patch(
                 host,
                 sid,
-                &format!(
-                    "(function(){{var c=document.querySelector('.status .{cls}');if(!c)return;var n=document.createElement('span');n.className='ok';n.textContent=' '+{note};c.after(n);setTimeout(function(){{n.remove();}},1500);}})();"
-                ),
+                &serde_json::json!({
+                    "type": "status.copied",
+                    "cls": cls,
+                    "text": crate::i18n::t("sup.line.copied"),
+                }),
             );
         }
         Err(e) => tracing::warn!("[agent_session] surface={sid}: 복사하지 못했다: {e}"),

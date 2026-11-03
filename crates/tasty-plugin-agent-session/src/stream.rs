@@ -241,7 +241,7 @@ impl Streams {
                             session_surface::patch(
                                 host,
                                 sid,
-                                &session_surface::finish_script(at, &got),
+                                &session_surface::finish_msg(at, &got),
                             );
                             grown.push(sid);
                         }
@@ -252,7 +252,7 @@ impl Streams {
                             "[agent_session] surface={sid}: 이 탭이 안 보낸 턴의 답을 붙였다 ({}자)",
                             turn.got.chars().count()
                         );
-                        session_surface::patch(host, sid, &append_script(&turn));
+                        session_surface::patch(host, sid, &append_msg(&turn));
                         convo.turns.push(turn);
                         grown.push(sid);
                     }
@@ -395,33 +395,17 @@ fn turn_of(done: Cur, finished: &Value) -> Option<Turn> {
 ///
 /// 텍스트는 `textContent` 로 넣는다 — `innerHTML` 이면 답에 든 태그가 실행된다.
 /// 사용자가 위로 스크롤해 읽는 중이면 끌어내리지 않는다.
-fn append_script(turn: &Turn) -> String {
-    let js = |s: &str| {
-        Value::String(s.to_string())
-            .to_string()
-            .replace("</", r"<\/")
-    };
+fn append_msg(turn: &Turn) -> Value {
     let (cls, body) = match &turn.error {
         Some(e) => ("err", e.as_str()),
         None => ("got", turn.got.as_str()),
     };
-    format!(
-        r#"(function(){{
-var log=document.getElementById('log');
-if(!log)return;
-var e=log.querySelector('.empty'); if(e)e.remove();
-var near=log.scrollHeight-log.scrollTop-log.clientHeight<48;
-var d=document.createElement('div'); d.className='turn';
-var s=document.createElement('div'); s.className='sent auto'; s.textContent={label};
-var g=document.createElement('div'); g.className='{cls}'; g.textContent={body};
-{tables}
-d.appendChild(s); d.appendChild(g); log.appendChild(d);
-if(near)log.scrollTop=log.scrollHeight;
-}})();"#,
-        label = js(&crate::i18n::t("sup.chat.auto_turn")),
-        body = js(body),
-        tables = crate::md_table::apply_call("g")
-    )
+    serde_json::json!({
+        "type": "turn.auto",
+        "label": crate::i18n::t("sup.chat.auto_turn"),
+        "cls": cls,
+        "text": body,
+    })
 }
 
 /// 세션 하나를 따라가는 워커 — 끊기면 다시 붙고, 표에서 빠지면 물러난다.
@@ -616,8 +600,8 @@ struct RecordingHost(
 #[cfg(test)]
 impl HostCall for RecordingHost {
     fn call(&self, method: &str, params: Value) -> Result<Value, String> {
-        if method == "webview.eval_js" {
-            let s = params["script"].as_str().unwrap_or_default().to_string();
+        if method == "webview.post_message" {
+            let s = params["data"].to_string();
             self.0.borrow_mut().push(s);
         }
         if method == "telemetry.record" {
@@ -1209,10 +1193,13 @@ mod tests {
             pending: false,
             at: None,
         };
-        let js = append_script(&t);
-        assert!(js.contains("g.textContent="));
-        assert!(!js.contains("</script>"));
-        assert!(!js.contains("innerHTML"));
+        let m = append_msg(&t);
+        assert_eq!(m["type"], "turn.auto");
+        assert_eq!(m["cls"], "got");
+        assert_eq!(
+            m["text"], "<img src=x onerror=alert(1)></script>",
+            "원문 그대로 — 처리기가 글로 넣는다"
+        );
     }
 }
 

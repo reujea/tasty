@@ -98,12 +98,12 @@ impl crate::SupervisorPlugin {
             session_surface::patch(
                 &SdkHost(host),
                 sid,
-                &send_queue::settle_script(staged, &c.queued, None),
+                &send_queue::settle_msg(staged, &c.queued, None),
             );
             session_surface::patch(
                 &SdkHost(host),
                 sid,
-                &crate::clear::note_script(Some(&i18n::t("sup.err.add_dir_busy"))),
+                &crate::clear::note_msg(Some(&i18n::t("sup.err.add_dir_busy"))),
             );
             return true;
         }
@@ -111,7 +111,7 @@ impl crate::SupervisorPlugin {
         session_surface::patch(
             &SdkHost(host),
             sid,
-            &send_queue::settle_script(staged, &c.queued, Some(&text)),
+            &send_queue::settle_msg(staged, &c.queued, Some(&text)),
         );
         self.activity.refresh_status(&SdkHost(host), sid, c);
         let worker_host = host.clone();

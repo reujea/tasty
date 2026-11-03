@@ -212,7 +212,7 @@ impl crate::SupervisorPlugin {
                 gave_up_note(&profile, since)
             }
         };
-        session_surface::patch(&SdkHost(&host), sid, &clear::note_script(Some(&note)));
+        session_surface::patch(&SdkHost(&host), sid, &clear::note_msg(Some(&note)));
     }
 
     /// `flush_queues` 의 끝 — 때가 된 재전송을 사용자의 말과 같은 길로 보낸다.
@@ -251,7 +251,7 @@ impl crate::SupervisorPlugin {
                         "[agent_session] surface={sid}: 프로필 {profile:?} 이 오래 막혀 재전송을 멈춘다"
                     );
                     let note = gave_up_note(&profile, since);
-                    session_surface::patch(&SdkHost(&host), sid, &clear::note_script(Some(&note)));
+                    session_surface::patch(&SdkHost(&host), sid, &clear::note_msg(Some(&note)));
                     continue;
                 }
             }
@@ -264,7 +264,7 @@ impl crate::SupervisorPlugin {
             }
         }
         for (sid, text) in ready {
-            session_surface::patch(&SdkHost(&host), sid, &clear::note_script(None));
+            session_surface::patch(&SdkHost(&host), sid, &clear::note_msg(None));
             tracing::info!("[agent_session] surface={sid}: 429 로 막혔던 말을 다시 보낸다");
             self.send_turn(&host, sid, &text, None);
         }

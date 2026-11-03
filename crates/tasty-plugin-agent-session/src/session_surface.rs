@@ -1030,6 +1030,7 @@ if(log)log.scrollTop=log.scrollHeight;
         stop_button = stop_button(),
         clear_button = crate::clear::button_html(),
     ));
+    h.push_str(crate::messages::script_html());
     h.push_str(&crate::prompts::script_html());
     h.push_str(&crate::clear::script_html());
     h.push_str(&crate::md_table::script_html());
@@ -1095,7 +1096,7 @@ pub fn status_line(convo: &Convo, busy: bool) -> String {
 
 /// surface 별 문서 세대 — [`push`] 가 문서를 통째로 갈아끼울 때마다 오른다.
 ///
-/// 문서를 다시 실으면 `eval_js` 로 고쳐 둔 것(진행 표시 · 바쁨 상태줄)이 처음 모양으로
+/// 문서를 다시 실으면 메시지로 고쳐 둔 것(진행 표시 · 바쁨 상태줄)이 처음 모양으로
 /// 돌아간다. 고친 쪽(`activity`)은 그 사실을 이 값으로 안다 — 같은 세대면 이미 그린 것을
 /// 다시 보내지 않는다. 실을 자리가 열다섯 곳이라 그 자리마다 알리는 대신 여기 하나에 둔다.
 static DOC_GENERATION: std::sync::Mutex<Option<std::collections::HashMap<u32, u64>>> =
@@ -1150,13 +1151,13 @@ pub fn push<H: HostCall>(host: &H, surface_id: u32, convo: &Convo, busy: bool) {
 /// ⚠️ **`push` 를 없애지 않는다.** 첫 적재와 구조가 통째로 바뀌는 전환
 /// (시작 폼 → 대화창)은 여전히 문서를 새로 실어야 한다. 이 함수는 **이미
 /// 대화창이 떠 있을 때의 증분**만 맡는다.
-pub fn patch<H: HostCall>(host: &H, surface_id: u32, script: &str) {
+pub fn patch<H: HostCall>(host: &H, surface_id: u32, msg: &serde_json::Value) {
     if let Err(e) = host.call(
-        "webview.eval_js",
-        serde_json::json!({ "surface_id": surface_id, "script": script }),
+        "webview.post_message",
+        serde_json::json!({ "surface_id": surface_id, "data": msg }),
     ) {
         // 실패를 삼키지 않는다 — 화면이 안 바뀌는 이유가 로그에만 남아도 갈린다.
-        tracing::warn!("agent_session surface {surface_id}: webview.eval_js 실패: {e}");
+        tracing::warn!("agent_session surface {surface_id}: webview.post_message 실패: {e}");
     }
 }
 
@@ -1167,48 +1168,22 @@ pub fn patch<H: HostCall>(host: &H, surface_id: u32, script: &str) {
 ///
 ///  **자리를 index 로 찾는다.** 마지막 턴을 고치면 여러 개를 연속으로
 /// 보냈을 때 **엉뚱한 질문에 답이 붙는다**.
-pub fn finish_script(at: usize, got: &Result<String, String>) -> String {
+pub fn finish_msg(at: usize, got: &Result<String, String>) -> serde_json::Value {
     let (cls, body) = match got {
         Ok(t) => ("got", t.as_str()),
         Err(e) => ("err", e.as_str()),
     };
-    settle_turn_script(at, cls, body)
+    settle_turn_msg(at, cls, body)
 }
 
 /// 사용자가 멈춘 턴을 그 자리에 닫는다 — 실패 색이 아니라 흐린 "중지했다".
-pub fn stopped_script(at: usize) -> String {
-    settle_turn_script(at, "got stopped", &crate::i18n::t("sup.chat.stopped"))
+pub fn stopped_msg(at: usize) -> serde_json::Value {
+    settle_turn_msg(at, "got stopped", &crate::i18n::t("sup.chat.stopped"))
 }
 
 /// 턴 하나를 닫는 스크립트 — 답 · 실패 · 중지가 같은 자리 찾기를 쓴다.
-fn settle_turn_script(at: usize, cls: &str, body: &str) -> String {
-    // 텍스트는 `textContent` 로 넣는다 — `innerHTML` 이면 답에 든 태그가 실행된다.
-    //
-    //  **JSON 만으로는 부족하다.** `serde_json` 은 `</script>` 를
-    // 이스케이프하지 않는다(실측). 이 스크립트는 `eval_js` 로 직접 도는
-    // 것이라 HTML 파서를 안 거치지만, 같은 문자열이 언젠가 `<script>`
-    // 안에 실리면 그 자리에서 스크립트가 끊긴다 — 그 가능성을 여기서 막는다.
-    let safe = serde_json::Value::String(body.to_string())
-        .to_string()
-        .replace("</", r"<\/");
-    format!(
-        r#"(function(){{
-var log=document.getElementById('log');
-if(!log)return;
-var t=log.querySelectorAll(':scope > .turn')[{at}];
-if(!t)return;
-t.className='turn';
-var g=t.querySelector('.got')||t.querySelector('.err');
-if(!g)return;
-g.className='{cls}';
-g.textContent={safe};
-{tables}
-}})();"#,
-        at = at,
-        cls = cls,
-        safe = safe,
-        tables = crate::md_table::apply_call("g"),
-    )
+fn settle_turn_msg(at: usize, cls: &str, body: &str) -> serde_json::Value {
+    serde_json::json!({ "type": "turn.settle", "at": at, "cls": cls, "text": body })
 }
 
 /// 턴을 **연다** — 보낸 말을 대화에 붙이고 답을 기다리는 표시를 남긴다.
@@ -1313,20 +1288,12 @@ pub fn settle_overdue(convo: &mut Convo, got: Result<String, String>) -> Option<
 }
 
 /// 상한을 넘긴 턴의 대기 문구를 바꾸는 스크립트 — 점 셋은 그대로 돈다.
-pub fn overdue_script(at: usize) -> String {
-    let safe = serde_json::Value::String(crate::i18n::t("sup.chat.overdue") + "…")
-        .to_string()
-        .replace("</", r"<\/");
-    format!(
-        r#"(function(){{
-var log=document.getElementById('log');
-if(!log)return;
-var t=log.querySelectorAll(':scope > .turn')[{at}];
-if(!t)return;
-var k=t.querySelector('.think');
-if(k)k.textContent={safe};
-}})();"#
-    )
+pub fn overdue_msg(at: usize) -> serde_json::Value {
+    serde_json::json!({
+        "type": "turn.overdue",
+        "at": at,
+        "text": crate::i18n::t("sup.chat.overdue") + "…",
+    })
 }
 
 /// 데몬 응답에서 답 텍스트를 꺼낸다 — 워커와 동기 경로가 **같은 곳**을 본다.
@@ -2037,12 +2004,17 @@ mod tests {
         // 스크립트가 붙일 자리 + 붙일 모양.
         assert!(h.contains(r#"id="log""#), "대화 걸이가 없다");
         // 진행 중 턴은 plugin 이 판정한 뒤 스크립트로 붙인다(`send_queue`) — 그 모양을 본다.
-        let s = crate::send_queue::settle_script(Some(1), &[], Some("x"));
-        assert!(s.contains("'turn pending'"), "진행 중 턴의 class 가 없다");
-        assert!(s.contains(r#"class="spin""#), "진행 표시가 없다");
-        // 문구는 **번역**돼야 한다 — 박아 두면 영어 로케일에서 한국어가 뜬다.
+        let s = crate::send_queue::settle_msg(Some(1), &[], Some("x"));
+        let page = crate::messages::script_html();
         assert!(
-            s.contains(&crate::i18n::t("sup.chat.thinking")),
+            page.contains("d.className='turn pending'"),
+            "진행 중 턴의 class 가 없다"
+        );
+        assert!(page.contains("sp.className='spin'"), "진행 표시가 없다");
+        // 문구는 **번역**돼야 한다 — 박아 두면 영어 로케일에서 한국어가 뜬다.
+        assert_eq!(
+            s["thinking"],
+            crate::i18n::t("sup.chat.thinking") + "…",
             "진행 문구가 없다"
         );
         assert!(
@@ -2117,7 +2089,7 @@ mod tests {
             "멈춘 턴을 실패로 그린다"
         );
         assert!(status_line(&c, false).contains(&crate::i18n::t("sup.status.last_stopped")));
-        assert!(stopped_script(a).contains("'got stopped'"));
+        assert_eq!(stopped_msg(a)["cls"], "got stopped");
 
         // 짝 — 중지 없이 실패하면 실패다.
         let b = begin_turn(&mut c, "x");
@@ -2230,8 +2202,8 @@ mod tests {
             "바깥 턴에 안 보인다"
         );
         // 그 두 신호를 실제로 만드는 쪽과 이름이 같아야 한다.
-        assert!(crate::send_queue::settle_script(None, &[], Some("x")).contains("'turn pending'"));
-        assert!(crate::activity::script(true).contains("getElementById('act')"));
+        assert!(crate::messages::script_html().contains("d.className='turn pending'"));
+        assert_eq!(crate::activity::show_msg(true)["type"], "activity.show");
     }
 
     /// 대화의 줄 높이는 터미널의 Claude Code 에 맞춘 1.3 이다 — 1.6 이면 같은 답이 1/3 성기다.
@@ -2264,15 +2236,15 @@ mod tests {
             h.contains("d.textContent=v"),
             "친 말을 textContent 로 안 넣는다 — 입력이 HTML 로 실행될 수 있다"
         );
-        let s = crate::send_queue::settle_script(None, &["q".into()], Some("x"));
+        let s = crate::messages::script_html();
         assert!(
-            s.contains("a.textContent=sent") && s.contains("d.textContent=v"),
+            s.contains("a.textContent=m.sent") && s.contains("d.textContent=v"),
             "보낸 말·쌓인 말을 textContent 로 안 넣는다"
         );
         // 점 셋은 우리가 만든 상수 마크업이라 `innerHTML` 이어도 된다.
         // 다만 **사용자 값이 그 경로에 섞이면** 안 된다.
         assert!(
-            !s.contains("innerHTML=sent") && !s.contains("innerHTML=v"),
+            !s.contains("innerHTML=m.sent") && !s.contains("innerHTML=v"),
             "사용자 값이 innerHTML 로 들어간다"
         );
     }
@@ -2302,40 +2274,40 @@ mod tests {
     /// 되돌린다. 실사용에서 셋 다 보고됐다.
     #[test]
     fn the_finish_script_touches_only_that_turn() {
-        let ok = finish_script(2, &Ok("반가워".into()));
-
+        let ok = finish_msg(2, &Ok("반가워".into()));
+        assert_eq!(
+            ok,
+            serde_json::json!({ "type": "turn.settle", "at": 2, "cls": "got", "text": "반가워" })
+        );
+        let page = crate::messages::script_html();
         // 자리를 index 로 찾는다 — 마지막 턴을 고치면 답이 엉뚱한 질문에 붙는다.
         assert!(
-            ok.contains("querySelectorAll(':scope > .turn')[2]"),
+            page.contains("querySelectorAll(':scope > .turn')[at]"),
             "자리를 index 로 안 찾는다"
         );
         //  **문서를 다시 싣는 흔적이 없어야 한다.**
-        assert!(!ok.contains("document.write"), "문서를 다시 쓴다");
-        assert!(
-            !ok.contains("innerHTML=") || !ok.contains("반가워"),
-            "답을 innerHTML 로 넣는다"
-        );
+        assert!(!page.contains("document.write"), "문서를 다시 쓴다");
         // 텍스트는 textContent 로 — 답에 든 태그가 실행되면 안 된다.
-        assert!(ok.contains("textContent="), "답을 textContent 로 안 넣는다");
+        assert!(
+            page.contains("g.textContent=m.text"),
+            "답을 textContent 로 안 넣는다"
+        );
         // 대기 표시를 지운다.
-        assert!(ok.contains("t.className='turn'"), "대기 class 를 안 지운다");
+        assert!(
+            page.contains("t.className='turn'"),
+            "대기 class 를 안 지운다"
+        );
     }
 
     ///  **실패도 그 자리에 보인다** — 조용히 삼키면 답이 안 온 것과 같아진다.
     #[test]
     fn a_failed_turn_shows_its_reason_in_place() {
-        let err = finish_script(0, &Err("소켓 없음".into()));
-        assert!(
-            err.contains("g.className='err'"),
-            "실패인데 오류 class 가 아니다"
-        );
-        assert!(err.contains("소켓 없음"), "사유가 없다");
+        let err = finish_msg(0, &Err("소켓 없음".into()));
+        assert_eq!(err["cls"], "err", "실패인데 오류 class 가 아니다");
+        assert_eq!(err["text"], "소켓 없음", "사유가 없다");
     }
 
-    ///  **답에 든 따옴표·태그가 스크립트를 깨지 않는다.**
-    ///
-    /// 문자열을 그대로 이어 붙이면 답에 `'` 나 `</script>` 가 있을 때
-    /// 스크립트가 통째로 깨져 화면이 멈춘다. JSON 으로 감싸 막는다.
+    ///  **답에 든 따옴표·태그는 데이터로 간다** — 호스트가 JSON 으로 싣고 처리기가 글로 넣는다.
     #[test]
     fn an_answer_with_quotes_or_tags_stays_safe() {
         for nasty in [
@@ -2343,13 +2315,7 @@ mod tests {
             "</script><script>alert(1)</script>",
             "line1\nline2",
         ] {
-            let js = finish_script(1, &Ok(nasty.into()));
-            // 날것 그대로 실리면 안 된다 — JSON 이 이스케이프한다.
-            assert!(!js.contains("textContent=it's"), "따옴표가 날것으로 실렸다");
-            assert!(
-                !js.contains("</script><script>alert"),
-                "태그가 날것으로 실렸다: {js}"
-            );
+            assert_eq!(finish_msg(1, &Ok(nasty.into()))["text"], nasty);
         }
     }
 

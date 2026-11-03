@@ -98,16 +98,9 @@ pub fn html_at(c: &Convo, at: usize) -> String {
 }
 
 /// 줄 하나를 문서에 넣거나 고친다 — 문서를 다시 싣지 않는다.
-pub fn script(c: &Convo, i: usize) -> Option<String> {
+pub fn message(c: &Convo, i: usize) -> Option<serde_json::Value> {
     let n = c.sys.get(i)?;
-    let html = serde_json::Value::String(line_html(i, n))
-        .to_string()
-        .replace("</", r"<\/");
-    Some(format!(
-        "(function(){{var l=document.getElementById('log');if(!l)return;\
-         var t=document.createElement('div');t.innerHTML={html};var e=t.firstChild;\
-         var o=document.getElementById('sys{i}');if(o){{o.replaceWith(e);}}else{{l.appendChild(e);l.scrollTop=l.scrollHeight;}}}})();"
-    ))
+    Some(serde_json::json!({ "type": "sys.line", "i": i, "html": line_html(i, n) }))
 }
 
 #[cfg(test)]
@@ -178,10 +171,11 @@ mod tests {
         let mut c = Convo::default();
         let i = open(&mut c, "<b>".into());
         settle(&mut c, State::Failed("</script>".into()));
-        let s = script(&c, i).expect("script");
-        assert!(!s.contains("</script>"), "{s}");
-        assert!(s.contains("sys failed"));
-        assert!(script(&c, i + 1).is_none());
+        let s = message(&c, i).expect("message");
+        let html = s["html"].as_str().unwrap_or_default();
+        assert!(!html.contains("</script>"), "{html}");
+        assert!(html.contains("sys failed"));
+        assert!(message(&c, i + 1).is_none());
     }
 
     #[test]

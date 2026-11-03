@@ -667,7 +667,7 @@ impl crate::SupervisorPlugin {
     pub(crate) fn sync_from_tab(&mut self, host: &HostHandle, sid: u32) -> Result<(), String> {
         let got = self.start_sync(host, sid, Mode::Manual);
         let note = got.as_ref().err().map(String::as_str);
-        session_surface::patch(&SdkHost(host), sid, &clear::note_script(note));
+        session_surface::patch(&SdkHost(host), sid, &clear::note_msg(note));
         got
     }
 
@@ -907,7 +907,7 @@ impl crate::SupervisorPlugin {
         c.sync.phase = Phase::Idle;
         c.sync.armed = false;
         c.sync.pending_auto = false;
-        session_surface::patch(&SdkHost(host), sid, &clear::note_script(Some(&why)));
+        session_surface::patch(&SdkHost(host), sid, &clear::note_msg(Some(&why)));
         c.sync.failed = Some(why);
         self.activity.refresh_status(&SdkHost(host), sid, c);
         self.after_idle_sync(host, sid, mode);
@@ -925,7 +925,7 @@ impl crate::SupervisorPlugin {
         c.sync.phase = Phase::Compacting { mode };
         // 제어 턴은 대화 턴으로 안 그린다 — 대신 어느 설정이 보냈는지 `[system]` 줄로 남긴다.
         let line = crate::sys_note::open(c, crate::sys_note::compact_text(mode));
-        if let Some(js) = crate::sys_note::script(c, line) {
+        if let Some(js) = crate::sys_note::message(c, line) {
             session_surface::patch(&SdkHost(host), sid, &js);
         }
         // 이 탭이 연 턴이다 — 그 끝 줄이 "에이전트가 이어서" 로 붙지 않게(`own_turns`).
@@ -980,7 +980,7 @@ impl crate::SupervisorPlugin {
                 c.sync.phase = Phase::Idle;
                 c.sync.verify = true;
                 let line = crate::sys_note::settle(c, crate::sys_note::State::Done);
-                if let Some(js) = line.and_then(|i| crate::sys_note::script(c, i)) {
+                if let Some(js) = line.and_then(|i| crate::sys_note::message(c, i)) {
                     session_surface::patch(&SdkHost(&host), sid, &js);
                 }
                 c.sync.failed = None;
@@ -989,7 +989,7 @@ impl crate::SupervisorPlugin {
             }
             Err(why) => {
                 let line = crate::sys_note::settle(c, crate::sys_note::State::Failed(why.clone()));
-                if let Some(js) = line.and_then(|i| crate::sys_note::script(c, i)) {
+                if let Some(js) = line.and_then(|i| crate::sys_note::message(c, i)) {
                     session_surface::patch(&SdkHost(&host), sid, &js);
                 }
                 let why = i18n::t1("sup.sync.compact_failed", &why);

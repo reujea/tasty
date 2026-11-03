@@ -132,15 +132,8 @@ b.addEventListener('click',function(e){{
 }
 
 /// 결과 한 줄을 보이거나(사유) 거둔다(`None`).
-pub fn note_script(why: Option<&str>) -> String {
-    let text = Value::String(why.unwrap_or_default().to_string())
-        .to_string()
-        .replace("</", r"<\/");
-    format!(
-        "(function(){{var n=document.getElementById('clearnote');if(!n)return;\
-         n.textContent={text};n.hidden={hidden};}})();",
-        hidden = why.is_none(),
-    )
+pub fn note_msg(why: Option<&str>) -> serde_json::Value {
+    serde_json::json!({ "type": "note.set", "text": why })
 }
 
 /// 비우기를 기다리는 IPC 호출 — 탭이 `/clear` 턴을 끝내면 답한다(surface 별 하나).
@@ -274,7 +267,7 @@ impl crate::SupervisorPlugin {
             session_surface::patch(
                 &SdkHost(host),
                 sid,
-                &crate::send_queue::settle_script(staged, &c.queued, None),
+                &crate::send_queue::settle_msg(staged, &c.queued, None),
             );
         }
         self.clear_from_tab(host, sid, None);
@@ -298,14 +291,14 @@ impl crate::SupervisorPlugin {
             Ok(()) => {
                 tracing::info!("[agent_session] surface={sid}: 대화를 비우러 보냈다");
                 self.clears.park_opt(sid, reply);
-                session_surface::patch(&SdkHost(host), sid, &note_script(None));
+                session_surface::patch(&SdkHost(host), sid, &note_msg(None));
                 if let Some(c) = self.convos.get(&sid) {
                     self.activity.refresh_status(&SdkHost(host), sid, c);
                 }
             }
             Err(why) => {
                 tracing::info!("[agent_session] surface={sid}: 비우기 거절: {why}");
-                session_surface::patch(&SdkHost(host), sid, &note_script(Some(&why)));
+                session_surface::patch(&SdkHost(host), sid, &note_msg(Some(&why)));
                 if let Some(reply) = reply
                     && !reply(Err(IpcMethodError::new(why)))
                 {
@@ -366,7 +359,7 @@ impl crate::SupervisorPlugin {
             Err(why) => {
                 tracing::warn!("[agent_session] surface={sid}: 비우기 실패: {why}");
                 let why = i18n::t1("sup.err.clear_failed", why);
-                session_surface::patch(&SdkHost(&host), sid, &note_script(Some(&why)));
+                session_surface::patch(&SdkHost(&host), sid, &note_msg(Some(&why)));
             }
         }
         if let Some(c) = self.convos.get(&sid) {
@@ -431,9 +424,9 @@ mod tests {
 
     #[test]
     fn the_note_text_cannot_close_the_script() {
-        let s = note_script(Some("</script><b>x"));
-        assert!(!s.contains("</script>"));
-        assert!(note_script(None).contains("n.hidden=true"));
+        // 글은 데이터로 가고 처리기가 `textContent` 로 넣는다 — 원문 그대로 싣는다.
+        assert_eq!(note_msg(Some("</script><b>x"))["text"], "</script><b>x");
+        assert_eq!(note_msg(None), json!({ "type": "note.set", "text": null }));
     }
 
     #[test]

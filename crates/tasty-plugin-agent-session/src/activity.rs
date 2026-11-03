@@ -28,7 +28,7 @@
 //! 호출은 이어진 세션 수와 무관하게 한 번이다(`list` 한 번에 전수가 온다).
 //! 이어진 대화 탭이 없으면 데몬을 아예 안 부른다([`Activity::watching`]).
 //!
-//! 화면은 **문서를 다시 싣지 않고** `eval_js` 로만 고친다 — 재적재는 깜빡이고
+//! 화면은 **문서를 다시 싣지 않고** 메시지(`webview.post_message`)로만 고친다 — 재적재는 깜빡이고
 //! 입력 중이던 글을 지운다(`session_surface::patch` 주석).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -105,7 +105,7 @@ impl Activity {
     ///
     /// 표시는 **바뀔 때만** 그린다. 문서가 통째로 다시 실리면(`push`) 표시가 처음
     /// 모양으로 돌아가므로, 문서 세대가 바뀐 탭은 바뀐 것으로 보고 다시 그린다. 한때
-    /// 켜야 하는 탭을 매 주기 다시 켰는데, 그 `eval_js` 가 바쁜 탭 수 × 주기마다 쌓였다
+    /// 켜야 하는 탭을 매 주기 다시 켰는데, 그 메시지가 바쁜 탭 수 × 주기마다 쌓였다
     /// (실측 2026-10-26: 10분에 569 회).
     pub fn apply<H: HostCall>(&mut self, host: &H, convos: &Convos, params: &Value) {
         self.watching.store(
@@ -152,7 +152,7 @@ impl Activity {
             let was = self.shown.contains(&sid) && !fresh;
             let want = wants_indicator(convo, &self.working);
             if want != was {
-                session_surface::patch(host, sid, &script(want));
+                session_surface::patch(host, sid, &show_msg(want));
             }
             if want {
                 self.shown.insert(sid);
@@ -162,7 +162,7 @@ impl Activity {
             // 상태줄 — 새 문서는 실을 때의 값으로 그려져 있어 한 번 맞춘다.
             let busy = self.is_busy(convo);
             if fresh || busy != self.busy_shown.contains(&sid) {
-                session_surface::patch(host, sid, &status_script(convo, busy));
+                session_surface::patch(host, sid, &status_msg(convo, busy));
             }
             if busy {
                 self.busy_shown.insert(sid);
@@ -242,7 +242,7 @@ impl Activity {
 
     /// 상태줄을 지금 값으로 다시 그린다 — 턴 수가 바뀌는 자리(보냄·답·이어진 턴)가 부른다.
     pub fn refresh_status<H: HostCall>(&self, host: &H, sid: u32, convo: &session_surface::Convo) {
-        session_surface::patch(host, sid, &status_script(convo, self.is_busy(convo)));
+        session_surface::patch(host, sid, &status_msg(convo, self.is_busy(convo)));
     }
 }
 
@@ -250,15 +250,8 @@ impl Activity {
 ///
 /// 스크립트 쪽에서 칸을 하나씩 고치면 상태줄의 규칙(무엇을 어떤 색으로)이
 /// 두 벌이 된다. `status_line` 하나가 문서 첫 적재와 이 갱신을 같이 그린다.
-fn status_script(convo: &session_surface::Convo, busy: bool) -> String {
-    // `</` 를 끊는다 — `finish_script` 와 같은 이유(언젠가 `<script>` 안에 실리면 끊긴다).
-    let html = Value::String(session_surface::status_line(convo, busy))
-        .to_string()
-        .replace("</", r"<\/");
-    // 리셋 시각은 페이지가 현지 시각으로 채운다(`statusline::script_html`) — 갈아 끼운 뒤에도 부른다.
-    format!(
-        "(function(){{var s=document.querySelector('.status');if(s)s.outerHTML={html};if(window.tastyTimes)tastyTimes();}})();"
-    )
+fn status_msg(convo: &session_surface::Convo, busy: bool) -> Value {
+    serde_json::json!({ "type": "status.set", "html": session_surface::status_line(convo, busy) })
 }
 
 /// 표시를 켤 것인가 — 세션이 턴을 돌고 있고, **이 탭이 기다리는 턴이 없을 때**.
@@ -356,11 +349,8 @@ pub fn row_html() -> String {
 }
 
 /// 표시를 켜거나 끄는 스크립트. 요소가 없으면(시작 폼 등) 아무것도 안 한다.
-pub(crate) fn script(show: bool) -> String {
-    format!(
-        "(function(){{var a=document.getElementById('act');if(a)a.hidden={};}})();",
-        !show
-    )
+pub(crate) fn show_msg(show: bool) -> Value {
+    serde_json::json!({ "type": "activity.show", "show": show })
 }
 
 /// 탭별로 무엇을 보냈는지 기록하는 시험용 호스트.
@@ -439,9 +429,9 @@ struct RecordingHost(std::cell::RefCell<std::collections::HashMap<u32, Vec<Strin
 #[cfg(test)]
 impl HostCall for RecordingHost {
     fn call(&self, method: &str, params: Value) -> Result<Value, String> {
-        if method == "webview.eval_js" {
+        if method == "webview.post_message" {
             let sid = params["surface_id"].as_u64().unwrap_or_default() as u32;
-            let s = params["script"].as_str().unwrap_or_default().to_string();
+            let s = params["data"].to_string();
             self.0.borrow_mut().entry(sid).or_default().push(s);
         }
         Ok(Value::Null)
@@ -499,7 +489,7 @@ mod tests {
     fn sent(host: &RecordingHost, sid: u32) -> Vec<String> {
         all_sent(host, sid)
             .into_iter()
-            .filter(|s| s.contains("getElementById('act')"))
+            .filter(|s| s.contains(r#""type":"activity.show""#))
             .collect()
     }
 
@@ -507,7 +497,7 @@ mod tests {
     fn status_sent(host: &RecordingHost, sid: u32) -> Vec<String> {
         all_sent(host, sid)
             .into_iter()
-            .filter(|s| s.contains("querySelector('.status')"))
+            .filter(|s| s.contains(r#""type":"status.set""#))
             .collect()
     }
 
@@ -681,7 +671,7 @@ mod tests {
         assert_eq!(
             sent(&host, 7171)
                 .iter()
-                .filter(|s| **s == script(true))
+                .filter(|s| s.contains(r#""show":true"#))
                 .count(),
             3,
             "켜기는 바빠질 때 둘 · 다시 실린 문서에 하나"
@@ -696,10 +686,12 @@ mod tests {
         let host = RecordingHost::default();
         Activity::default().refresh_status(&host, 7007, &c);
         let s = &status_sent(&host, 7007)[0];
-        assert!(s.contains("<b>2<"), "턴 수가 2 로 안 그려졌다: {s}");
+        let m: Value = serde_json::from_str(s).expect("메시지");
+        assert_eq!(m["type"], "status.set");
+        let html = m["html"].as_str().unwrap_or_default();
         assert!(
-            !s.contains("</b"),
-            "`</` 가 끊기지 않았다 — 스크립트 안에 실리면 깨진다"
+            html.contains("<b>2</b>"),
+            "턴 수가 2 로 안 그려졌다: {html}"
         );
     }
 
@@ -712,7 +704,7 @@ mod tests {
         let mut act = Activity::default();
 
         act.apply(&host, &convos, &json!({ "ok": true, "active": ["s1"] }));
-        assert_eq!(sent(&host, 7007), vec![script(true)]);
+        assert_eq!(sent(&host, 7007), vec![show_msg(true).to_string()]);
         assert!(
             act.watching.load(Ordering::Relaxed),
             "이어진 탭이 있는데 워커가 쉰다"
@@ -720,7 +712,10 @@ mod tests {
 
         act.apply(&host, &convos, &json!({ "ok": true, "active": [] }));
         act.apply(&host, &convos, &json!({ "ok": true, "active": [] }));
-        assert_eq!(sent(&host, 7007), vec![script(true), script(false)]);
+        assert_eq!(
+            sent(&host, 7007),
+            vec![show_msg(true).to_string(), show_msg(false).to_string()]
+        );
     }
 
     /// 이 탭이 기다리는 턴이 있으면 켜지 않는다 — 그 턴 자리에 이미 돈다.
@@ -743,7 +738,10 @@ mod tests {
         let mut act = Activity::default();
         act.apply(&host, &convos, &json!({ "ok": true, "active": ["s1"] }));
         act.apply(&host, &convos, &json!({ "ok": false }));
-        assert_eq!(sent(&host, 7007), vec![script(true), script(false)]);
+        assert_eq!(
+            sent(&host, 7007),
+            vec![show_msg(true).to_string(), show_msg(false).to_string()]
+        );
     }
 
     /// 데몬을 안 물은 주기(볼 탭이 없었다)는 아무것도 안 바꾼다.
@@ -755,7 +753,7 @@ mod tests {
         let mut act = Activity::default();
         act.apply(&host, &convos, &json!({ "ok": true, "active": ["s1"] }));
         act.apply(&host, &convos, &json!({}));
-        assert_eq!(sent(&host, 7007), vec![script(true)]);
+        assert_eq!(sent(&host, 7007), vec![show_msg(true).to_string()]);
     }
 
     /// 이어진 세션이 없으면 워커가 데몬을 안 부르게 한다.
@@ -844,7 +842,7 @@ mod tests {
         assert!(
             all_sent(&host, 7007)
                 .iter()
-                .any(|s| s.contains("getElementById('ask')")),
+                .any(|s| s.contains(r#""type":"ask.set""#)),
             "카드를 안 그렸다"
         );
     }
@@ -893,12 +891,18 @@ mod tests {
         assert_eq!(poll(&sup), json!({ "ok": false }));
     }
 
-    /// 표시 줄은 꺼진 채로 그려지고, 스크립트가 찾는 id 를 갖는다.
+    /// 표시 줄은 꺼진 채로 그려지고, 메시지 처리기가 찾는 id 를 갖는다.
     #[test]
     fn the_row_starts_hidden_and_carries_the_scripted_id() {
         let h = row_html();
         assert!(h.contains(r#"id="act""#) && h.contains(" hidden>"));
-        assert!(script(true).contains("getElementById('act')"));
+        assert_eq!(
+            show_msg(true),
+            json!({ "type": "activity.show", "show": true })
+        );
+        assert!(
+            crate::messages::script_html().contains("var a=byId('act');if(a)a.hidden=!m.show;")
+        );
     }
 
     /// 턴이 끝나도 턴 밖 작업(백그라운드 Bash · Monitor · 하위 에이전트)이 남은 세션은 넓은 판정으로

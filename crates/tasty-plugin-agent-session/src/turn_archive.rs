@@ -224,17 +224,8 @@ pub fn apply(convo: &mut Convo, limits: Limits, data_dir: Option<&Path>) -> usiz
 /// 잘린 턴을 화면에서도 지운다 — 문서를 다시 싣지 않는다(다시 실으면 치던 글자가 사라진다).
 /// 대화(`#log`)의 앞 `cut` 개를 지우고, 아직 안 펼친 보관 수(`remaining`)를 "이전 대화" 링크에
 /// 싣는다. 보관된 것이 있으면 줄을 보이고, 남은 것이 없으면 링크만 숨긴다.
-pub fn trim_script(cut: usize, archived: usize, remaining: usize) -> String {
-    format!(
-        r#"(function(){{
-var log=document.getElementById('log');
-if(log){{var ts=log.querySelectorAll(':scope > .turn');for(var i=0;i<{cut}&&i<ts.length;i++)ts[i].remove();}}
-var o=document.getElementById('older');
-if(o){{o.hidden={hidden};var a=o.querySelector('.more');if(a)a.hidden={none_left};var c=o.querySelector('.n');if(c)c.textContent='{remaining}';}}
-}})();"#,
-        hidden = archived == 0,
-        none_left = remaining == 0,
-    )
+pub fn trim_msg(cut: usize, archived: usize, remaining: usize) -> serde_json::Value {
+    serde_json::json!({ "type": "turns.trim", "cut": cut, "archived": archived, "remaining": remaining })
 }
 
 /// 대화 탭의 턴 한도를 적용한다 — 잘렸으면 그 자리만 화면에서 지운다(문서를 다시 싣지 않는다).
@@ -256,7 +247,7 @@ pub fn enforce_on_tab<H: crate::surface_link::HostCall>(
             c.archived
         );
         let remaining = c.archived.saturating_sub(c.older.len());
-        crate::session_surface::patch(host, sid, &trim_script(cut, c.archived, remaining));
+        crate::session_surface::patch(host, sid, &trim_msg(cut, c.archived, remaining));
     }
 }
 
@@ -424,14 +415,15 @@ pub(crate) mod tests {
         assert!(archive_path(d, "05b729aa-6056").is_some());
     }
 
-    /// 화면 스크립트는 앞쪽 턴만 지우고, 보관 수가 0 이면 단추를 숨긴다.
+    /// 자르기 메시지는 앞쪽 턴 수와 보관 · 남은 수를 싣고, 처리기가 그 값으로 단추를 숨긴다.
     #[test]
     fn the_trim_script_removes_leading_turns_and_updates_the_count() {
-        let s = trim_script(3, 20, 15);
-        assert!(s.contains("i<3"), "{s}");
-        assert!(s.contains("o.hidden=false") && s.contains("'15'"), "{s}");
-        assert!(s.contains("a.hidden=false"), "{s}");
-        assert!(trim_script(3, 0, 0).contains("o.hidden=true"));
-        assert!(trim_script(3, 20, 0).contains("a.hidden=true"));
+        assert_eq!(
+            trim_msg(3, 20, 15),
+            serde_json::json!({ "type": "turns.trim", "cut": 3, "archived": 20, "remaining": 15 })
+        );
+        let page = crate::messages::script_html();
+        assert!(page.contains("i<m.cut") && page.contains("o.hidden=m.archived===0"));
+        assert!(page.contains("a.hidden=m.remaining===0"));
     }
 }

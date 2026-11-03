@@ -145,7 +145,7 @@ pub fn note<H: HostCall>(host: &H, sid: u32, convo: &mut Convo, row: &Value) {
     }
     let had = convo.needs_input.is_some();
     convo.needs_input = next;
-    session_surface::patch(host, sid, &patch_script(convo.needs_input.as_ref()));
+    session_surface::patch(host, sid, &ask_msg(convo.needs_input.as_ref()));
     match convo.needs_input.as_ref() {
         Some(_) => {
             if let Err(e) = host.call(
@@ -194,14 +194,14 @@ pub fn handle_click<H: HostCall>(
     match sup.respond(&session, &answer_for(&pending, &clicked)) {
         Ok(()) => {
             convo.needs_input = None;
-            session_surface::patch(host, sid, &patch_script(None));
+            session_surface::patch(host, sid, &ask_msg(None));
             if let Err(e) = crate::surface_link::clear_reclaimed_mark(host, sid) {
                 tracing::debug!("[agent_session] surface={sid}: 입력 대기 표시를 못 거뒀다: {e}");
             }
         }
         Err(e) => {
             tracing::warn!("[agent_session] surface={sid}: 답을 못 보냈다: {e}");
-            session_surface::patch(host, sid, &error_script(&e.to_string()));
+            session_surface::patch(host, sid, &ask_error_msg(&e.to_string()));
         }
     }
     true
@@ -333,19 +333,13 @@ fn preview(input: &Value) -> String {
 }
 
 /// 카드만 갈아 끼우는 스크립트.
-pub fn patch_script(pending: Option<&Pending>) -> String {
-    let html = Value::String(card_html(pending))
-        .to_string()
-        .replace("</", r"<\/");
-    format!("(function(){{var a=document.getElementById('ask');if(a)a.outerHTML={html};}})();")
+pub fn ask_msg(pending: Option<&Pending>) -> Value {
+    serde_json::json!({ "type": "ask.set", "html": card_html(pending) })
 }
 
 /// 보내기에 실패했다 — 카드는 두고 사유를 붙인다.
-fn error_script(why: &str) -> String {
-    let line = Value::String(crate::i18n::t1("sup.ask.failed", why)).to_string();
-    format!(
-        "(function(){{var a=document.getElementById('ask');if(!a)return;var e=a.querySelector('.err')||a.appendChild(document.createElement('div'));e.className='err';e.textContent={line};}})();"
-    )
+fn ask_error_msg(why: &str) -> Value {
+    serde_json::json!({ "type": "ask.error", "text": crate::i18n::t1("sup.ask.failed", why) })
 }
 
 #[cfg(test)]
@@ -471,7 +465,9 @@ mod tests {
         );
         assert!(!h.contains("<b>x</b>"), "라벨이 escape 안 됐다: {h}");
         assert_eq!(card_html(None), r#"<div id="ask" hidden></div>"#);
-        assert!(!patch_script(Pending::from_row(&question()).as_ref()).contains("</"));
+        let m = ask_msg(Pending::from_row(&question()).as_ref());
+        assert_eq!(m["type"], "ask.set");
+        assert_eq!(m["html"].as_str(), Some(h.as_str()));
     }
 
     /// 새 물음이면 카드 · attention · hook, 같은 물음이면 아무것도, 사라지면 거둔다.

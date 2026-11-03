@@ -7,7 +7,7 @@
 //! Agent Session plugin — Claude Code 를 stream-json 모드로 띄워 대화 탭(`agent_session`)으로 보인다.
 //!
 //! claude 자식은 이 plugin 프로세스가 직접 띄우고 쥔다([`local`]). 탭은 webview 문서이고 턴 기록은
-//! `webview.eval_js` 로 증분 갱신한다. 실행 설정은 이름별 프로필 파일(`agents`)에서 온다.
+//! `webview.post_message` 로 증분 갱신한다. 실행 설정은 이름별 프로필 파일(`agents`)에서 온다.
 //! 동작 계약은 `docs/surfaces/agent-session/index.md` 에 있다.
 //!
 //! # 이 plugin 이 하지 않는 것
@@ -43,6 +43,7 @@ mod ipc;
 mod local;
 mod manage;
 mod md_table;
+mod messages;
 mod models;
 mod overdue;
 mod own_turns;
@@ -284,7 +285,7 @@ impl SupervisorPlugin {
                 "[agent_session] surface={sid}: 중지 — 탭이 기다리던 턴 {closed:?} 을 닫았다"
             );
             for at in closed {
-                session_surface::patch(&SdkHost(host), sid, &session_surface::stopped_script(at));
+                session_surface::patch(&SdkHost(host), sid, &session_surface::stopped_msg(at));
             }
             if let Some(c) = self.convos.get(&sid) {
                 self.activity.refresh_status(&SdkHost(host), sid, c);
@@ -319,7 +320,7 @@ impl SupervisorPlugin {
             session_surface::patch(
                 &SdkHost(host),
                 sid,
-                &send_queue::settle_script(staged, &c.queued, Some(&text)),
+                &send_queue::settle_msg(staged, &c.queued, Some(&text)),
             );
             self.activity.refresh_status(&SdkHost(host), sid, c);
         }
@@ -431,7 +432,7 @@ impl SupervisorPlugin {
             session_surface::patch(
                 &SdkHost(&hh),
                 sid,
-                &send_queue::settle_script(None, &c.queued, None),
+                &send_queue::settle_msg(None, &c.queued, None),
             );
             return;
         }
@@ -447,7 +448,7 @@ impl SupervisorPlugin {
                 session_surface::patch(
                     &SdkHost(&hh),
                     sid,
-                    &send_queue::settle_script(None, &c.queued, None),
+                    &send_queue::settle_msg(None, &c.queued, None),
                 )
             }
         }
@@ -998,7 +999,7 @@ impl Plugin for SupervisorPlugin {
                 session_surface::patch(
                     &SdkHost(&host),
                     sid,
-                    &send_queue::settle_script(staged, &c.queued, None),
+                    &send_queue::settle_msg(staged, &c.queued, None),
                 );
             }
         }
@@ -1158,7 +1159,7 @@ impl Plugin for SupervisorPlugin {
                     if let Some(c) = self.convos.get_mut(&sid)
                         && session_surface::mark_overdue(c, at)
                     {
-                        session_surface::patch(&host, sid, &session_surface::overdue_script(at));
+                        session_surface::patch(&host, sid, &session_surface::overdue_msg(at));
                     }
                     self.tells
                         .settle(sid, at, |session| Ok(tell::still_running(sid, session)));
@@ -1198,9 +1199,9 @@ impl Plugin for SupervisorPlugin {
                 // 올 때마다 화면이 깜빡이고 **입력 중이던 텍스트가 사라진다**
                 // (실사용 보고 2026-09-30). 그 자리만 고친다.
                 let script = if stopped {
-                    session_surface::stopped_script(at)
+                    session_surface::stopped_msg(at)
                 } else {
-                    session_surface::finish_script(at, &got)
+                    session_surface::finish_msg(at, &got)
                 };
                 session_surface::patch(&host, sid, &script);
                 // 쌓인 말을 보내기 **전에** 자른다 — 보내면 새 턴이 돌기 시작해 자를 수 없다.

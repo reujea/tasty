@@ -68,7 +68,7 @@ pi 프로필은 `model` · `env` · `cwd` · `args` 와 `add_dirs` 만 쓴다(`p
 - 구조 트리의 leaf: `SurfaceDescriptor`(kind `agent_session`). surface meta `agent-session-id` 가 이 탭에 이어진 세션 id 다.
 - 실행 자원: claude 자식 프로세스는 plugin 프로세스가 띄우고 쥔다. plugin 이 내려가면 자식도 내린다.
 - 세션 기록: `$TASTY_PLUGIN_DATA_DIR/sessions.json` — 세션 id · 프로필 이름 · claude 세션 id(재개 좌표) · cwd · 모델 · 권한 모드 · 추가 폴더.
-- View 상태: 턴 기록과 입력 중인 글은 plugin 이 그린 webview 문서 안에 있다. 증분 갱신은 `webview.eval_js` 로 하고, 문서 전체 교체는 `webview.set_url` 로 한다.
+- View 상태: 턴 기록과 입력 중인 글은 plugin 이 그린 webview 문서 안에 있다. 증분 갱신은 `webview.post_message` 로 보내는 메시지(상태줄 · 진행 표시 · 대기열 · 턴 답 · 하위 에이전트 패널 등 13종)로 하고, 문서에 한 번 실린 처리기가 `type` 에 맞춰 그 자리만 고친다. 문서 전체 교체는 `webview.set_url` 로 하며, 그때는 그 시점 상태가 문서에 다 들어간다.
 
 ## 생성·갱신·종료
 
@@ -118,7 +118,7 @@ pi 프로필은 `model` · `env` · `cwd` · `args` 와 `add_dirs` 만 쓴다(`p
 
 ## headless·원격 제약
 
-kind 는 헤드리스에서도 등록된다(webview kind 공통 규칙, [작업 영역](../../features/work-area/index.md#surface-종류)). 대화 문서는 GUI WebView 에서만 그려진다. `webview.eval_js` 는 GUI 빌드에서만 실행된다.
+kind 는 헤드리스에서도 등록된다(webview kind 공통 규칙, [작업 영역](../../features/work-area/index.md#surface-종류)). 대화 문서는 GUI WebView 에서만 그려진다. `webview.post_message` 는 GUI 빌드에서만 전달된다.
 
 ## 검증 기준
 

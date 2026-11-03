@@ -278,7 +278,7 @@ impl crate::SupervisorPlugin {
         if let Some(note) = told
             && on
         {
-            crate::session_surface::patch(&h, sid, &crate::clear::note_script(Some(&note)));
+            crate::session_surface::patch(&h, sid, &crate::clear::note_msg(Some(&note)));
         }
         if was_shown || c.cache.shown.is_some() {
             self.activity.refresh_status(&h, sid, c);

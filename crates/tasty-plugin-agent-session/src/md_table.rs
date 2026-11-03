@@ -26,11 +26,6 @@ pub fn script_html() -> String {
     )
 }
 
-/// 답 요소 변수(`g`)를 다 채운 뒤 부르는 한 줄 — 패치 스크립트가 붙인다.
-pub fn apply_call(var: &str) -> String {
-    format!("if(window.tastyTables)tastyTables({var});")
-}
-
 const CSS: &str = "\
 .got .w1,.got .w2{display:inline-block;text-indent:0}.got .w1{width:1ch}.got .w2{width:2ch}\
 .got table.md{border-collapse:collapse;margin:6px 0;text-indent:0;font-variant-numeric:tabular-nums;white-space:normal}\
@@ -162,7 +157,6 @@ mod tests {
             !JS.contains("</script"),
             "스크립트 안에 닫는 태그가 있으면 문서가 끊긴다"
         );
-        assert_eq!(apply_call("g"), "if(window.tastyTables)tastyTables(g);");
     }
 
     /// 펜스 안 글자 칸도 `textContent` 로 짓고, 칸이 답의 내어쓰기(`text-indent:-2ch`)를 물려받지 않는다 —
@@ -175,18 +169,15 @@ mod tests {
         assert!(JS.contains("else if(!fen&&"), "펜스 안 줄을 표로 읽는다");
     }
 
-    /// 답이 들어가는 패치 길마다 표를 짓는다 — 하나라도 빠지면 그 길로 온 답만 표가 안 된다.
+    /// 답이 들어가는 메시지마다 표를 짓는다 — 하나라도 빠지면 그 길로 온 답만 표가 안 된다.
     #[test]
-    fn every_answer_patch_builds_tables() {
-        assert!(
-            crate::session_surface::finish_script(0, &Ok("x".into())).contains("tastyTables(g)")
-        );
-        let stream = include_str!("stream.rs");
-        let prod = stream.split("#[cfg(test)]").next().unwrap_or(stream);
-        assert!(
-            prod.contains(r#"tables = crate::md_table::apply_call("g")"#),
-            "남의 턴을 붙이는 길"
-        );
+    fn every_answer_message_builds_tables() {
+        let handlers = crate::messages::script_html();
+        for t in ["'turn.settle':function", "'turn.auto':function"] {
+            let body = handlers.split(t).nth(1).expect(t);
+            let body = body.split("\n'").next().unwrap_or(body);
+            assert!(body.contains("tables(g)"), "{t} 가 표를 안 짓는다");
+        }
         let page = include_str!("session_surface.rs");
         assert!(
             page.contains("h.push_str(&crate::md_table::script_html());"),

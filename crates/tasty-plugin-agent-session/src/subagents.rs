@@ -522,20 +522,8 @@ fn card(i: usize, t: &Thread) -> String {
 }
 
 /// 줄과 패널을 갈아 끼우는 스크립트 — 문서를 다시 싣지 않는다. 사람이 펼친 카드와 스크롤 자리를 옮겨 심는다.
-pub fn script(convo: &Convo) -> String {
-    // `</` 를 끊는다 — 상태줄 스크립트와 같은 이유(`<script>` 안에 실리면 끊긴다).
-    let row = Value::String(html(convo)).to_string().replace("</", r"<\/");
-    let panel = Value::String(panel_html(convo))
-        .to_string()
-        .replace("</", r"<\/");
-    format!(
-        "(function(){{var s=document.getElementById('subs');if(s)s.outerHTML={row};\
-var p=document.getElementById('subpanel');if(!p)return;\
-var o={{}};p.querySelectorAll('details.sa').forEach(function(d){{o[d.dataset.i]=d.open}});\
-var l=p.querySelector('.spl'),y=l?l.scrollTop:0;p.outerHTML={panel};\
-p=document.getElementById('subpanel');p.querySelectorAll('details.sa').forEach(function(d){{if(d.dataset.i in o)d.open=o[d.dataset.i]}});\
-l=p.querySelector('.spl');if(l)l.scrollTop=y;}})();"
-    )
+pub fn message(convo: &Convo) -> Value {
+    serde_json::json!({ "type": "subs.set", "row": html(convo), "panel": panel_html(convo) })
 }
 
 /// 다시 읽는다 — 대화 id 가 바뀌었으면 폴더를 다시 찾는다. 화면이 달라졌으면 `true`.
@@ -577,7 +565,7 @@ pub fn click<H: crate::surface_link::HostCall, S: Supervisor>(
             c.subs.open = true;
         }
     }
-    crate::session_surface::patch(host, sid, &script(c));
+    crate::session_surface::patch(host, sid, &message(c));
 }
 
 /// 읽을 때가 된 탭의 패널을 다시 읽고, 화면이 달라진 탭만 갈아 끼운다 — 같으면 안 건드린다(깜빡임 · 스크롤).
@@ -592,7 +580,7 @@ pub fn refresh_due<H: crate::surface_link::HostCall, S: Supervisor>(
             continue;
         }
         if refresh(sup, c, now) {
-            crate::session_surface::patch(host, sid, &script(c));
+            crate::session_surface::patch(host, sid, &message(c));
         }
     }
 }
@@ -798,9 +786,10 @@ mod tests {
             "새 스레드에 패널이 안 열렸다"
         );
         assert!(h.contains("&lt;b&gt;") && !h.contains("<b><"));
-        assert!(
-            script(&c).contains(r"<\/details>"),
-            "스크립트 안의 닫는 태그를 안 끊었다"
+        assert_eq!(
+            message(&c)["panel"].as_str(),
+            Some(panel_html(&c).as_str()),
+            "패널 조각을 그대로 싣는다"
         );
     }
 
@@ -839,7 +828,7 @@ mod tests {
     struct Patches(std::cell::RefCell<Vec<u32>>);
     impl crate::surface_link::HostCall for Patches {
         fn call(&self, method: &str, params: Value) -> Result<Value, String> {
-            assert_eq!(method, "webview.eval_js");
+            assert_eq!(method, "webview.post_message");
             let sid = params["surface_id"].as_u64().unwrap() as u32;
             self.0.borrow_mut().push(sid);
             Ok(Value::Null)

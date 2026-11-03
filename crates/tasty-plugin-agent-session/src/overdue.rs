@@ -98,7 +98,7 @@ impl crate::SupervisorPlugin {
                 session_surface::patch(
                     host,
                     sid,
-                    &session_surface::finish_script(at, &Ok(note.clone())),
+                    &session_surface::finish_msg(at, &Ok(note.clone())),
                 );
             }
             if let Some(c) = self.convos.get(&sid) {
