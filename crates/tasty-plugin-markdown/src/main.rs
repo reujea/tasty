@@ -9,6 +9,7 @@
 #![cfg_attr(test, allow(clippy::let_underscore_must_use))]
 
 mod addr_nav;
+mod body_patch;
 mod browse;
 mod mirror_events;
 mod popup;
@@ -456,6 +457,8 @@ struct MarkdownPlugin {
     tr: Translator,
     /// 파일 감시 워커에 등록·해제 명령을 보내는 채널. on_start에서 생성한다.
     watch_tx: Option<mpsc::Sender<WatchCmd>>,
+    /// surface 별로 마지막에 통째로 실은 문서 — 본문만 바꿔 넣을 수 있는지 가른다(`patch_or_reload`).
+    loaded: std::cell::RefCell<HashMap<u32, body_patch::Loaded>>,
 }
 
 impl MarkdownPlugin {
@@ -473,6 +476,7 @@ impl MarkdownPlugin {
             popup_fonts_installed: std::collections::HashSet::new(),
             tr,
             watch_tx: None,
+            loaded: std::cell::RefCell::new(HashMap::new()),
         }
     }
 }
@@ -848,7 +852,7 @@ impl MarkdownPlugin {
                 }
             }
         }
-        self.reload_webview(surface_id);
+        self.patch_or_reload(surface_id);
     }
 
     /// 로컬 파일을 열고 경로를 snapshot에 저장한다. 생성과 복원에서 함께 사용한다.
@@ -994,7 +998,7 @@ impl MarkdownPlugin {
         let find_bindings = fetch_bindings(host, FIND_ACTION, &["ctrl+f", "alt+f"]);
         let address_bindings = fetch_bindings(host, ADDRESS_ACTION, &["alt+l"]);
         let file_path = doc.file_path.as_deref().unwrap_or_default();
-        let html = render::render_document(render::DocumentInput {
+        let (html, features, has_toc) = render::render_document_parts(render::DocumentInput {
             find_bindings: &find_bindings,
             address_bindings: &address_bindings,
             theme: &theme,
@@ -1007,6 +1011,14 @@ impl MarkdownPlugin {
             remote: doc.remote_view(),
             large_deferred: doc.shows_large_deferred(),
         });
+        self.loaded.borrow_mut().insert(
+            surface_id,
+            body_patch::Loaded {
+                file_path: file_path.to_string(),
+                features,
+                has_toc,
+            },
+        );
         push_html(host, surface_id, file_path, html);
     }
 

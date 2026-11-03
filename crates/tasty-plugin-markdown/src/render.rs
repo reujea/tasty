@@ -28,11 +28,15 @@ mod nav_script;
 mod ui_lang;
 #[cfg(test)]
 mod ui_lang_tests;
+mod patch;
 #[cfg(all(test, target_os = "linux"))]
 mod webview_layout_tests;
 use callout::{CALLOUT_KINDS, alert_css, alert_icon_data_uri, find_callout_kind};
 use nav_script::nav_script;
 use ui_lang::CalloutLabel;
+
+pub(crate) use patch::{BodyParts, Features};
+use patch::{MD_BODY_SCRIPT, rerunnable};
 
 /// 내부 이동 URL의 마커. 생성 코드와 parse_nav_fragment에서 함께 사용한다.
 pub const NAV_FRAGMENT_MARKER: &str = "tasty-nav:";
@@ -127,24 +131,17 @@ pub struct RemoteView {
     pub addr_waiting: Option<AddrWaitingView>,
 }
 
-/// Build the complete, self-contained HTML5 document for the markdown webview surface.
-pub(crate) fn render_document(input: DocumentInput) -> String {
-    let DocumentInput {
-        theme,
-        tr,
-        file_path,
-        source,
-        load_error,
-        base_dir,
-        recent,
-        remote,
-        large_deferred,
-        find_bindings,
-        address_bindings,
-    } = input;
-
+/// 본문 · 목차 항목 · 쓰인 기능. 상태(원격 · 오류 · 대용량 · 빈 문서)면 그 안내가 본문이다.
+pub(crate) fn body_parts(
+    tr: &Translator,
+    source: &str,
+    load_error: Option<&str>,
+    base_dir: Option<&Path>,
+    remote: Option<&RemoteView>,
+    large_deferred: bool,
+) -> BodyParts {
     let lang = ui_lang::attr(tr);
-    let (body_html, headings) = if remote.as_ref().is_some_and(|r| r.disconnected) {
+    let (body, headings) = if remote.is_some_and(|r| r.disconnected) {
         (
             format!(
                 r#"<div class="tasty-state tasty-state-error"><div class="tasty-state-title"{lang}>{}</div></div>"#,
@@ -152,7 +149,7 @@ pub(crate) fn render_document(input: DocumentInput) -> String {
             ),
             Vec::new(),
         )
-    } else if remote.as_ref().is_some_and(|r| r.loading) && load_error.is_none() {
+    } else if remote.is_some_and(|r| r.loading) && load_error.is_none() {
         (
             format!(
                 r#"<div class="tasty-state"{lang}>{}</div>"#,
@@ -201,34 +198,75 @@ pub(crate) fn render_document(input: DocumentInput) -> String {
     };
 
     // heading 이 하나도 없으면 TOC 영역 자체를 렌더하지 않는다(빈 nav 로 깨지지 않게).
-    let toc_html = if headings.is_empty() {
-        String::new()
+    let toc_items = (!headings.is_empty()).then(|| toc_items_html(&headings));
+    let features = Features::of(&body);
+    BodyParts {
+        body,
+        toc_items,
+        features,
+    }
+}
+
+/// Build the complete, self-contained HTML5 document for the markdown webview surface.
+#[cfg(test)]
+pub(crate) fn render_document(input: DocumentInput) -> String {
+    render_document_parts(input).0
+}
+
+/// 문서와 함께, 본문만 바꿔 넣을 수 있는지 가를 값(실은 기능 · 목차 유무)을 돌려준다.
+pub(crate) fn render_document_parts(input: DocumentInput) -> (String, Features, bool) {
+    let DocumentInput {
+        theme,
+        tr,
+        file_path,
+        source,
+        load_error,
+        base_dir,
+        recent,
+        remote,
+        large_deferred,
+        find_bindings,
+        address_bindings,
+    } = input;
+
+    let parts = body_parts(
+        tr,
+        source,
+        load_error,
+        base_dir,
+        remote.as_ref(),
+        large_deferred,
+    );
+    let features = parts.features;
+    let toc_html = parts
+        .toc_items
+        .as_deref()
+        .map(|items| toc_nav_html(tr, items))
+        .unwrap_or_default();
+    let body_html = parts.body;
+
+    let mermaid = if features.mermaid {
+        rerunnable(mermaid_script(theme.is_light))
     } else {
-        toc_nav_html(tr, &headings)
+        String::new()
     };
 
-    let mermaid = if body_html.contains("language-mermaid") {
-        mermaid_script(theme.is_light)
+    let highlight = if features.highlight {
+        rerunnable(highlight_script())
     } else {
         String::new()
     };
 
-    let highlight = if body_html.contains("class=\"language-") {
-        highlight_script()
-    } else {
-        String::new()
-    };
-
-    let copy_buttons = if body_html.contains("<pre><code") {
-        copy_button_script(tr)
+    let copy_buttons = if features.copy {
+        rerunnable(copy_button_script(tr))
     } else {
         String::new()
     };
 
     // Same convention again — most documents have no images at all, so skip the attach script
     // entirely when there's nothing for it to watch.
-    let image_errors = if body_html.contains("<img") {
-        image_error_script(tr)
+    let image_errors = if features.images {
+        rerunnable(image_error_script(tr))
     } else {
         String::new()
     };
@@ -237,14 +275,15 @@ pub(crate) fn render_document(input: DocumentInput) -> String {
     // `$...$`/`$$...$$` math) skip it entirely. `class="math math-` matches both
     // `math math-inline` and `math math-display` (pulldown-cmark's `ENABLE_MATH` HTML writer's
     // only two possible class values), so one substring check covers both.
-    let math = if body_html.contains("class=\"math math-") {
-        katex_script()
+    let math = if features.math {
+        rerunnable(katex_script())
     } else {
         String::new()
     };
 
-    format!(
-        r#"<!doctype html><html{html_style}><head><meta charset="utf-8"><style>{css}</style></head><body>{addr_bar}{find_bar}{toc_html}<div id="tasty-md-body">{body_html}</div><script>{script}</script><script>{find_script}</script>{highlight}{mermaid}{copy_buttons}{image_errors}{math}</body></html>"#,
+    let has_toc = !toc_html.is_empty();
+    let doc = format!(
+        r#"<!doctype html><html{html_style}><head><meta charset="utf-8"><style>{css}</style></head><body>{addr_bar}{find_bar}{toc_html}<div id="tasty-md-body">{body_html}</div><script>{script}</script><script>{MD_BODY_SCRIPT}</script><script>{find_script}</script>{highlight}{mermaid}{copy_buttons}{image_errors}{math}</body></html>"#,
         html_style = address::html_style_attr(theme, remote.as_ref()),
         css = theme_css(theme),
         addr_bar = address::addr_bar_html(tr, file_path, recent, remote.as_ref()),
@@ -263,7 +302,8 @@ pub(crate) fn render_document(input: DocumentInput) -> String {
         copy_buttons = copy_buttons,
         image_errors = image_errors,
         math = math,
-    )
+    );
+    (doc, features, has_toc)
 }
 
 /// URL fragment에서 내부 이동 요청을 해석한다.
@@ -463,8 +503,8 @@ fn assign_heading_ids<'a>(
 }
 
 /// 목차 링크를 만든다. 문서 안 앵커를 사용하므로 호스트에 파일 열기를 요청하지 않는다.
-fn toc_nav_html(tr: &Translator, headings: &[HeadingInfo]) -> String {
-    let items: String = headings
+fn toc_items_html(headings: &[HeadingInfo]) -> String {
+    headings
         .iter()
         .map(|h| {
             format!(
@@ -474,7 +514,10 @@ fn toc_nav_html(tr: &Translator, headings: &[HeadingInfo]) -> String {
                 text = html_escape(&h.text),
             )
         })
-        .collect();
+        .collect()
+}
+
+fn toc_nav_html(tr: &Translator, items: &str) -> String {
     // WebKitGTK에서 버튼의 all:unset이 자기 lang에서 온 locale을 지우므로 글자를 감싼 span에 붙인다.
     let lang = ui_lang::attr(tr);
     format!(
@@ -4060,6 +4103,113 @@ mod tests {
     }
 
     // ── copy button ──────────────────────────────────────────────────────────
+
+    /// 기능 스크립트는 처음 실을 때와 본문을 바꿔 넣은 뒤(`tasty:md-body`) 모두 돈다.
+    #[test]
+    fn feature_scripts_rerun_after_a_body_swap() {
+        let wrapped =
+            rerunnable("<script>LIB</script><script>(function(){A();})();</script>".into());
+        assert_eq!(
+            wrapped,
+            "<script>LIB</script><script>(function(){var run=function(){A();};run();window.addEventListener('tasty:md-body',run);})();</script>"
+        );
+        assert_eq!(rerunnable("<style>x</style>".into()), "<style>x</style>");
+        let theme = Theme::with_colors_and_zoom(tasty_themes::mocha_fallback_colors(), false, 1.0);
+        let tr = Translator::default();
+        let (doc, features, has_toc) = render_document_parts(DocumentInput {
+            find_bindings: &[],
+            address_bindings: &[],
+            theme: &theme,
+            tr: &tr,
+            file_path: "/a/b.md",
+            source: "# T\n\n```rust\nfn main() {}\n```\n",
+            load_error: None,
+            base_dir: None,
+            recent: &[],
+            remote: None,
+            large_deferred: false,
+        });
+        assert!(features.copy && features.highlight && !features.mermaid && has_toc);
+        assert_eq!(
+            doc.matches("window.addEventListener('tasty:md-body',run)")
+                .count(),
+            2
+        );
+        assert!(doc.contains(MD_BODY_SCRIPT));
+    }
+
+    /// 실은 기능이 새 본문의 기능을 다 덮을 때만 본문을 바꿔 넣는다.
+    #[test]
+    fn a_loaded_document_covers_only_the_features_it_carried() {
+        let code = Features::of("<pre><code class=\"language-rust\">x</code></pre>");
+        let plain = Features::of("<p>x</p>");
+        let mermaid = Features::of("<pre><code class=\"language-mermaid\">x</code></pre>");
+        assert!(code.covers(&plain) && code.covers(&code));
+        assert!(!plain.covers(&code));
+        assert!(!code.covers(&mermaid), "mermaid 스크립트를 안 실었다");
+        let parts = body_parts(
+            &Translator::default(),
+            "# A\n## B\n",
+            None,
+            None,
+            None,
+            false,
+        );
+        assert!(
+            parts
+                .toc_items
+                .as_deref()
+                .is_some_and(|t| t.matches("<li").count() == 2)
+        );
+        assert!(
+            body_parts(
+                &Translator::default(),
+                "no heading",
+                None,
+                None,
+                None,
+                false
+            )
+            .toc_items
+            .is_none()
+        );
+    }
+
+    /// 페이지 검사(jsdom)에 쓸 문서와 바꿔 넣을 본문을 낸다 — `MD_DUMP=<경로>` 를 줄 때만 쓴다.
+    #[test]
+    #[ignore]
+    fn dump_document_for_page_checks() {
+        let Ok(path) = std::env::var("MD_DUMP") else {
+            return;
+        };
+        let theme = Theme::with_colors_and_zoom(tasty_themes::mocha_fallback_colors(), false, 1.0);
+        let tr = Translator::default();
+        let (doc, _, _) = render_document_parts(DocumentInput {
+            find_bindings: &[],
+            address_bindings: &[],
+            theme: &theme,
+            tr: &tr,
+            file_path: "/a/b.md",
+            source: "# One\n\n```rust\nfn a() {}\n```\n",
+            load_error: None,
+            base_dir: None,
+            recent: &[],
+            remote: None,
+            large_deferred: false,
+        });
+        std::fs::write(&path, doc).expect("문서 쓰기");
+        let next = body_parts(
+            &tr,
+            "# One\n## Two\n\n```rust\nfn b() {}\n```\n\n```sh\nls\n```\n",
+            None,
+            None,
+            None,
+            false,
+        );
+        let msg =
+            serde_json::json!({ "type": "md.body", "body": next.body, "toc": next.toc_items });
+        std::fs::write(format!("{path}.msg.json"), msg.to_string()).expect("메시지 쓰기");
+    }
 
     #[test]
     fn render_document_inlines_copy_button_only_when_code_block_present() {
