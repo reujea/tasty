@@ -122,7 +122,7 @@ pub struct PreviewInput<'a> {
 /// 완성 HTML 문서(편집기 요소는 아직 없다).
 pub fn render(input: PreviewInput) -> String {
     let base_dir = Path::new(input.file_path).parent();
-    let (html, _, _) = render::render_document_parts(render::DocumentInput {
+    let html = render::render_document(render::DocumentInput {
         theme: input.theme,
         tr: input.md_tr,
         file_path: input.file_path,
