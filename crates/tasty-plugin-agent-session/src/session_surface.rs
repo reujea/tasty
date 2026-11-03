@@ -711,7 +711,7 @@ pub fn render(convo: &Convo, busy: bool) -> String {
     // 물어보면 매 렌더마다 왕복이 생기고, 이 surface 는 문서를 통째로
     // 다시 실어야 갱신되므로(`webview.set_url` 이 유일한 수단) 그 비용이
     // 화면 깜빡임으로 나타난다.
-    h.push_str(&status_line(convo, busy));
+    h.push_str(r#"<div id="statusbar"></div>"#);
     h.push_str(&crate::send_queue::queue_html(&convo.queued));
     h.push_str(&crate::clear::note_html());
     if let Some(w) = convo.start_warning.as_deref() {
@@ -938,9 +938,9 @@ if(log)log.scrollTop=log.scrollHeight;
     h.push_str(&crate::clear::script_html());
     h.push_str(&crate::md_table::script_html());
     h.push_str(&crate::commands::script_html(convo.agent_kind.as_deref()));
-    h.push_str(&crate::statusline::script_html());
+    h.push_str(crate::statusline::style_html());
     h.push_str(crate::turn_time::style_html());
-    h.push_str(&crate::client::script_html(convo));
+    h.push_str(&crate::client::script_html(convo, busy));
     h
 }
 
@@ -994,7 +994,7 @@ fn stop_button() -> String {
 /// 그래서 여기 값은 *"이 탭이 관측한 것"* 이지 데몬의 현재 상태가
 /// 아니다 — 세션이 바깥에서 죽어도 이 줄은 모른다. 대시보드가 그 축을
 /// 맡는다.
-pub fn status_line(convo: &Convo, busy: bool) -> String {
+pub fn status_line(convo: &Convo, busy: bool) -> serde_json::Value {
     crate::statusline::render(convo, busy)
 }
 
@@ -1320,7 +1320,7 @@ mod tests {
             session_id: Some(full.into()),
             ..Default::default()
         };
-        let line = status_line(&c, false);
+        let line = crate::statusline::render_html(&c, false);
         assert!(line.contains(full), "세션 id 가 잘렸다: {line}");
     }
 
@@ -1333,7 +1333,7 @@ mod tests {
             agent_session_id: Some("6d1d8650-fea4".into()),
             ..Default::default()
         };
-        let line = status_line(&c, false);
+        let line = crate::statusline::render_html(&c, false);
         assert!(
             line.contains("6d1d8650-fea4"),
             "에이전트 세션 id 가 빠졌다: {line}"
@@ -1343,7 +1343,7 @@ mod tests {
             "이 탭의 세션 id 가 빠졌다: {line}"
         );
         c.agent_session_id = c.session_id.clone();
-        let line = status_line(&c, false);
+        let line = crate::statusline::render_html(&c, false);
         assert_eq!(
             line.matches("f2e706b0-eaec").count(),
             1,
@@ -1998,7 +1998,10 @@ mod tests {
             !h.contains(r#"<div class="err">"#),
             "멈춘 턴을 실패로 그린다"
         );
-        assert!(status_line(&c, false).contains(&crate::i18n::t("sup.status.last_stopped")));
+        assert!(
+            crate::statusline::render_html(&c, false)
+                .contains(&crate::i18n::t("sup.status.last_stopped"))
+        );
         assert_eq!(stopped_msg(a)["cls"], "got stopped");
 
         // 짝 — 중지 없이 실패하면 실패다.
@@ -2006,7 +2009,10 @@ mod tests {
         finish_turn(&mut c, b, Err("소켓 없음".into()));
         assert_eq!(c.turns[b].error.as_deref(), Some("소켓 없음"));
         assert!(!c.stopped.contains(&b));
-        assert!(status_line(&c, false).contains(&crate::i18n::t("sup.status.last_err")));
+        assert!(
+            crate::statusline::render_html(&c, false)
+                .contains(&crate::i18n::t("sup.status.last_err"))
+        );
 
         // 중지를 보냈는데 턴이 먼저 성공으로 끝나면 답이 남고 표시는 거둬진다.
         let d = begin_turn(&mut c, "y");
@@ -2365,7 +2371,7 @@ mod tests {
         // 도는 중 표시는 **상태줄**이 맡는다(0.1.17). 종전에는 폼 위
         // 별도 div 였는데, 상태줄이 같은 것을 말하므로 한 곳으로 모았다.
         assert!(
-            render(&c, true).contains(r#"<span class="wait">"#),
+            crate::statusline::render_html(&c, true).contains(r#"<span class="wait">"#),
             "도는 중 표시가 없다"
         );
         assert!(
@@ -2382,7 +2388,7 @@ mod tests {
             ..Default::default()
         };
         assert!(
-            status_line(&c, false).contains(r#"class="lines""#),
+            crate::statusline::render_html(&c, false).contains(r#"class="lines""#),
             "상태줄이 없다"
         );
         c.usage.model = Some("claude-haiku-4-5-20251001".into());
@@ -2398,7 +2404,12 @@ mod tests {
             known_agents: vec!["cc".into()],
             ..Default::default()
         };
-        let h = render(&c, false);
+        let doc = render(&c, false);
+        assert!(
+            doc.contains(r#"<div id="statusbar"></div>"#),
+            "상태줄 자리가 없다"
+        );
+        let h = crate::statusline::render_html(&c, false);
         assert!(h.contains(r#"class="status""#), "상태줄이 없다");
         // 세션 id 는 **통째로** 싣는다(2026-10-02 에 뒤집혔다).
         //
@@ -2408,7 +2419,7 @@ mod tests {
         // 맞춰 보려고 CLI 를 따로 띄워야 했다. 규칙을 지우지 않고 뒤집어
         // 적는다 — 뒤집은 사실 자체가 기록이다.
         assert!(h.contains("abcdef0123456789"), "세션 id 가 잘렸다");
-        assert!(h.contains("cc"), "agent 이름이 없다");
+        assert!(doc.contains("cc"), "agent 이름이 없다");
         // 대화가 비면 `idle` 이다 — 성공/실패 어느 쪽도 아니다.
         assert!(h.contains("대기"), "빈 대화인데 대기 표시가 없다");
     }
@@ -2440,17 +2451,17 @@ mod tests {
             ..Default::default()
         };
         assert!(
-            render(&ok, false).contains(r#"<span class="ok">"#),
+            crate::statusline::render_html(&ok, false).contains(r#"<span class="ok">"#),
             "정상인데 표시가 없다"
         );
         assert!(
-            render(&bad, false).contains(r#"<span class="bad">"#),
+            crate::statusline::render_html(&bad, false).contains(r#"<span class="bad">"#),
             "실패인데 정상으로 보인다"
         );
         // 둘이 **같은 표시를 내면** 이 줄은 아무것도 안 말한다.
         assert_ne!(
             render(&ok, false).contains(r#"<span class="bad">"#),
-            render(&bad, false).contains(r#"<span class="bad">"#),
+            crate::statusline::render_html(&bad, false).contains(r#"<span class="bad">"#),
             "정상과 실패가 같은 표시다"
         );
     }

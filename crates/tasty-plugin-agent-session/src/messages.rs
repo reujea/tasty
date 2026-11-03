@@ -16,8 +16,6 @@ const SCRIPT: &str = r#"<script>(function(){
 function byId(i){return document.getElementById(i);}
 function swap(el,html){if(el)el.outerHTML=html;}
 var H={
-'status.set':function(m){swap(document.querySelector('.status'),m.html);if(window.tastyTimes)tastyTimes();},
-'status.copied':function(m){var c=document.querySelector('.status .'+m.cls);if(!c)return;var n=document.createElement('span');n.className='ok';n.textContent=' '+m.text;c.after(n);setTimeout(function(){n.remove();},1500);},
 'activity.show':function(m){var a=byId('act');if(a)a.hidden=!m.show;},
 'note.set':function(m){var n=byId('clearnote');if(!n)return;n.textContent=m.text==null?'':m.text;n.hidden=m.text==null;},
 'ask.set':function(m){swap(byId('ask'),m.html);},
@@ -48,8 +46,6 @@ window.addEventListener('tasty:message',function(e){var m=e.detail;if(!m)return;
 /// 이 처리기 표가 받는 메시지 종류 — 대화 로그의 메시지는 페이지 앱(`client`)이 먼저 받는다.
 #[cfg(test)]
 pub const TYPES: &[&str] = &[
-    "status.set",
-    "status.copied",
     "activity.show",
     "note.set",
     "ask.set",
@@ -61,6 +57,8 @@ pub const TYPES: &[&str] = &[
 /// 페이지 앱이 받는 메시지 종류. `queue.settle` · `subs.set` 은 둘이 나눠 맡는다(로그 쪽은 앱).
 #[cfg(test)]
 pub const APP_TYPES: &[&str] = &[
+    "status.set",
+    "status.copied",
     "turn.settle",
     "turn.overdue",
     "turn.auto",

@@ -6,11 +6,14 @@
   'use strict';
   var P = window.preact, Hk = window.preactHooks, htm = window.htm;
   var root = document.getElementById('log');
+  var statusRoot = document.getElementById('statusbar');
   if (!P || !Hk || !htm || !root) return;
   var html = htm.bind(P.h);
   var S = window.__AS_STATE || {};
   var L = S.labels || {};
   var log = S.log || { turns: [], older: { archived: 0, items: [] }, sys: [], subs: '' };
+  var status = S.status || { lines: [] };
+  var copied = null;
   var nextKey = 1;
   function keyed(t) { t.k = nextKey++; return t; }
   log.turns.forEach(keyed);
@@ -99,6 +102,43 @@
     return out;
   }
 
+  // 상태줄 — 서버가 계산한 줄 · 토큰을 그대로 그린다.
+  function resetTime(ts) {
+    var d = new Date(ts * 1000);
+    return (d - Date.now() < 864e5)
+      ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+      : p2(d.getMonth() + 1) + '-' + p2(d.getDate()) + ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes());
+  }
+  function copyLink(mark) {
+    return function (e) { e.preventDefault(); location.hash = mark + '=' + Date.now(); };
+  }
+  function Tok(props) {
+    var k = props.k;
+    return html`<span title=${k.title || undefined}>${k.label ? html`<span class="k">${k.label}:</span>` : null}<b class=${k.cls || undefined}>${k.val}</b></span>`;
+  }
+  function Token(props) {
+    var k = props.k, note = copied && copied.cls === k.t ? html`<span class="ok">${' ' + copied.text}</span>` : null;
+    switch (k.t) {
+      case 'tok': return html`<${Tok} k=${k} />`;
+      case 'k': return html`<span class="k">${k.text}</span>`;
+      case 'perm': return html`<span class="k">⏵⏵</span> <${Tok} k=${k.tok} />`;
+      case 'cwd': return html`<a class="cwd" href="#" title=${k.title} onClick=${copyLink(k.mark)}><b>${k.val}</b></a>${note}`;
+      case 'sid': return html`<a class="sid" href="#" title=${k.title} onClick=${copyLink(k.mark)}><span class="k">${k.label}:</span><b>${k.val}</b></a>${note}`;
+      case 'limit': return html`<span title=${k.title}><span class="k">${k.label}:</span><b class=${k.cls}>${k.pct}%</b>(<time data-ts=${String(k.ts)}>${resetTime(k.ts)}</time>)</span>`;
+      case 'plain': return html`<span class=${k.cls}>${k.text}</span>`;
+    }
+    return null;
+  }
+  function StatusBar() {
+    var lines = status.lines.map(function (l, i) {
+      var parts = [];
+      l.forEach(function (k, j) { if (j) parts.push('  '); parts.push(html`<${Token} k=${k} />`); });
+      return html`<div class="ln" key=${i}>${parts}</div>`;
+    });
+    return html`<div class=${'status' + (status.folded ? ' folded' : '')}><a class="fold" href=${'#' + status.foldMark + '=1'} title=${status.foldTitle}>${status.arrow}</a><div class="lines">${lines}</div></div>`;
+  }
+  function drawStatus() { if (statusRoot) P.render(html`<${StatusBar} />`, statusRoot); }
+
   function nearEnd() { return root.scrollHeight - root.scrollTop - root.clientHeight < 48; }
   function draw(scroll) {
     P.render(html`<${Log} />`, root);
@@ -109,6 +149,15 @@
   function apply(m) {
     var t;
     switch (m.type) {
+      case 'status.set':
+        status = m.status;
+        drawStatus();
+        return true;
+      case 'status.copied':
+        copied = { cls: m.cls, text: m.text };
+        drawStatus();
+        setTimeout(function () { copied = null; drawStatus(); }, 1500);
+        return true;
       case 'turn.settle':
         t = log.turns[m.at];
         if (!t) return true;
@@ -156,6 +205,7 @@
     return false;
   }
 
-  window.__asApp = { apply: apply, state: log };
+  window.__asApp = { apply: apply, state: log, status: function () { return status; } };
+  drawStatus();
   draw(true);
 })();

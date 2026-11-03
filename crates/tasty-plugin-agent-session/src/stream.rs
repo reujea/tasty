@@ -921,7 +921,7 @@ mod tests {
             s.apply(&h, &mut c, &p).contains(&7),
             "상태줄을 다시 그리라고 안 했다"
         );
-        assert!(crate::statusline::render(&c[&7], false).contains("$18.17/$50.00"));
+        assert!(crate::statusline::render_html(&c[&7], false).contains("$18.17/$50.00"));
         assert!(
             !s.apply(&h, &mut c, &p).contains(&7),
             "같은 값에 또 그리라고 했다"

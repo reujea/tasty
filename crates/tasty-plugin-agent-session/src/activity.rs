@@ -251,7 +251,7 @@ impl Activity {
 /// 스크립트 쪽에서 칸을 하나씩 고치면 상태줄의 규칙(무엇을 어떤 색으로)이
 /// 두 벌이 된다. `status_line` 하나가 문서 첫 적재와 이 갱신을 같이 그린다.
 fn status_msg(convo: &session_surface::Convo, busy: bool) -> Value {
-    serde_json::json!({ "type": "status.set", "html": session_surface::status_line(convo, busy) })
+    serde_json::json!({ "type": "status.set", "status": session_surface::status_line(convo, busy) })
 }
 
 /// 표시를 켤 것인가 — 세션이 턴을 돌고 있고, **이 탭이 기다리는 턴이 없을 때**.
@@ -688,7 +688,7 @@ mod tests {
         let s = &status_sent(&host, 7007)[0];
         let m: Value = serde_json::from_str(s).expect("메시지");
         assert_eq!(m["type"], "status.set");
-        let html = m["html"].as_str().unwrap_or_default();
+        let html = crate::statusline::html_of(&m["status"]);
         assert!(
             html.contains("<b>2</b>"),
             "턴 수가 2 로 안 그려졌다: {html}"
@@ -779,6 +779,8 @@ mod tests {
             json!({"rows":[{"id":"s1","name":"named","pid":4242,"rss_kb":2048,"started_unix":0}]});
         act.note_agent_sessions(&host, &mut convos, &live);
         let s = status_sent(&host, 7007).pop().expect("상태줄을 안 그렸다");
+        let m: Value = serde_json::from_str(&s).expect("메시지");
+        let s = crate::statusline::html_of(&m["status"]);
         assert!(
             s.contains(">(named)<") && s.contains(">4242<") && s.contains(">2MB<"),
             "{s}"

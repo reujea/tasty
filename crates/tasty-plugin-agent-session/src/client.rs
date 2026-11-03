@@ -57,12 +57,16 @@ fn labels() -> Value {
 }
 
 /// 라이브러리 · 상태 · 앱 스크립트. 표(`md_table`) 스크립트 뒤에 싣는다 — 앱이 처음 그릴 때 표를 짓는다.
-pub fn script_html(c: &Convo) -> String {
-    let state = json!({ "log": log_state(c), "labels": labels() });
+pub fn script_html(c: &Convo, busy: bool) -> String {
+    let state = json!({
+        "log": log_state(c),
+        "status": crate::statusline::render(c, busy),
+        "labels": labels(),
+    });
     // `<` 를 전부 `<` 로 — 이 값은 `<script>` 안에 그대로 실린다.
     let boot = state.to_string().replace('<', "\\u003c");
     format!(
-        "<style>.subs-host{{display:contents}}</style><script>{PREACT}\n{HOOKS}\n{HTM}</script>\
+        "<style>.subs-host{{display:contents}}#statusbar{{flex-shrink:0}}</style><script>{PREACT}\n{HOOKS}\n{HTM}</script>\
          <script>window.__AS_STATE={boot};</script><script>{APP}</script>"
     )
 }
@@ -112,7 +116,7 @@ mod tests {
     fn the_boot_state_cannot_close_the_script() {
         let mut c = convo();
         c.turns[0].got = "</script><script>alert(1)</script>".into();
-        let h = script_html(&c);
+        let h = script_html(&c, false);
         assert!(!h.contains("</script><script>alert"));
         assert!(h.contains("window.__AS_STATE="));
     }
@@ -134,13 +138,25 @@ mod tests {
             at: Some(1_730_000_000),
         });
         crate::sys_note::open(&mut c, "[system] /compact".into());
-        std::fs::write(path, crate::session_surface::render(&c, false)).expect("문서 쓰기");
+        c.surface_id = 7;
+        c.listed_cwd = Some("/w/proj".into());
+        c.usage.model = Some("claude-<x>".into());
+        c.usage.five_hour = Some(crate::usage::Window {
+            utilization: 0.69,
+            resets_at: 1_791_878_400,
+        });
+        std::fs::write(&path, crate::session_surface::render(&c, false)).expect("문서 쓰기");
+        std::fs::write(
+            format!("{path}.status.html"),
+            crate::statusline::render_html(&c, false),
+        )
+        .expect("상태줄 쓰기");
     }
 
     /// 라이브러리 → 상태 → 앱 순서 — 앱은 앞의 둘을 읽는다.
     #[test]
     fn the_libraries_load_before_the_state_and_the_app() {
-        let h = script_html(&convo());
+        let h = script_html(&convo(), false);
         let lib = h.find("htm").expect("htm");
         let state = h.find("window.__AS_STATE=").expect("state");
         let app = h.find("window.__asApp").expect("app");

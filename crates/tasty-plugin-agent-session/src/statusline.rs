@@ -22,8 +22,9 @@
 //! ([`script_html`]) — plugin 에는 시간대를 아는 수단이 없다.
 
 use crate::session_info::Proc;
-use crate::session_surface::{self, Convo, escape};
+use crate::session_surface::{self, Convo};
 use crate::usage::Usage;
+use serde_json::{Value, json};
 
 /// 접기 단추가 내는 표식.
 pub const FOLD_MARK: &str = "agent-status";
@@ -114,49 +115,39 @@ pub fn parse_toggle(url: &str) -> bool {
 }
 
 /// 토큰 하나 — `라벨:값`. 라벨이 없으면 값만. 값은 늘 `<b>` 안이다(색은 `cls`).
-fn tok(label: Option<&'static str>, val: &str, cls: &str, hint: Option<&'static str>) -> String {
-    let title = hint
-        .map(|k| format!(r#" title="{}""#, escape(&crate::i18n::t(k))))
-        .unwrap_or_default();
-    let label = label
-        .map(|k| format!(r#"<span class="k">{}:</span>"#, escape(&crate::i18n::t(k))))
-        .unwrap_or_default();
-    let b = if cls.is_empty() {
-        "<b>".to_string()
-    } else {
-        format!(r#"<b class="{cls}">"#)
-    };
-    format!(r#"<span{title}>{label}{b}{}</b></span>"#, escape(val))
+fn tok(label: Option<&'static str>, val: &str, cls: &str, hint: Option<&'static str>) -> Value {
+    json!({
+        "t": "tok",
+        "label": label.map(crate::i18n::t),
+        "val": val,
+        "cls": cls,
+        "title": hint.map(crate::i18n::t),
+    })
 }
 
 /// 상태줄 전체.
-pub fn render(convo: &Convo, busy: bool) -> String {
+pub fn render(convo: &Convo, busy: bool) -> Value {
     let folded = convo.status_folded;
     let (arrow, hint) = if folded {
         ("▸", "sup.line.unfold")
     } else {
         ("▾", "sup.line.fold")
     };
-    let mut h = format!(
-        r##"<div class="status{}"><a class="fold" href="#{FOLD_MARK}=1" title="{}">{arrow}</a><div class="lines">"##,
-        if folded { " folded" } else { "" },
-        escape(&crate::i18n::t(hint)),
-    );
     let lines = if folded {
         vec![folded_line(convo)]
     } else {
         full_lines(convo, busy)
     };
-    for l in lines.into_iter().filter(|l| !l.is_empty()) {
-        h.push_str(r#"<div class="ln">"#);
-        h.push_str(&l.join("  "));
-        h.push_str("</div>");
-    }
-    h.push_str("</div></div>");
-    h
+    json!({
+        "folded": folded,
+        "arrow": arrow,
+        "foldTitle": crate::i18n::t(hint),
+        "foldMark": FOLD_MARK,
+        "lines": lines.into_iter().filter(|l| !l.is_empty()).collect::<Vec<_>>(),
+    })
 }
 
-fn folded_line(convo: &Convo) -> Vec<String> {
+fn folded_line(convo: &Convo) -> Vec<Value> {
     // `{작업 폴더} {프로필}({계정}) {종류}({대화 id})` — 어느 자리에서 누가 무엇으로 도는지만.
     let mut l = Vec::new();
     if let Some(c) = cwd_link(convo) {
@@ -176,14 +167,14 @@ fn folded_line(convo: &Convo) -> Vec<String> {
 }
 
 /// 작업 폴더 — 줄여 보이되, 누르면 전체 경로를 복사한다(`copy_cwd`). 툴팁이 전체 경로다.
-fn cwd_link(convo: &Convo) -> Option<String> {
+fn cwd_link(convo: &Convo) -> Option<Value> {
     let c = full_cwd(convo)?;
-    Some(format!(
-        r##"<a class="cwd" href="#" title="{} — {}" onclick="location.hash='{COPY_CWD_MARK}='+Date.now();return false;"><b>{}</b></a>"##,
-        escape(c),
-        escape(&crate::i18n::t("sup.line.copy_cwd")),
-        escape(&short_path(c)),
-    ))
+    Some(json!({
+        "t": "cwd",
+        "val": short_path(c),
+        "title": format!("{c} — {}", crate::i18n::t("sup.line.copy_cwd")),
+        "mark": COPY_CWD_MARK,
+    }))
 }
 
 /// agent 프로필 이름 — 그 프로필이 로그인한 계정을 옆에 붙인다(`account_email`, 알 때만).
@@ -205,7 +196,7 @@ fn session_of(convo: &Convo) -> Option<&str> {
 
 /// 현행화(임계를 넘었나 · 도는 중 · 직전 실패 — 사유는 탭의 알림 줄)와 캐시 재작성(직전 턴이 쉬지
 /// 않았는데 대화 전체를 다시 썼다, `cache_watch` · ADR-0380) 토큰.
-fn sync_and_cache_tokens(convo: &Convo) -> Vec<String> {
+fn sync_and_cache_tokens(convo: &Convo) -> Vec<Value> {
     let sync = crate::sync_compact::status_label(&convo.sync)
         .map(|(val, cls, hint)| tok(None, &crate::i18n::t(val), cls, Some(hint)));
     let cache = convo.cache.shown.map(|_| {
@@ -219,12 +210,12 @@ fn sync_and_cache_tokens(convo: &Convo) -> Vec<String> {
     sync.into_iter().chain(cache).collect()
 }
 
-fn full_lines(convo: &Convo, busy: bool) -> Vec<Vec<String>> {
+fn full_lines(convo: &Convo, busy: bool) -> Vec<Vec<Value>> {
     let u = &convo.usage;
     let mut out = Vec::new();
 
     // 1 — 자리 · 누구 · 프로세스.
-    let mut l = vec![r#"<span class="k">&gt;&gt;</span>"#.to_string()];
+    let mut l = vec![json!({ "t": "k", "text": ">>" })];
     if let Some(c) = cwd_link(convo) {
         l.push(c);
     }
@@ -330,10 +321,7 @@ fn full_lines(convo: &Convo, busy: bool) -> Vec<Vec<String>> {
     // 5 — 권한 · 이 탭의 세션 · 주고받음 · 마지막 응답.
     let mut l = Vec::new();
     if let Some(m) = &u.permission_mode {
-        l.push(format!(
-            r#"<span class="k">⏵⏵</span> {}"#,
-            tok(None, m, "", None)
-        ));
+        l.push(json!({ "t": "perm", "tok": tok(None, m, "", None) }));
     }
     // 이 탭의 supervisor id — 대화 id(`sess:`)와 다를 때만. 같으면 같은 값을 두 번 싣는다.
     if let Some(s) = convo
@@ -345,12 +333,13 @@ fn full_lines(convo: &Convo, busy: bool) -> Vec<Vec<String>> {
     }
     // 이 탭의 surface id — CLI · IPC 가 대상을 지정하는 값이다. 누르면 복사한다(`copy_surface`).
     if convo.surface_id != 0 {
-        l.push(format!(
-            r##"<a class="sid" href="#" title="{}" onclick="location.hash='{COPY_SURFACE_MARK}='+Date.now();return false;"><span class="k">{}:</span><b>{}</b></a>"##,
-            escape(&crate::i18n::t("sup.line.copy_surface")),
-            escape(&crate::i18n::t("sup.line.surface")),
-            convo.surface_id,
-        ));
+        l.push(json!({
+            "t": "sid",
+            "label": crate::i18n::t("sup.line.surface"),
+            "val": convo.surface_id.to_string(),
+            "title": crate::i18n::t("sup.line.copy_surface"),
+            "mark": COPY_SURFACE_MARK,
+        }));
     }
     // 주고받은 수 — 디스크로 옮기거나 버린 턴까지 센다(`turn_archive`). 메모리에 남은 수만 세면 한도를
     // 걸자마자 숫자가 줄어든다.
@@ -370,7 +359,7 @@ fn full_lines(convo: &Convo, busy: bool) -> Vec<Vec<String>> {
 /// 한도 사용률은 claude 가 `rate_limit_event` 를 낼 때만 온다 — 다른 값이 이미 보이는데 칸이 통째로
 /// 빠지면 기능이 없는 것처럼 읽히므로 `-` 로 자리를 지킨다. API 세션은 그 값이 오지 않으므로 잔액
 /// 대비 사용(`Total`)을 보이고, 한도 줄이 이미 왔으면 그쪽이 이긴다(`budget`).
-fn limit_tokens(u: &Usage) -> Vec<String> {
+fn limit_tokens(u: &Usage) -> Vec<Value> {
     let windows_seen = u.five_hour.is_some() || u.seven_day.is_some();
     if !windows_seen && (u.budget.is_some() || u.api_key) {
         let balance = u.budget.map_or_else(crate::budget::balance, |b| b.balance);
@@ -395,15 +384,20 @@ fn limit_tokens(u: &Usage) -> Vec<String> {
         ("sup.line.seven", u.seven_day),
     ] {
         match w {
-            Some(w) => l.push(format!(
-                r#"<span title="{}"><span class="k">{}:</span><b class="{}">{}%</b>(<time data-ts="{}"></time>)</span>"#,
-                escape(&crate::i18n::t("sup.status.account_hint")),
-                escape(&crate::i18n::t(label)),
-                level(w.utilization),
-                percent(w.utilization),
-                w.resets_at
+            Some(w) => l.push(json!({
+                "t": "limit",
+                "label": crate::i18n::t(label),
+                "cls": level(w.utilization),
+                "pct": percent(w.utilization),
+                "ts": w.resets_at,
+                "title": crate::i18n::t("sup.status.account_hint"),
+            })),
+            None if seen => l.push(tok(
+                Some(label),
+                "-",
+                "",
+                Some("sup.status.account_pending"),
             )),
-            None if seen => l.push(tok(Some(label), "-", "", Some("sup.status.account_pending"))),
             None => {}
         }
     }
@@ -412,7 +406,7 @@ fn limit_tokens(u: &Usage) -> Vec<String> {
 
 /// 그 agent 프로필 전체의 최근 1분 사용 · 최근 5분 429 · 차단 — 한도는 프로필이 쓰는 계정에 걸린다
 /// (`rate_meter` · `rate_block`). 아직 못 쟀으면 빼고, 1분 동안 요청이 없으면 `-` 다.
-fn meter_tokens(convo: &Convo) -> Vec<String> {
+fn meter_tokens(convo: &Convo) -> Vec<Value> {
     let mut l = Vec::new();
     if let Some(m) = convo.meter {
         let val = if m.requests == 0 {
@@ -452,7 +446,7 @@ fn meter_tokens(convo: &Convo) -> Vec<String> {
 }
 
 /// 마지막 턴의 결과 — 색으로 가른다. 실패가 대화 중간에 묻히면 답이 안 온 것과 오류를 못 가른다.
-fn last_reply(convo: &Convo, busy: bool) -> String {
+fn last_reply(convo: &Convo, busy: bool) -> Value {
     let (cls, key) = if busy {
         ("wait", "sup.status.waiting")
     } else {
@@ -465,14 +459,11 @@ fn last_reply(convo: &Convo, busy: bool) -> String {
             None => ("k", "sup.status.idle"),
         }
     };
-    format!(
-        r#"<span class="{cls}">{}</span>"#,
-        escape(&crate::i18n::t(key))
-    )
+    json!({ "t": "plain", "cls": cls, "text": crate::i18n::t(key) })
 }
 
 /// pid · 메모리 토큰. 데몬이 살아 있다고 판정한 세션에만 값이 온다(`session_info`).
-pub fn proc_tokens(p: Option<&Proc>, _now: i64) -> Vec<String> {
+pub fn proc_tokens(p: Option<&Proc>, _now: i64) -> Vec<Value> {
     let Some(p) = p else {
         return Vec::new();
     };
@@ -497,7 +488,7 @@ pub fn proc_key(p: Option<&Proc>, now: i64) -> String {
         .and_then(|p| p.started_unix)
         .map(|at| crate::session_info::elapsed((now - at).max(0)))
         .unwrap_or_default();
-    format!("{}|{up}", proc_tokens(p, now).join(""))
+    format!("{}|{up}", Value::Array(proc_tokens(p, now)))
 }
 
 /// 집 폴더를 `~` 로, 깊으면 `~/첫/…/끝` 으로.
@@ -560,7 +551,7 @@ fn level(r: f64) -> &'static str {
 
 /// 상태줄 모양과 리셋 시각을 현지 시각으로 바꾸는 함수 — 문서 끝에 한 번 싣는다. 상태줄을 다시
 /// 그린 뒤에도 부른다(`activity::status_script`). 24시간 안이면 시각만, 넘으면 `MM-DD HH:mm`.
-pub fn script_html() -> String {
+pub fn style_html() -> &'static str {
     r#"<style>
  .status{display:flex;gap:8px;align-items:flex-start;padding:6px 16px;border-top:1px solid #2a2e37;
          background:#14161b;color:#6b7280;font-size:11px;line-height:1.6;flex-shrink:0}
@@ -572,20 +563,80 @@ pub fn script_html() -> String {
  .status b{color:#8b93a1;font-weight:400;user-select:text}
  .status .k{color:#525a68}
  .status .ok{color:#5ac17d} .status .bad{color:#e06c75} .status .wait{color:#d8a33c}
-</style>
-<script>
-window.tastyTimes=function(){
-  var p=function(x){return (x<10?'0':'')+x;};
-  document.querySelectorAll('.status time[data-ts]').forEach(function(t){
-    var d=new Date(+t.getAttribute('data-ts')*1000);
-    t.textContent=(d-Date.now()<864e5)
-      ?d.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})
-      :p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes());
-  });
-};
-tastyTimes();
-</script>"#
-        .to_string()
+</style>"#
+}
+
+/// 페이지 앱의 `StatusBar` 와 같은 모양으로 그린다 — 시험 전용. 페이지 검사(jsdom)가 둘이 같은지 본다.
+#[cfg(test)]
+pub(crate) fn render_html(convo: &Convo, busy: bool) -> String {
+    html_of(&render(convo, busy))
+}
+
+#[cfg(test)]
+pub(crate) fn html_of(v: &Value) -> String {
+    use crate::session_surface::escape;
+    let s = |x: &Value| escape(x.as_str().unwrap_or_default());
+    fn tok_html(k: &Value) -> String {
+        use crate::session_surface::escape;
+        let s = |x: &Value| escape(x.as_str().unwrap_or_default());
+        let title = k["title"]
+            .as_str()
+            .map(|t| format!(r#" title="{}""#, escape(t)))
+            .unwrap_or_default();
+        let label = k["label"]
+            .as_str()
+            .map(|l| format!(r#"<span class="k">{}:</span>"#, escape(l)))
+            .unwrap_or_default();
+        let cls = k["cls"]
+            .as_str()
+            .filter(|c| !c.is_empty())
+            .map(|c| format!(r#" class="{c}""#))
+            .unwrap_or_default();
+        format!(r#"<span{title}>{label}<b{cls}>{}</b></span>"#, s(&k["val"]))
+    }
+    let token = |k: &Value| -> String {
+        match k["t"].as_str().unwrap_or_default() {
+            "tok" => tok_html(k),
+            "k" => format!(r#"<span class="k">{}</span>"#, s(&k["text"])),
+            "perm" => format!(r#"<span class="k">⏵⏵</span> {}"#, tok_html(&k["tok"])),
+            "cwd" => format!(
+                r##"<a class="cwd" href="#" title="{}"><b>{}</b></a>"##,
+                s(&k["title"]),
+                s(&k["val"])
+            ),
+            "sid" => format!(
+                r##"<a class="sid" href="#" title="{}"><span class="k">{}:</span><b>{}</b></a>"##,
+                s(&k["title"]),
+                s(&k["label"]),
+                s(&k["val"])
+            ),
+            "limit" => format!(
+                r#"<span title="{}"><span class="k">{}:</span><b class="{}">{}%</b>(<time data-ts="{}"></time>)</span>"#,
+                s(&k["title"]),
+                s(&k["label"]),
+                s(&k["cls"]),
+                k["pct"],
+                k["ts"]
+            ),
+            "plain" => format!(r#"<span class="{}">{}</span>"#, s(&k["cls"]), s(&k["text"])),
+            _ => String::new(),
+        }
+    };
+    let mut h = format!(
+        r##"<div class="status{}"><a class="fold" href="#{}=1" title="{}">{}</a><div class="lines">"##,
+        if v["folded"] == true { " folded" } else { "" },
+        s(&v["foldMark"]),
+        s(&v["foldTitle"]),
+        s(&v["arrow"]),
+    );
+    for l in v["lines"].as_array().into_iter().flatten() {
+        let parts: Vec<String> = l.as_array().into_iter().flatten().map(token).collect();
+        h.push_str(r#"<div class="ln">"#);
+        h.push_str(&parts.join("  "));
+        h.push_str("</div>");
+    }
+    h.push_str("</div></div>");
+    h
 }
 
 #[cfg(test)]
@@ -620,7 +671,7 @@ mod tests {
     /// 다섯 줄에 실측 값이 다 실린다 — 순서대로.
     #[test]
     fn the_full_status_line_carries_every_value_in_order() {
-        let h = render(&convo(&[INIT, RATE, RESULT]), false);
+        let h = render_html(&convo(&[INIT, RATE, RESULT]), false);
         let want = [
             "/w/proj",
             "@dev(named)",
@@ -655,10 +706,10 @@ mod tests {
     #[test]
     fn the_profile_minute_rides_on_the_limit_line() {
         let mut c = convo(&[INIT, RESULT]);
-        let quiet = render(&c, false);
+        let quiet = render_html(&c, false);
         assert!(!quiet.contains("req ↑"), "{quiet}");
         c.meter = Some(crate::rate_meter::Meter::default());
-        let h = render(&c, false);
+        let h = render_html(&c, false);
         assert!(
             h.contains(&format!(
                 "{}:</span><b>-</b>",
@@ -676,7 +727,7 @@ mod tests {
             ..Default::default()
         });
         c.held_secs = Some(720);
-        let h = render(&c, false);
+        let h = render_html(&c, false);
         let line = h
             .split(r#"<div class="ln">"#)
             .nth(4)
@@ -700,7 +751,7 @@ mod tests {
         c.status_folded = true;
         c.agent_kind = Some("claude".into());
         c.account_email = Some("me@example.com".into());
-        let h = render(&c, false);
+        let h = render_html(&c, false);
         assert_eq!(h.matches(r#"<div class="ln">"#).count(), 1, "{h}");
         let mut at = 0;
         for w in [
@@ -724,7 +775,7 @@ mod tests {
         // 계정을 모르면 프로필 이름만 · 대화 id 가 아직 없으면 supervisor id.
         c.account_email = None;
         c.agent_session_id = None;
-        let h = render(&c, false);
+        let h = render_html(&c, false);
         assert!(h.contains(">dev<") && h.contains(">claude(sup-1)<"), "{h}");
     }
 
@@ -733,32 +784,32 @@ mod tests {
     fn the_full_line_suffixes_the_account_to_the_profile() {
         let mut c = convo(&[INIT]);
         c.account_email = Some("me@example.com".into());
-        let h = render(&c, false);
+        let h = render_html(&c, false);
         assert!(h.contains(">@dev(me@example.com)(named)<"), "{h}");
     }
 
     /// 한도 줄이 아직 안 왔으면 `-` 로 자리를 지키고, API 세션은 Total 이다. 차오른 칸은 색이 붙는다.
     #[test]
     fn limits_hold_their_place_and_api_sessions_show_total() {
-        let h = render(&convo(&[INIT, RESULT]), false);
+        let h = render_html(&convo(&[INIT, RESULT]), false);
         assert_eq!(h.matches("<b>-</b>").count(), 2, "{h}");
         let keyed = INIT.replace(
             r#""apiKeySource":"none""#,
             r#""apiKeySource":"ANTHROPIC_API_KEY""#,
         );
         let mut c = convo(&[&keyed, RESULT]);
-        assert!(!render(&c, false).contains("<b>-</b>"));
+        assert!(!render_html(&c, false).contains("<b>-</b>"));
         crate::usage::apply_budget(
             &mut c.usage,
             &serde_json::json!({"spent": 40.0, "balance": 50.0}),
         );
-        assert!(render(&c, false).contains(r#"<b class="wait">$40.00/$50.00</b>"#));
+        assert!(render_html(&c, false).contains(r#"<b class="wait">$40.00/$50.00</b>"#));
         let mut w = convo(&[INIT, RATE, RESULT]);
         w.usage.seven_day = Some(Window {
             utilization: 0.95,
             resets_at: 0,
         });
-        assert!(render(&w, false).contains(r#"<b class="bad">95%</b>"#));
+        assert!(render_html(&w, false).contains(r#"<b class="bad">95%</b>"#));
     }
 
     /// 값을 모르면 그 토큰이 빠지고, 빈 줄은 안 그린다 — 첫 턴 전 탭은 짧다.
@@ -768,7 +819,7 @@ mod tests {
             session_id: Some("sup-1".into()),
             ..Default::default()
         };
-        let h = render(&c, false);
+        let h = render_html(&c, false);
         assert!(
             !h.contains("PID") && !h.contains("Cost") && !h.contains("■"),
             "{h}"
@@ -787,7 +838,7 @@ mod tests {
         let mut c = convo(&[]);
         c.usage.model = Some("<img src=x onerror=alert(1)>".into());
         c.listed_name = Some("<b>x</b>".into());
-        let h = render(&c, false);
+        let h = render_html(&c, false);
         assert!(!h.contains("<img") && !h.contains("<b>x</b>"), "{h}");
     }
 
@@ -824,7 +875,7 @@ mod tests {
         }
         let mut c = convo(&[]);
         c.listed_cwd = Some("/a/b/c/d/e/f".into());
-        let h = render(&c, false);
+        let h = render_html(&c, false);
         assert!(
             h.contains(r#"class="cwd""#)
                 && h.contains("/a/…/f")
@@ -871,9 +922,9 @@ mod tests {
             }
         }
         let mut c = convo(&[]);
-        assert!(!render(&c, false).contains(r#"class="sid""#));
+        assert!(!render_html(&c, false).contains(r#"class="sid""#));
         c.surface_id = 42;
-        let h = render(&c, false);
+        let h = render_html(&c, false);
         assert!(
             h.contains(r#"class="sid""#) && h.contains("<b>42</b>"),
             "{h}"
