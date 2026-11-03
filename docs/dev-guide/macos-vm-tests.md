@@ -44,6 +44,13 @@ bash scripts/macos-vm-test.sh test unit   # 범위 하나만
 로그는 `target/macos-vm/<단계>.log` 에 남는다(`TASTY_VM_OUT` 로 옮길 수 있다). 가상머신 이름과
 이미지는 `TASTY_VM_NAME` · `TASTY_VM_IMAGE` 로 덮는다.
 
+구간마다 걸린 시간은 같은 자리의 `timings.tsv` 에 `phase` · `seconds` · `rc` 세 열로 남고, 끝에 분·초
+요약이 찍힌다. 구간은 `boot`(가상머신 기동) · `clean`(캐시 판정·정리와 디스크 여유) · `sync`(작업 트리
+옮기기) 와 실행한 단계들이다. `unit` 범위는 `unit-build`(`cargo build --workspace`) 와 `unit`(`cargo test`)
+두 단계로 나뉘어 빌드 시간과 시험 시간을 따로 보며, 빌드가 실패하면 시험 단계를 건너뛰고 `unit` 도
+실패로 센다. 한 구간이 끝날 때마다 한 줄씩 더하므로 도중에 멈춘 실행도 끝난 구간까지는 남는다. 실행을
+새로 시작하면 파일을 비운다 — 실행끼리 비교하려면 `TASTY_VM_OUT` 을 실행마다 달리 준다.
+
 | 변수 | 값 | 기본 |
 |---|---|---|
 | `TASTY_VM_CLEAN` | `auto` §3 의 문턱을 넘을 때만 빌드 캐시를 지운다 · `1` 늘 지운다 · `0` 늘 남긴다 | `auto` |
@@ -54,7 +61,7 @@ bash scripts/macos-vm-test.sh test unit   # 범위 하나만
 | `TASTY_VM_KEEP_MIN_FREE_GB` | 캐시를 남길 때 요구하는 디스크 여유의 하한(GB) | `3` |
 
 실측 2026-10-15(M5 Pro 호스트, macOS 26.6.2 게스트): `prepare` 30 초, 첫 `test unit` 529 초(빌드
-포함), `test gui` 약 160 초. 두 번째부터는 가상머신 안의 빌드 캐시를 쓴다.
+포함 — 지금은 `timings.tsv` 의 `unit-build` · `unit` 으로 나뉜다), `test gui` 약 160 초. 두 번째부터는 가상머신 안의 빌드 캐시를 쓴다.
 
 ### 2.1 네트워크 — Cloudflare WARP 를 쓰는 호스트
 

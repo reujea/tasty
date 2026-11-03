@@ -65,6 +65,7 @@ fn install_stubs(dir: &Path, with_tart: bool) -> std::path::PathBuf {
          *tasty-target-kb*) echo \"${STUB_TARGET_KB:-1048576}\"; exit 0 ;;\n\
          *tasty-built-rev*) echo \"${STUB_BUILT_REV:-}\"; exit 0 ;;\n\
          *x86_64-w64-mingw32-gcc*) exit \"${STUB_MINGW_RC:-0}\" ;;\n\
+         *vm-unit-build.log*) exit \"${STUB_BUILD_RC:-0}\" ;;\n\
          esac\n\
          printf '%s\\n' \"${STUB_SSH_OUT:-}\"\n",
     );
@@ -687,5 +688,81 @@ fn auto_clears_a_small_cache_when_the_disk_is_short() {
     assert!(
         text.contains("빌드 캐시를 지운다 — 디스크 여유 5 GB 가 필요한 11 GB 보다 적다"),
         "{text}"
+    );
+}
+
+/// 구간마다 걸린 시간을 `timings.tsv` 에 한 줄씩 남기고 끝에 요약한다 — 실행끼리 어디가 느려졌는지 비교한다.
+#[test]
+fn a_test_run_records_how_long_each_phase_took() {
+    let d = tempfile::tempdir().expect("임시 디렉토리");
+    let env = [
+        ("STUB_VM", "1"),
+        ("STUB_IP", "1"),
+        ("STUB_SSH", "1"),
+        ("STUB_SSH_OUT", "true"),
+    ];
+    let (rc, text) = run(d.path(), true, true, &["test", "gates"], &env);
+    assert_eq!(rc, 0, "{text}");
+    assert!(text.contains("구간별 시간"), "{text}");
+    let tsv =
+        fs::read_to_string(d.path().join("root/target/macos-vm/timings.tsv")).expect("timings.tsv");
+    let phases: Vec<&str> = tsv
+        .lines()
+        .skip(1)
+        .map(|l| l.split('\t').next().unwrap_or(""))
+        .collect();
+    assert_eq!(phases, ["boot", "clean", "sync", "gates"], "{tsv}");
+    for line in tsv.lines().skip(1) {
+        let cols: Vec<&str> = line.split('\t').collect();
+        assert_eq!(cols.len(), 3, "{line}");
+        assert!(cols[1].parse::<u64>().is_ok(), "{line}");
+        assert_eq!(cols[2], "0", "{line}");
+    }
+}
+
+/// unit 은 빌드와 시험을 단계로 나눠 각자의 시간을 남기고, 빌드가 실패하면 시험을 돌리지 않는다.
+#[test]
+fn the_unit_scope_times_the_build_apart_from_the_tests() {
+    let d = tempfile::tempdir().expect("임시 디렉토리");
+    let env = [
+        ("STUB_VM", "1"),
+        ("STUB_IP", "1"),
+        ("STUB_SSH", "1"),
+        ("STUB_SSH_OUT", "true"),
+    ];
+    let (rc, text) = run(d.path(), true, true, &["test", "unit"], &env);
+    assert_eq!(rc, 0, "{text}");
+    let build = text.find("▶ unit-build").expect(&text);
+    let test = text.find("▶ unit\n").expect(&text);
+    assert!(build < test, "{text}");
+    let tsv =
+        fs::read_to_string(d.path().join("root/target/macos-vm/timings.tsv")).expect("timings.tsv");
+    assert!(
+        tsv.contains("\nunit-build\t") && tsv.contains("\nunit\t"),
+        "{tsv}"
+    );
+}
+
+/// 빌드가 실패하면 시험 단계는 돌지 않고 unit 도 실패로 센다.
+#[test]
+fn a_failed_unit_build_skips_the_tests() {
+    let d = tempfile::tempdir().expect("임시 디렉토리");
+    let env = [
+        ("STUB_VM", "1"),
+        ("STUB_IP", "1"),
+        ("STUB_SSH", "1"),
+        ("STUB_SSH_OUT", "true"),
+        ("STUB_BUILD_RC", "1"),
+    ];
+    let (rc, text) = run(d.path(), true, true, &["test", "unit"], &env);
+    assert_eq!(rc, 1, "{text}");
+    assert!(text.contains("▶ unit-build"), "{text}");
+    assert!(!text.contains("▶ unit\n"), "{text}");
+    assert!(text.contains("실패한 단계: unit-build unit"), "{text}");
+    let tsv =
+        fs::read_to_string(d.path().join("root/target/macos-vm/timings.tsv")).expect("timings.tsv");
+    assert!(
+        tsv.contains("\nunit-build\t") && tsv.trim_end().ends_with("\t1"),
+        "{tsv}"
     );
 }

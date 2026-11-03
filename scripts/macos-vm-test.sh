@@ -446,16 +446,42 @@ stamp_guest() {
     guest "mkdir -p $GUEST_TREE/target && echo $rev > $BUILT_REV"
 }
 
+# 구간마다 걸린 시간을 남긴다 — 실행끼리 비교해 빌드·시험·옮기기 가운데 어디가 느려졌는지 본다.
+# `$OUT/timings.tsv` 에 `구간<TAB>초<TAB>rc` 를 끝날 때마다 한 줄씩 더하므로, 도중에 멈춰도 끝난 구간은 남는다.
+# 구간 함수를 `|| rc=$?` 로 감싸 재지 않는다 — 그 문맥에서는 함수 안의 `set -e` 가 꺼진다.
+TIMINGS=()
+PHASE_T0=0
+phase_start() { PHASE_T0=$(date +%s); }
+phase_end() {
+    local sec=$(($(date +%s) - PHASE_T0))
+    TIMINGS+=("$1 $sec ${2:-0}")
+    printf '%s\t%s\t%s\n' "$1" "$sec" "${2:-0}" >>"$OUT/timings.tsv"
+}
+print_timings() {
+    [ ${#TIMINGS[@]} -gt 0 ] || return 0
+    local row name sec rc
+    say "구간별 시간 — $OUT/timings.tsv"
+    for row in "${TIMINGS[@]}"; do
+        read -r name sec rc <<<"$row"
+        say "$(printf '  %-12s %3dm %02ds' "$name" $((sec / 60)) $((sec % 60)))$([ "$rc" = 0 ] || echo " rc=$rc")"
+    done
+}
+
 # 한 단계를 돌리고 로그를 호스트로 가져온다. 실패해도 다음 단계로 간다 — 한 번에 전부 본다.
+# 결과는 반환값이 아니라 LAST_RC 에 둔다 — 0 이 아닌 반환은 `set -e` 로 다음 단계를 막는다.
 FAILED=()
+LAST_RC=0
 step() {
     local name="$1" script="$2"
     say "▶ $name"
     local rc=0
+    phase_start
     # 증분 컴파일 캐시를 안 만든다 — 늘리기 전 이미지 디스크(50 GB)에서 첫 빌드 캐시 16 GB 중 9.4 GB 가
     # 그것이었고, 두 번째 빌드에서 디스크가 차 rustc 가 죽었다(실측 2026-10-15). CI 와 같은 설정이다.
     guest "cd $GUEST_TREE && export CARGO_INCREMENTAL=0 && { $script ; } > ~/vm-$name.log 2>&1" || rc=$?
     guest "cat ~/vm-$name.log" > "$OUT/$name.log" || true
+    phase_end "$name" "$rc"
+    LAST_RC=$rc
     if [ "$rc" -eq 0 ]; then
         say "  통과 — $OUT/$name.log"
     else
@@ -467,11 +493,11 @@ step() {
 cmd_test() {
     local scope="${1:-all}"
     case "$scope" in all|unit|gates|gui|windows|pkg) ;; *) die "범위는 all·unit·gates·gui·windows·pkg 중 하나다: $scope" ;; esac
-    boot
     mkdir -p "$OUT"
-    clean_guest
-    sync_tree
-    stamp_guest
+    printf 'phase\tseconds\trc\n' >"$OUT/timings.tsv"
+    phase_start; boot; phase_end boot
+    phase_start; clean_guest; phase_end clean
+    phase_start; sync_tree; stamp_guest; phase_end sync
     guest "sw_vers -productVersion; cd $GUEST_TREE && rustc --version" | tee "$OUT/env.txt"
 
     if [ "$scope" = all ] || [ "$scope" = gates ]; then
@@ -484,7 +510,15 @@ cmd_test() {
     if [ "$scope" = all ] || [ "$scope" = unit ]; then
         # plugin 실행 파일을 먼저 짓는다 — `cargo test` 는 그것을 `target/debug/` 에 안 만들고, e2e
         # 하네스는 그 자리의 plugin 을 띄운다(없으면 `unknown surface kind: agent_session`).
-        step unit "${TASTY_VM_RUSTFLAGS:+export RUSTFLAGS='$TASTY_VM_RUSTFLAGS'; }"'cargo build --workspace --locked && cargo test --workspace --locked --no-fail-fast'
+        # 빌드와 시험을 단계로 나눠 각자의 시간과 로그를 남긴다. 빌드가 실패하면 시험은 돌리지 않는다.
+        local rf="${TASTY_VM_RUSTFLAGS:+export RUSTFLAGS='$TASTY_VM_RUSTFLAGS'; }"
+        step unit-build "$rf"'cargo build --workspace --locked'
+        if [ "$LAST_RC" -eq 0 ]; then
+            step unit "$rf"'cargo test --workspace --locked --no-fail-fast'
+        else
+            say "  unit 을 건너뛴다 — 빌드가 실패했다"
+            FAILED+=(unit)
+        fi
     fi
     if [ "$scope" = pkg ]; then
         [ -n "${TASTY_VM_PKG:-}" ] || die "pkg 범위는 TASTY_VM_PKG 가 필요하다"
@@ -509,6 +543,7 @@ cmd_test() {
             cargo clippy --locked --target x86_64-pc-windows-gnu --workspace --all-targets -- -D clippy::correctness'
     fi
 
+    print_timings
     if [ ${#FAILED[@]} -eq 0 ]; then
         say "전부 통과 ($scope)"
     else
