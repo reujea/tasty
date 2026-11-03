@@ -17,6 +17,7 @@
 //! 영향을 주면 의존하는 두 플러그인의 버전도 갱신해야 한다
 //! (docs/dev-guide/release.md#플러그인-버전-비교).
 
+pub mod checklist;
 pub mod children;
 pub mod host_call;
 pub mod params;
@@ -25,4 +26,6 @@ pub mod reboot;
 pub mod remote_attach;
 pub mod remote_owner;
 pub mod remote_results;
+pub mod tail;
 pub mod task_turn;
+pub mod transcript;
