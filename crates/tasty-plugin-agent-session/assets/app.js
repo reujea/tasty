@@ -187,8 +187,11 @@
     var t;
     switch (m.type) {
       case 'ask.set':
+        // 카드가 나타나면 로그가 짧아진다 — 끝을 보고 있었으면 끝을 그대로 보인다.
+        var keep = nearEnd();
         ask = m.ask; askError = null;
         drawAsk();
+        if (keep) root.scrollTop = root.scrollHeight;
         return true;
       case 'ask.error':
         if (ask) { askError = m.text; drawAsk(); }
@@ -205,11 +208,13 @@
       case 'turn.settle':
         t = log.turns[m.at];
         if (!t) return true;
+        // 맨 아래를 보고 있었으면 답이 길어져도 끝을 따라간다 — 위를 읽던 사람은 그대로 둔다.
+        var follow = nearEnd();
         t.pending = false; t.overdue = false;
         if (m.cls === 'err') { t.error = m.text; }
         else if (m.cls.indexOf('stopped') >= 0) { t.stopped = true; }
         else { t.got = m.text; t.error = null; }
-        draw(false);
+        draw(follow);
         return true;
       case 'turn.overdue':
         t = log.turns[m.at];
