@@ -223,6 +223,29 @@ impl GuiTestInstance {
         self.process.id()
     }
 
+    /// 격리 홈 — plugin 데이터(프로필 등)를 미리 깔아야 하는 시험이 쓴다.
+    #[cfg(target_os = "macos")]
+    pub fn home(&self) -> &std::path::Path {
+        &self.isolated_home
+    }
+
+    /// 화면 좌표(논리 pt, 주 화면 왼쪽 위 기준)를 OS 수준으로 한 번 누른다. native WebView 처럼 egui · 터미널
+    /// 주입 경로가 닿지 않는 곳에 쓴다. 좌표는 `debug.window.list` 의 `inner_position` 과
+    /// `debug.surface_rect` 로 계산한다.
+    #[cfg(target_os = "macos")]
+    pub fn click_screen_points(&mut self, x: f64, y: f64) {
+        self.focus();
+        std::thread::sleep(Duration::from_millis(50));
+        self.enigo
+            .move_mouse(x.round() as i32, y.round() as i32, Coordinate::Abs)
+            .expect("mouse move failed");
+        std::thread::sleep(Duration::from_millis(80));
+        self.enigo
+            .button(enigo::Button::Left, Direction::Click)
+            .expect("mouse click failed");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
     pub fn focus(&self) {
         #[cfg(target_os = "windows")]
         // SAFETY: HWND는 spawn에서 얻은 Win32 핸들 값이며 이 호출에서 메모리 포인터로 역참조하지 않는다.

@@ -1,0 +1,169 @@
+//! agent-session 대화 탭의 GUI 시험(macOS). 번들 plugin 을 띄워야 해서 `gui_tests` 와 다른 바이너리다 — 번들 사용은
+//! 바이너리 단위로 정한다(`spawn_diag::SUITES_THAT_CALL_BUNDLED_PLUGINS`).
+//! 격리된 디스플레이에서 `cargo test --test agent_session_gui -- --ignored --test-threads=1 a_chat_tab` 로 실행한다.
+//!
+//! agent-session 대화 탭(macOS) — 가짜 claude(stream-json)로 멀티턴, 입력칸 실입력, 권한 카드 실클릭을 돌린다.
+//!
+//! 대화 문서는 native WebView 라 egui · 터미널 주입이 닿지 않는다. 그래서 OS 수준 입력을 쓴다. 문서 아래쪽의
+//! 높이(상태줄 줄 수 · webview 크기 반영 시점)가 실행마다 달라 고정 좌표로는 못 누른다 — surface 왼쪽 열을 아래에서
+//! 위로 훑으며 누르고, plugin 쪽 결과(턴이 붙었나 · 허용을 받았나)로 맞는 자리를 가린다. 그 열에는 보내기 · 비우기 ·
+//! 거부처럼 상태를 바꾸는 단추가 없다(모두 오른쪽이다). 끝내 결과가 없으면 실패한다.
+
+#![cfg(target_os = "macos")]
+// 이유: 공용 GUI 도우미(gui_common) 가운데 이 바이너리가 쓰는 것은 일부뿐이다.
+#![allow(dead_code)]
+
+mod gui_common;
+
+use enigo::Key;
+use serde_json::{Value, json};
+use std::time::Duration;
+
+/// 받은 말에 따라 답한다 — 표 · 권한 질문 · 나머지는 턴 번호를 붙여 되돌린다.
+const FAKE_CLAUDE: &str = r#"#!/bin/sh
+sid=""
+while [ $# -gt 0 ]; do case "$1" in --session-id|--resume) sid="$2"; shift ;; esac; shift; done
+n=0
+turn() {
+  n=$((n+1))
+  text=$(printf '%s' "$1" | sed -n 's/.*"text":"\([^"]*\)".*/\1/p')
+  printf '{"type":"system","subtype":"init","session_id":"%s","model":"fake-model"}\n' "$sid"
+  case "$text" in
+*perm*)
+  printf '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls -la"}}}\n'
+  IFS= read -r ans
+  case "$ans" in *'"behavior":"allow"'*) out="allowed (turn $n)" ;; *) out="denied (turn $n)" ;; esac ;;
+*) out="echo: $text (turn $n)" ;;
+  esac
+  printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$out"
+  printf '{"type":"result","subtype":"success","is_error":false,"duration_ms":1200,"total_cost_usd":0.01,"usage":{"input_tokens":1500,"output_tokens":42}}\n'
+}
+while IFS= read -r line; do case "$line" in *'"type":"user"'*) turn "$line" ;; esac; done
+"#;
+
+/// 입력칸 글자 열 · 권한 카드 Allow 열 — surface 왼쪽에서 잰 논리 pt. 높이는 훑어서 찾는다.
+const INPUT_X: f64 = 106.0;
+const ALLOW_X: f64 = 63.0;
+
+fn install_fake_profile(inst: &gui_common::GuiTestInstance) {
+    use std::os::unix::fs::PermissionsExt;
+    let home = inst.home();
+    let script = home.join("fake-claude");
+    std::fs::write(&script, FAKE_CLAUDE).expect("가짜 claude 쓰기");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("실행권한");
+    let profiles = home.join("plugin-data/com.tasty.agent-session/profiles");
+    std::fs::create_dir_all(&profiles).expect("프로필 폴더");
+    let body =
+        json!({ "command": script.display().to_string(), "cwd": home.display().to_string() });
+    std::fs::write(profiles.join("fake.json"), body.to_string()).expect("프로필 쓰기");
+}
+
+/// surface 왼쪽 아래 기준 오프셋(논리 pt)을 화면 좌표로.
+fn surface_point(inst: &gui_common::GuiTestInstance, sid: u64, at: (f64, f64)) -> (f64, f64) {
+    let windows = inst.call("debug.window.list", json!({}));
+    let main = windows["windows"]
+        .as_array()
+        .and_then(|w| w.iter().find(|w| w["kind"] == "main"))
+        .cloned()
+        .unwrap_or_else(|| panic!("메인 창이 없다: {windows}"));
+    let scale = main["scale_factor"].as_f64().expect("scale_factor");
+    let (px, py) = (
+        main["inner_position"]["x"]
+            .as_f64()
+            .expect("inner_position.x"),
+        main["inner_position"]["y"]
+            .as_f64()
+            .expect("inner_position.y"),
+    );
+    let r = inst.call("debug.surface_rect", json!({ "surface_id": sid }));
+    let rect = &r["rect"];
+    let (x, y, h) = (
+        rect["x"].as_f64().expect("rect.x"),
+        rect["y"].as_f64().expect("rect.y"),
+        rect["height"].as_f64().expect("rect.height"),
+    );
+    ((px + x) / scale + at.0, (py + y + h) / scale - at.1)
+}
+
+/// 기다리는 동안 그 답이 오면 true.
+fn answered(inst: &gui_common::GuiTestInstance, sid: u64, want: &str, within: Duration) -> bool {
+    let start = std::time::Instant::now();
+    while start.elapsed() < within {
+        if last_answer(inst, sid).contains(want) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    false
+}
+
+fn last_answer(inst: &gui_common::GuiTestInstance, sid: u64) -> String {
+    inst.call("agent_session.output", json!({ "surface_id": sid }))
+        .to_string()
+}
+
+#[test]
+#[ignore]
+fn a_chat_tab_runs_turns_typed_input_and_a_permission_click() {
+    let mut inst = gui_common::GuiTestInstance::spawn();
+    install_fake_profile(&inst);
+    let pane = inst.first_pane_id();
+    let created = inst.call(
+        "tab.create",
+        json!({ "pane_id": pane, "type": "agent_session" }),
+    );
+    let sid = created["surface_id"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("대화 탭을 못 만들었다: {created}"));
+    inst.call("debug.switch_tab", json!({ "index": 1 }));
+    let started = inst.call(
+        "agent_session.start",
+        json!({ "surface_id": sid, "agent": "fake" }),
+    );
+    assert!(
+        started["session_id"].is_string(),
+        "세션을 못 열었다: {started}"
+    );
+
+    // 멀티턴 — 턴 번호가 이어진다.
+    for (i, m) in ["hello", "second"].iter().enumerate() {
+        let out: Value = inst.call(
+            "agent_session.tell",
+            json!({ "surface_id": sid, "text": m }),
+        );
+        let want = format!("echo: {m} (turn {})", i + 1);
+        assert!(out.to_string().contains(&want), "{want} 이 아니다: {out}");
+    }
+
+    // 입력칸을 눌러 치고 Enter — 사용자가 보내는 길(webview navigation)이다. 아래에서 위로 훑는다.
+    let mut input_y = None;
+    for up in (2..=24).map(|k| f64::from(k) * 10.0) {
+        let (x, y) = surface_point(&inst, sid, (INPUT_X, up));
+        inst.click_screen_points(x, y);
+        inst.type_text("typed in the box");
+        inst.press_key(Key::Return);
+        // 답이 올 때까지 기다린 뒤에 다음 자리로 넘어간다 — 서두르면 같은 말을 두 번 보낸다.
+        if answered(&inst, sid, "echo: typed in the box", Duration::from_secs(4)) {
+            input_y = Some(up);
+            break;
+        }
+    }
+    let input_y = input_y.expect("입력칸을 눌러 보낸 턴이 붙지 않았다 — 입력칸 자리를 못 찾았다");
+
+    // 권한 질문 — 카드의 Allow 를 실제로 누르면 에이전트가 허용을 받는다. 카드는 입력칸보다 위에 있다.
+    let (x, y) = surface_point(&inst, sid, (INPUT_X, input_y));
+    inst.click_screen_points(x, y);
+    inst.type_text("perm");
+    inst.press_key(Key::Return);
+    std::thread::sleep(Duration::from_secs(2));
+    let allowed = (4..=36).map(|k| input_y + f64::from(k) * 10.0).any(|up| {
+        let (x, y) = surface_point(&inst, sid, (ALLOW_X, up));
+        inst.click_screen_points(x, y);
+        answered(&inst, sid, "allowed (turn", Duration::from_millis(1500))
+    });
+    assert!(
+        allowed,
+        "Allow 를 눌러도 허용을 받지 못했다: {}",
+        last_answer(&inst, sid)
+    );
+}
