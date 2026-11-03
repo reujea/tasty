@@ -1,4 +1,4 @@
-//! 웹뷰 쪽 — 문서를 싣고(`webview.set_url`), 부분 갱신하고(`webview.eval_js`), 편집기 스크립트가
+//! 웹뷰 쪽 — 문서를 싣고(`webview.set_url`), 부분 갱신하고(`webview.post_message`), 편집기 스크립트가
 //! 보낸 메시지(docs/surfaces/mdedit/index.md#웹뷰-입력은-nav-fragment-로-보낸다)를 세션 동작으로 바꾼다.
 
 use serde_json::{Value, json};
@@ -14,15 +14,15 @@ use crate::preview::{self, PreviewInput, render::LinkClick};
 use crate::session::{Changes, Ctx, Mode, Panel, Then, UnitOp};
 
 impl MdEditPlugin {
-    pub(crate) fn eval(&self, surface_id: u32, script: &str) {
+    pub(crate) fn post(&self, surface_id: u32, msg: &Value) {
         let Some(host) = &self.host else {
             return;
         };
         if let Err(e) = host.call(
-            "webview.eval_js",
-            json!({ "surface_id": surface_id, "script": script }),
+            "webview.post_message",
+            json!({ "surface_id": surface_id, "data": msg }),
         ) {
-            tracing::warn!("mdedit surface {surface_id}: webview.eval_js failed: {e}");
+            tracing::warn!("mdedit surface {surface_id}: webview.post_message failed: {e}");
         }
     }
 
@@ -109,7 +109,7 @@ impl MdEditPlugin {
             update["ack"] = json!(seq);
         }
         if update.as_object().is_some_and(|o| !o.is_empty()) {
-            self.eval(surface_id, &page::apply_script(&update));
+            self.post(surface_id, &page::apply_msg(&update));
         }
     }
 
@@ -163,9 +163,9 @@ impl MdEditPlugin {
             );
             s.expect_seq = msg.seq + 1;
             let resend = s.mode == Mode::Source;
-            self.eval(
+            self.post(
                 surface_id,
-                &page::apply_script(&json!({ "ack": msg.seq, "resend": resend })),
+                &page::apply_msg(&json!({ "ack": msg.seq, "resend": resend })),
             );
             return;
         }
@@ -179,9 +179,9 @@ impl MdEditPlugin {
                 }
                 Err(e) => {
                     tracing::warn!("mdedit surface {surface_id}: {e} — resync");
-                    self.eval(
+                    self.post(
                         surface_id,
-                        &page::apply_script(&json!({ "ack": msg.seq, "resend": true })),
+                        &page::apply_msg(&json!({ "ack": msg.seq, "resend": true })),
                     );
                     return;
                 }
@@ -304,7 +304,7 @@ impl MdEditPlugin {
             }
         };
         if resend {
-            self.eval(surface_id, &page::apply_script(&json!({ "resend": true })));
+            self.post(surface_id, &page::apply_msg(&json!({ "resend": true })));
         }
         changes
     }

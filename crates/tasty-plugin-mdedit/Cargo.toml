@@ -1,6 +1,6 @@
 [package]
 name = "tasty-plugin-mdedit"
-version = "0.1.16"
+version = "0.1.17"
 edition = "2024"
 license = "MIT"
 description = "Markdown co-editing surface plugin (webview) — user and agent edit one file"

@@ -1,6 +1,6 @@
 // 마크다운 편집기 웹뷰 스크립트(plugin 이 생성 문서 끝에 싣는다 — 신뢰 스크립트).
 // 웹뷰 → plugin: location.hash = 'tasty-nav:mdedit:<seq>:<op>:<enc JSON>' (docs/surfaces/mdedit/index.md#웹뷰-입력은-nav-fragment-로-보낸다).
-// plugin → 웹뷰: webview.eval_js 로 window.__mdedit.apply({...}) 를 부른다.
+// plugin → 웹뷰: webview.post_message 의 tasty:message — {type:"apply",u:{...}} · {type:"save"}.
 (function () {
   'use strict';
   var I = window.__MDEDIT_INIT || {};
@@ -187,6 +187,12 @@
     // 저장 단축키(host 키바인딩)가 부른다. 미리보기에서 열린 편집칸이 있으면 먼저 적용한다.
     saveNow: function () { flush(); if (commitInline) commitInline(); send('save', null); }
   };
+  window.addEventListener('tasty:message', function (e) {
+    var m = e.detail;
+    if (!m) return;
+    if (m.type === 'apply' && m.u) window.__mdedit.apply(m.u);
+    else if (m.type === 'save') window.__mdedit.saveNow();
+  });
   var commitInline = null;
   var fold = null;
 

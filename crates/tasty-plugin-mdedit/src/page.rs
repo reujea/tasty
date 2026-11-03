@@ -1,6 +1,6 @@
 //! 편집기 문서 조립. 미리보기 렌더 결과([`crate::preview::render`])에 편집기 요소(툴바·배너·
 //! 패널·원문 편집기)와 스크립트를 덧붙인다. 부분 갱신용 조각([`chrome_html`])과 그것을 웹뷰에
-//! 밀어 넣는 스크립트([`apply_script`])도 여기서 만든다.
+//! 밀어 넣는 메시지([`apply_msg`])도 여기서 만든다.
 
 use serde_json::{Value, json};
 use tasty_plugin_sdk::Translator;
@@ -453,12 +453,14 @@ pub fn document(
         .replacen("</body>", &tail, 1)
 }
 
-/// `window.__mdedit.apply(...)` 를 부르는 스크립트.
-pub fn apply_script(update: &Value) -> String {
-    format!(
-        "window.__mdedit&&window.__mdedit.apply({});",
-        script_json(update)
-    )
+/// 편집기 스크립트가 `tasty:message` 로 받아 `apply` 에 넘기는 갱신 메시지.
+pub fn apply_msg(update: &Value) -> Value {
+    serde_json::json!({ "type": "apply", "u": update })
+}
+
+/// 편집기 스크립트가 받아 바로 저장하는 메시지.
+pub fn save_msg() -> Value {
+    serde_json::json!({ "type": "save" })
 }
 
 /// 상태줄·배너·패널·거터를 새로 그리는 갱신. `with_text` 면 원문 편집기 내용도 넣는다.

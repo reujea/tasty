@@ -219,11 +219,11 @@ extra = []                     # 더할 정규식
 웹뷰→plugin 입력은 새 메시지 채널 없이 기존 navigation 채널을 쓴다. 형식은 `#tasty-nav:mdedit:<seq>:<op>:<payload>`(`seq` 는 문서마다 단조 증가, `payload` 는 `encodeURIComponent` 한 JSON)다.
 
 - 본문은 통째로 보내지 않고 편집 차이 `{start, end, text}`(UTF-16 단위)만 보낸다. 바이트 오프셋 변환은 `bridge.rs` 한 곳이다.
-- 메시지는 한 번에 하나씩 보낸다. 스크립트는 plugin 이 `eval_js` 로 그 번호의 ack 를 돌려줄 때까지 다음 메시지를 큐에 둔다(1.5 초 안에 안 오면 넘어가고, 그 틈은 plugin 이 번호로 알아챈다). 한 태스크 안의 연속 fragment 대입이 엔진마다 몇 번의 navigation 으로 잡히는지에 기대지 않기 위해서다.
+- 메시지는 한 번에 하나씩 보낸다. 스크립트는 plugin 이 `webview.post_message` 로 그 번호의 ack 를 돌려줄 때까지 다음 메시지를 큐에 둔다(1.5 초 안에 안 오면 넘어가고, 그 틈은 plugin 이 번호로 알아챈다). 한 태스크 안의 연속 fragment 대입이 엔진마다 몇 번의 navigation 으로 잡히는지에 기대지 않기 위해서다.
 - 인코딩 뒤 16 KiB 를 넘으면 `chunk` 연산으로 나눈다. 16 KiB 는 측정값이 아니라 URL 상한보다 충분히 작게 잡은 보수적 가정이다.
 - `seq` 가 어긋나면 plugin 은 동기 상태를 버리고 전체 재동기(`resync`)를 요청한다 — 어긋난 splice 로 본문을 망가뜨리지 않는다.
 
-이유: 전용 메시지 채널은 protocol · SDK · 세 OS backend 를 모두 바꿔야 한다. navigation 시도는 세 backend 가 이미 큐로 순서대로 넘기는 경로라 플랫폼별 코드가 없다. 값은 메시지마다 왕복 하나(`eval_js`)와 웹뷰 history 항목이다.
+이유: 전용 메시지 채널은 protocol · SDK · 세 OS backend 를 모두 바꿔야 한다. navigation 시도는 세 backend 가 이미 큐로 순서대로 넘기는 경로라 플랫폼별 코드가 없다. 값은 메시지마다 왕복 하나(`webview.post_message`)와 웹뷰 history 항목이다.
 
 ### IPC namespace 는 mdedit
 

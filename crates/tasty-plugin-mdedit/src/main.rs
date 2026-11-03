@@ -204,10 +204,7 @@ impl Plugin for MdEditPlugin {
 
     fn handle_command(&mut self, ctx: CommandInvokeCtx) -> SurfaceResult {
         if ctx.command_id == "save" && self.sessions.contains_key(&ctx.surface_id) {
-            self.eval(
-                ctx.surface_id,
-                "window.__mdedit&&window.__mdedit.saveNow();",
-            );
+            self.post(ctx.surface_id, &page::save_msg());
         }
         SurfaceResult::default()
     }
