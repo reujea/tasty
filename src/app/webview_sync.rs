@@ -585,7 +585,7 @@ fn resync_webview_urls(
     }
 }
 
-/// plugin 이 `webview.eval_js` 로 쌓은 스크립트를 실린 문서에서 돌린다.
+/// plugin 이 `webview.post_message` 로 쌓은 메시지 스크립트를 실린 문서에서 돌린다.
 /// URL 재동기화 뒤에 돌아 같은 프레임에 문서를 바꿨으면 새 문서가 받는다.
 /// WebView 가 아직 없으면 큐를 남겨 다음 프레임에 돌린다.
 fn drain_pending_scripts(

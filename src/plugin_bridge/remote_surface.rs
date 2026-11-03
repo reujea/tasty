@@ -37,7 +37,7 @@ pub struct RemoteSurface {
     /// 클릭 이후 페이지가 바뀌면 작성자를 잘못 판단할 수 있어 해당 프레임의 기록을 버린다.
     #[cfg(feature = "gui")]
     pub webview_owner_took_over: Arc<AtomicBool>,
-    /// webview.eval_js로 받은 아직 실행하지 않은 스크립트. webview 동기화가 도착 순서대로 비운다.
+    /// webview.post_message로 받은 아직 실행하지 않은 메시지 스크립트. webview 동기화가 도착 순서대로 비운다.
     /// 스크립트는 각각 독립된 조작이라 URL처럼 마지막 값만 남기지 않고 모두 쌓는다.
     #[cfg(any(feature = "gui", test))]
     pub pending_scripts: Arc<Mutex<Vec<String>>>,
@@ -215,7 +215,7 @@ impl RemoteSurface {
         .clone()
     }
 
-    /// webview.eval_js가 스크립트를 큐에 넣는다.
+    /// webview.post_message가 메시지 스크립트를 큐에 넣는다.
     #[cfg(any(feature = "gui", test))]
     pub fn queue_script(&self, script: String) {
         crate::poison::recover_mutex(
