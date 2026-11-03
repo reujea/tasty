@@ -569,7 +569,10 @@ cmd_test() {
         [ "$TRANSPORT" != exec ] || grant_screen_capture
         check_input_grant
         step gui 'cargo test --locked --test gui_tests -- --ignored --test-threads=1'
+    fi
+    if [ "$scope" = gui ]; then
         # 번들 plugin 을 띄우는 GUI 시험은 바이너리가 따로다(agent-session 대화 탭 — 가짜 claude 로 대화 · 실클릭).
+        # all 에 안 넣는다 — 약 65 초가 더 들어 GUI 를 고칠 때만 부른다.
         step gui-agent 'cargo test --locked --test agent_session_gui -- --ignored --test-threads=1 a_chat_tab'
     fi
     # Windows 대상 컴파일·clippy 를 가상머신에서 잰다 — 실행은 안 한다. all 에 안 넣는다: Windows 대상의
