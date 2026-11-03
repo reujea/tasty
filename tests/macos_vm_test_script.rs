@@ -885,8 +885,12 @@ fn the_pkg_scope_names_an_unknown_base() {
     let (rc, text) = run(d.path(), true, true, &["test", "pkg"], &env);
     assert_eq!(rc, 2, "{text}");
     assert!(
-        text.contains("TASTY_VM_BASE 와의 분기점을 못 찾는다: no-such-rev"),
+        text.contains("TASTY_VM_BASE 와의 분기점을 못 찾는다"),
         "{text}"
+    );
+    assert!(
+        text.contains(": no-such-rev"),
+        "기준 이름을 대지 않았다:\n{text}"
     );
     assert!(!text.contains("작업 트리를 옮긴다"), "{text}");
 }
