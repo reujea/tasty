@@ -8,7 +8,7 @@
 | 명령 | 하는 일 |
 |---|---|
 | `prepare` | 이미지를 받아 가상머신을 만들고(새로 만들면 디스크를 `TASTY_VM_DISK_GB` 로 늘린다) rustup · shellcheck · tokei · bash 5 · mingw-w64 를 깐다. 화면 기록 권한을 넣고, 입력 권한을 확인한다. 다시 돌려도 된다 |
-| `test [all·unit·gates·gui·windows·pkg]` | 필요하면 가상머신의 빌드 캐시를 지우고 디스크 여유를 잰 뒤(§3) 작업 트리를 옮겨 고른 범위를 돌린다. 한 단계가 실패해도 다음 단계로 간다. `windows`(§2.2) · `pkg`(`TASTY_VM_PKG` 의 패키지만) 는 `all` 에 안 들고 따로 부른다 |
+| `test [all·unit·gates·gui·windows·pkg]` | 필요하면 가상머신의 빌드 캐시를 지우고 디스크 여유를 잰 뒤(§3) 작업 트리를 옮겨 고른 범위를 돌린다. 한 단계가 실패해도 다음 단계로 간다. `windows`(§2.2) · `pkg`(바뀐 패키지만, 아래) 는 `all` 에 안 들고 따로 부른다 |
 | `shell` | 가상머신에 들어간다(ssh, `exec` 길이면 `tart exec`) |
 | `stop` / `destroy` | 끈다(디스크·빌드 캐시는 남는다) / 지운다 |
 
@@ -51,6 +51,26 @@ bash scripts/macos-vm-test.sh test unit   # 범위 하나만
 실패로 센다. 한 구간이 끝날 때마다 한 줄씩 더하므로 도중에 멈춘 실행도 끝난 구간까지는 남는다. 실행을
 새로 시작하면 파일을 비운다 — 실행끼리 비교하려면 `TASTY_VM_OUT` 을 실행마다 달리 준다.
 
+`pkg` 범위는 PR 브랜치처럼 일부만 바꾼 트리를 빨리 잴 때 쓴다. 전체 `unit` 은 PR 들을 모은 통합 브랜치에서
+돌린다. 먼저 `unit-build`(`cargo build --workspace`) 로 워크스페이스를 다 지어 바꾼 API 를 쓰는 다른
+패키지의 컴파일 깨짐을 잡고, 시험은 고른 패키지만 돌린다. 다른 패키지의 시험이 바뀐 동작에 깨지는지는
+여기서 안 보인다 — 통합 브랜치의 `unit` 이 본다. 패키지는 `TASTY_VM_PKG` 로 직접 주거나, 그것이 없으면
+`TASTY_VM_BASE` 와의 분기점 뒤로 바뀐 파일(커밋 안 한 것 포함)에서 고른다.
+
+| 바뀐 자리 | 고르는 패키지 |
+|---|---|
+| `crates/<dir>/` | 그 `Cargo.toml` 의 `name` — workspace `exclude` 의 crate 는 안 고른다 |
+| `src/` · `tests/` · `lang/` · `build.rs` | `tasty` |
+| `docs/` · `site/` · `*.md` | `tasty-doc-guards` |
+| 루트 `Cargo.toml` · `Cargo.lock` · `scripts/` 등 | 안 고른다 — `--locked` 빌드가 본다 |
+
+고른 패키지가 없으면 빌드만 하고 통과한다. 루트 패키지 `tasty` 의 시험이 전체 시험 실행 시간의 대부분을
+차지하므로, 시간이 크게 주는 것은 루트를 안 건드린 브랜치다.
+
+```bash
+TASTY_VM_BASE=origin/main bash scripts/macos-vm-test.sh test pkg
+```
+
 | 변수 | 값 | 기본 |
 |---|---|---|
 | `TASTY_VM_CLEAN` | `auto` §3 의 문턱을 넘을 때만 빌드 캐시를 지운다 · `1` 늘 지운다 · `0` 늘 남긴다 | `auto` |
@@ -59,6 +79,8 @@ bash scripts/macos-vm-test.sh test unit   # 범위 하나만
 | `TASTY_VM_DISK_GB` | `prepare` 가 새로 만든 가상머신의 디스크 크기(GB). 이미지는 50 GB 다 | `100` |
 | `TASTY_VM_MIN_FREE_GB` | 처음부터 빌드할 때 남아야 하는 디스크 여유(GB). 캐시를 남기면 그 크기만큼 덜 요구한다. 모자라면 옮기기 전에 rc 2 로 멈춘다 | `12` |
 | `TASTY_VM_KEEP_MIN_FREE_GB` | 캐시를 남길 때 요구하는 디스크 여유의 하한(GB) | `3` |
+| `TASTY_VM_PKG` | `pkg` 범위에서 시험할 패키지(공백으로 나눈다) | 없음 |
+| `TASTY_VM_BASE` | `pkg` 범위에서 `TASTY_VM_PKG` 가 없을 때 바뀐 파일을 가를 기준 커밋 | 없음 |
 
 실측 2026-10-15(M5 Pro 호스트, macOS 26.6.2 게스트): `prepare` 30 초, 첫 `test unit` 529 초(빌드
 포함 — 지금은 `timings.tsv` 의 `unit-build` · `unit` 으로 나뉜다), `test gui` 약 160 초. 두 번째부터는 가상머신 안의 빌드 캐시를 쓴다.

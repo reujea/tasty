@@ -28,6 +28,8 @@
 #   TASTY_VM_MIN_FREE_GB  처음부터 빌드할 때 남아야 하는 디스크 여유 (기본 12) — 모자라면 옮기기 전에 멈춘다.
 #                   캐시를 남기면 그 크기만큼 덜 요구한다(아래 하한까지)
 #   TASTY_VM_KEEP_MIN_FREE_GB  캐시를 남길 때 요구하는 디스크 여유의 하한 (기본 3)
+#   TASTY_VM_PKG    pkg 범위에서 시험할 패키지 (공백으로 나눈다)
+#   TASTY_VM_BASE   pkg 범위에서 TASTY_VM_PKG 가 없을 때 — 이 커밋과의 분기점 뒤로 바뀐 파일의 패키지를 고른다
 #
 # 종료 코드: 0 전부 통과 · 1 시험 실패 · 2 준비가 안 됐다(도구·가상머신·권한).
 set -euo pipefail
@@ -366,6 +368,27 @@ dirty_crates() {
     ' <<<"$files"
 }
 
+# pkg 범위가 시험할 패키지 — base 와 HEAD 의 분기점 뒤로 바뀐 파일(커밋 안 한 것 포함)이 속한 패키지.
+# crates/<dir>/ 은 그 Cargo.toml 의 이름, 루트 소스(src·tests·lang·build.rs)는 tasty, 문서는
+# 문서 검사(tasty-doc-guards)로 보낸다. 루트 Cargo.toml·Cargo.lock 은 안 센다 — 앞의 --locked 빌드가 본다.
+changed_packages() {
+    local base="$1" mb files d n ex
+    mb="$(git -C "$ROOT" merge-base "$base" HEAD 2>/dev/null)" || return 1
+    ex="$(grep '^exclude *=' "$ROOT/Cargo.toml" 2>/dev/null || true)"
+    files="$(cd "$ROOT" && { git diff --name-only "$mb" -- && git ls-files --others --exclude-standard; })" || return 1
+    while IFS= read -r f; do
+        case "$f" in
+            crates/*/*)
+                d="${f#crates/}"; d="${d%%/*}"
+                case "$ex" in *"\"crates/$d\""*) continue ;; esac
+                n="$(sed -n '/^name *= */{s/^name *= *"\(.*\)"/\1/p;q;}' "$ROOT/crates/$d/Cargo.toml" 2>/dev/null)"
+                [ -z "$n" ] || echo "$n" ;;
+            src/*|tests/*|lang/*|build.rs) echo tasty ;;
+            docs/*|site/*|*.md) echo tasty-doc-guards ;;
+        esac
+    done <<<"$files" | sort -u | tr '\n' ' ' | sed 's/ $//'
+}
+
 # 가상머신의 빌드 캐시 크기(KB). 못 읽으면 0.
 guest_target_kb() {
     local kb
@@ -493,6 +516,11 @@ step() {
 cmd_test() {
     local scope="${1:-all}"
     case "$scope" in all|unit|gates|gui|windows|pkg) ;; *) die "범위는 all·unit·gates·gui·windows·pkg 중 하나다: $scope" ;; esac
+    if [ "$scope" = pkg ] && [ -z "${TASTY_VM_PKG:-}" ]; then
+        [ -n "${TASTY_VM_BASE:-}" ] || die "pkg 범위는 TASTY_VM_PKG 나 TASTY_VM_BASE 가 필요하다"
+        TASTY_VM_PKG="$(changed_packages "$TASTY_VM_BASE")" || die "TASTY_VM_BASE 와의 분기점을 못 찾는다: $TASTY_VM_BASE"
+        say "바뀐 패키지 — ${TASTY_VM_PKG:-(없음)}"
+    fi
     mkdir -p "$OUT"
     printf 'phase\tseconds\trc\n' >"$OUT/timings.tsv"
     phase_start; boot; phase_end boot
@@ -521,10 +549,19 @@ cmd_test() {
         fi
     fi
     if [ "$scope" = pkg ]; then
-        [ -n "${TASTY_VM_PKG:-}" ] || die "pkg 범위는 TASTY_VM_PKG 가 필요하다"
-        # all 에 안 넣는다 — 바꾼 crate 만 빨리 잴 때 쓴다(공백으로 나눈 패키지 이름).
-        local pk=''; for p in $TASTY_VM_PKG; do pk="$pk -p $p"; done
-        step pkg "cargo test --locked --no-fail-fast $pk"
+        # all 에 안 넣는다 — PR 처럼 바꾼 패키지만 빨리 잴 때 쓰고, 전체 unit 은 통합 브랜치에서 돈다.
+        # 워크스페이스는 먼저 다 짓는다 — 바꾼 API 를 쓰는 다른 패키지의 컴파일 깨짐은 여기서 잡는다.
+        local rf="${TASTY_VM_RUSTFLAGS:+export RUSTFLAGS='$TASTY_VM_RUSTFLAGS'; }"
+        step unit-build "$rf"'cargo build --workspace --locked'
+        if [ "$LAST_RC" -ne 0 ]; then
+            say "  pkg 를 건너뛴다 — 빌드가 실패했다"
+            FAILED+=(pkg)
+        elif [ -z "$TASTY_VM_PKG" ]; then
+            say "  시험할 패키지가 없다 — 빌드만 했다"
+        else
+            local pk=''; for p in $TASTY_VM_PKG; do pk="$pk -p $p"; done
+            step pkg "${rf}cargo test --locked --no-fail-fast$pk"
+        fi
     fi
     if [ "$scope" = all ] || [ "$scope" = gui ]; then
         # 입력 소스가 영문이어야 키 입력 시험이 산다(tests/gui_tests.rs 머리말).

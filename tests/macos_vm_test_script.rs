@@ -88,7 +88,9 @@ fn run(
     fs::create_dir_all(root.join("scripts")).expect("scripts");
     fs::copy(script_src(), root.join("scripts/macos-vm-test.sh")).expect("스크립트 복사");
     if repo {
-        fs::write(root.join("Cargo.toml"), "[workspace]\n").expect("Cargo.toml");
+        if !root.join("Cargo.toml").exists() {
+            fs::write(root.join("Cargo.toml"), "[workspace]\n").expect("Cargo.toml");
+        }
         let ok = Command::new("git")
             .args(["init", "-q"])
             .current_dir(&root)
@@ -259,7 +261,8 @@ fn a_session_with_input_access_runs_the_gui_scope() {
     assert!(text.contains("▶ gui"), "{text}");
 }
 
-/// pkg 범위는 잴 패키지를 TASTY_VM_PKG 로 받는다 — 없으면 단계를 시작하지 않고 무엇이 빠졌는지 말한다.
+/// pkg 범위는 잴 패키지를 TASTY_VM_PKG 나 TASTY_VM_BASE 로 받는다 — 둘 다 없으면 단계를 시작하지 않고
+/// 무엇이 빠졌는지 말한다.
 #[test]
 fn the_pkg_scope_stops_without_a_package_list() {
     let d = tempfile::tempdir().expect("임시 디렉토리");
@@ -272,7 +275,7 @@ fn the_pkg_scope_stops_without_a_package_list() {
     let (rc, text) = run(d.path(), true, true, &["test", "pkg"], &env);
     assert_eq!(rc, 2, "{text}");
     assert!(
-        text.contains("pkg 범위는 TASTY_VM_PKG 가 필요하다"),
+        text.contains("pkg 범위는 TASTY_VM_PKG 나 TASTY_VM_BASE 가 필요하다"),
         "{text}"
     );
     assert!(!text.contains("▶ pkg"), "단계를 시작했다:\n{text}");
@@ -765,4 +768,143 @@ fn a_failed_unit_build_skips_the_tests() {
         tsv.contains("\nunit-build\t") && tsv.trim_end().ends_with("\t1"),
         "{tsv}"
     );
+}
+
+fn git(root: &Path, args: &[&str]) {
+    let ok = Command::new("git")
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .current_dir(root)
+        .status()
+        .expect("git")
+        .success();
+    assert!(ok, "git {args:?} 실패");
+}
+
+/// `files` 를 쓰고 커밋한다 — 첫 호출이 기준 커밋이 된다.
+fn commit(root: &Path, files: &[(&str, &str)]) {
+    for (path, body) in files {
+        let p = root.join(path);
+        fs::create_dir_all(p.parent().expect("부모")).expect("디렉토리");
+        fs::write(p, body).expect("파일 쓰기");
+    }
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "--no-verify", "-m", "c"]);
+}
+
+/// TASTY_VM_BASE 만 주면 분기점 뒤로 바뀐 파일의 패키지를 고른다 — crate 는 디렉토리가 아니라 Cargo.toml
+/// 의 이름으로, 루트 소스(커밋 안 한 것 포함)는 tasty 로, 문서는 tasty-doc-guards 로. workspace exclude
+/// 의 crate 는 루트가 path 의존으로 적어도 고르지 않고, 루트 Cargo.toml · scripts 도 고르지 않는다. 워크스페이스를 먼저 짓고 고른 패키지를 시험한다.
+#[test]
+fn the_pkg_scope_picks_the_packages_changed_since_the_base() {
+    let d = tempfile::tempdir().expect("임시 디렉토리");
+    let root = d.path().join("root");
+    fs::create_dir_all(&root).expect("root");
+    git(&root, &["init", "-q"]);
+    commit(
+        &root,
+        &[
+            ("crates/foo/Cargo.toml", "[package]\nname = \"foo-pkg\"\n"),
+            ("crates/bar/Cargo.toml", "[package]\nname = \"bar\"\n"),
+            (
+                "Cargo.toml",
+                "[workspace]\nexclude = [\"crates/bar\"]\n[dependencies]\nbar = { path = \"crates/bar\" }\n",
+            ),
+        ],
+    );
+    commit(
+        &root,
+        &[
+            ("crates/foo/src/lib.rs", ""),
+            ("crates/bar/src/lib.rs", ""),
+            ("docs/a.md", "a"),
+            ("scripts/x.sh", ""),
+        ],
+    );
+    fs::create_dir_all(root.join("src")).expect("src");
+    fs::write(root.join("src/new.rs"), "").expect("커밋 안 한 파일");
+    let env = [
+        ("STUB_VM", "1"),
+        ("STUB_IP", "1"),
+        ("STUB_SSH", "1"),
+        ("STUB_SSH_OUT", "true"),
+        ("TASTY_VM_BASE", "HEAD~1"),
+    ];
+    let (rc, text) = run(d.path(), true, true, &["test", "pkg"], &env);
+    assert_eq!(rc, 0, "{text}");
+    assert!(
+        text.contains("바뀐 패키지 — foo-pkg tasty tasty-doc-guards\n"),
+        "{text}"
+    );
+    let build = text.find("▶ unit-build").expect("빌드 단계가 없다");
+    let pkg = text.find("▶ pkg").expect("pkg 단계가 없다");
+    assert!(build < pkg, "빌드보다 시험이 먼저다:\n{text}");
+}
+
+/// 고를 패키지가 없으면 빌드만 하고 통과한다 — 빈 `cargo test` 는 워크스페이스 전체를 돌리므로 부르지 않는다.
+#[test]
+fn the_pkg_scope_only_builds_when_no_package_changed() {
+    let d = tempfile::tempdir().expect("임시 디렉토리");
+    let root = d.path().join("root");
+    fs::create_dir_all(&root).expect("root");
+    git(&root, &["init", "-q"]);
+    commit(&root, &[("Cargo.toml", "[workspace]\n")]);
+    commit(&root, &[("scripts/x.sh", "")]);
+    let env = [
+        ("STUB_VM", "1"),
+        ("STUB_IP", "1"),
+        ("STUB_SSH", "1"),
+        ("STUB_SSH_OUT", "true"),
+        ("TASTY_VM_BASE", "HEAD~1"),
+    ];
+    let (rc, text) = run(d.path(), true, true, &["test", "pkg"], &env);
+    assert_eq!(rc, 0, "{text}");
+    assert!(text.contains("바뀐 패키지 — (없음)"), "{text}");
+    assert!(text.contains("시험할 패키지가 없다"), "{text}");
+    assert!(text.contains("▶ unit-build"), "{text}");
+    assert!(!text.contains("▶ pkg"), "{text}");
+}
+
+/// 기준을 못 읽으면 가상머신을 띄우기 전에 그 이름을 대고 멈춘다.
+#[test]
+fn the_pkg_scope_names_an_unknown_base() {
+    let d = tempfile::tempdir().expect("임시 디렉토리");
+    let env = [
+        ("STUB_VM", "1"),
+        ("STUB_IP", "1"),
+        ("STUB_SSH", "1"),
+        ("TASTY_VM_BASE", "no-such-rev"),
+    ];
+    let (rc, text) = run(d.path(), true, true, &["test", "pkg"], &env);
+    assert_eq!(rc, 2, "{text}");
+    assert!(
+        text.contains("TASTY_VM_BASE 와의 분기점을 못 찾는다: no-such-rev"),
+        "{text}"
+    );
+    assert!(!text.contains("작업 트리를 옮긴다"), "{text}");
+}
+
+/// pkg 범위도 빌드가 실패하면 시험을 건너뛰고 pkg 를 실패로 센다.
+#[test]
+fn a_failed_build_skips_the_pkg_tests() {
+    let d = tempfile::tempdir().expect("임시 디렉토리");
+    let env = [
+        ("STUB_VM", "1"),
+        ("STUB_IP", "1"),
+        ("STUB_SSH", "1"),
+        ("STUB_SSH_OUT", "true"),
+        ("STUB_BUILD_RC", "1"),
+        ("TASTY_VM_PKG", "foo"),
+    ];
+    let (rc, text) = run(d.path(), true, true, &["test", "pkg"], &env);
+    assert_eq!(rc, 1, "{text}");
+    assert!(!text.contains("▶ pkg"), "{text}");
+    assert!(text.contains("실패한 단계: unit-build pkg"), "{text}");
 }
