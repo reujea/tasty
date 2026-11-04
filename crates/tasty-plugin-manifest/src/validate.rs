@@ -936,7 +936,9 @@ impl Manifest {
                     id
                 );
             }
-            if !is_valid_settings_id(storage_key) {
+            if let Some(storage_key) = storage_key
+                && !is_valid_settings_id(storage_key)
+            {
                 anyhow::bail!(
                     "invalid contributes.settings_pages '{}' item '{}' storage_key '{}': must be lowercase ascii + digits + '_' + '-', length 1..=64",
                     page.id,
@@ -946,7 +948,7 @@ impl Manifest {
             }
             Self::validate_settings_item_variant(page, id, item)?;
         }
-        Ok(())
+        crate::settings_groups::validate(page)
     }
 
     fn validate_settings_item_variant(
@@ -955,7 +957,9 @@ impl Manifest {
         item: &SettingsItemDecl,
     ) -> anyhow::Result<()> {
         match item {
-            SettingsItemDecl::FontOverride { .. } | SettingsItemDecl::Toggle { .. } => {}
+            SettingsItemDecl::FontOverride { .. }
+            | SettingsItemDecl::Toggle { .. }
+            | SettingsItemDecl::Group { .. } => {}
             SettingsItemDecl::Select {
                 options, default, ..
             } => {

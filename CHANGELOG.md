@@ -19,6 +19,7 @@
 
 ### Added
 
+- **plugin 설정 페이지를 기능별 묶음으로 나눈다.** 매니페스트 `[[contributes.settings_pages.items]]` 에 `kind = "group"`(`id` · `label_key` · 선택 `storage_key` · `default`, 기본 켬)이 생겼고, `toggle`·`select`·`number` 항목은 `group = "<묶음 id>"` 로 그 묶음에 든다. 설정 창은 묶음 머리(위 구분선 · 진한 라벨)를 그리고 항목을 그 아래에 모은다. `storage_key` 가 있으면 머리에 스위치를 두어 `plugin_settings.<plugin_id>.<storage_key>` 에 bool 로 저장하고, 끄면 묶음 항목을 숨긴다. 없는 묶음을 가리키는 항목 · 항목 없는 스위치 없는 묶음 · 다른 항목과 겹치는 스위치 저장 키는 매니페스트 검증에서 거절한다. 묶음이 없는 페이지는 전과 같다.
 - **에이전트 세션 상태줄의 대화 id 를 누르면 전체 id 를 복사한다.** 펼친 줄의 `sess:` 값과 접은 줄의 `종류(id)` 의 id 가 작업 폴더 · surface id 처럼 복사 링크다. claude 의 대화 id 가 없으면 그 탭의 supervisor id 를 복사하고, 누른 칸 옆에 잠깐 "복사함" 이 보인다.
 - **탭이 실행 중임을 알리는 입구 하나로 plugin surface 와 터미널을 함께 받는다.** IPC `surface.set_busy {surface_id, busy}`(plugin 권한 `surface.write`)·CLI `tasty surface set-busy [--surface <id>] --busy true|false`(생략하면 그 터미널의 `TASTY_SURFACE_ID`)로 busy 를 켜고 끄면 탭 점·사이드바 워크스페이스 점과 개수·`surface.list` 의 `busy` 가 그 값을 쓴다. plugin surface 는 소유 plugin 만 바꾸고, 터미널은 셸·plugin 누구나 알리며 전경 프로세스 판정과 합친다. 터미널에 알린 값은 그때 앞에 있던 프로그램이 전경에서 빠지면 지워지므로, 알린 프로그램이 끄지 못하고 끝나도 점이 남지 않는다. 번들 Claude·Codex plugin 훅이 이 입구로 턴 동안 터미널을 busy 로 둬, API 응답을 기다리며 출력이 없는 동안에도 점이 꺼지지 않는다. 값은 1초 폴링이 지우지 않고, surface 가 닫히면 지워진다.
 - **떠 있는 plugin 을 내리기 전에 바쁜지 묻는다.** `plugin.disable`·`plugin.remove`·`plugin.upgrade_builtins`(`restart_running`)는 대상 plugin 의 관례 메서드 `<prefix>.lifecycle_busy` 에 먼저 묻고, `{"busy": true}` 답이면 `-32023`(`data.busy`)으로 거절하고 아무것도 바꾸지 않는다. 모르는 메서드·오류·1.5초 안에 답 없음은 바쁘지 않음이다. `ignore_busy: true`(CLI `--ignore-busy`)면 묻지 않는다.
