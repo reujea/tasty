@@ -278,7 +278,9 @@ mod tests {
     /// 쌓으면 파일이 생기고, 꺼내면 지워지고, 되살리면 파일이 스냅샷을 이긴다.
     #[test]
     fn the_queue_file_tracks_pushes_and_consumption() {
-        let dir = std::env::temp_dir().join(format!("tasty-send-queue-{}", std::process::id()));
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("tasty-send-queue-{}-{n}", std::process::id()));
         let path = queue_path(&dir, "sess-1").expect("안전한 id");
         assert!(path.ends_with("send-queue/sess-1.json"));
         assert!(queue_path(&dir, "../x").is_none(), "경로 문자를 받는다");
