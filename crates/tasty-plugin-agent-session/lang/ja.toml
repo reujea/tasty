@@ -420,7 +420,6 @@ outro = "tasty CLI でウィンドウ・タブ・surface を扱える。`tasty l
 agent_session = "エージェントセッション"
 
 [sup.settings]
-group_general = "一般"
 group_history = "会話履歴の保管"
 memory_turns = "メモリに保つターン数 (0 = 全部)"
 memory_turns_suffix = "ターン"

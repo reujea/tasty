@@ -420,7 +420,6 @@ outro = "tasty CLI 로 윈도우·탭·surface 를 다룰 수 있다. `tasty lis
 agent_session = "에이전트 세션"
 
 [sup.settings]
-group_general = "일반"
 group_history = "대화 기록 보관"
 memory_turns = "메모리 유지 턴 수 (0 = 전부)"
 memory_turns_suffix = "턴"

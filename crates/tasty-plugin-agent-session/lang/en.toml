@@ -422,7 +422,6 @@ outro = "You can work with windows, tabs and surfaces through the tasty CLI. Run
 agent_session = "Agent Session"
 
 [sup.settings]
-group_general = "General"
 group_history = "Conversation history"
 memory_turns = "Turns kept in memory (0 = all)"
 memory_turns_suffix = "turns"

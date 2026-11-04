@@ -530,8 +530,8 @@ mod tests {
             .split("[[contributes.settings_pages.items]]")
             .find(|b| b.contains(&format!("storage_key = \"{SETTING_KEY}\"")))
             .expect("cache_watch setting");
-        assert!(block.contains("kind = \"toggle\""));
-        assert!(block.contains("group = \"general\""), "일반 묶음에 든다");
+        assert!(block.contains("kind = \"group\""), "자기 스위치 머리다");
+        assert!(!block.contains("group = "), "다른 묶음에 들지 않는다");
         assert!(block.contains(&format!("default = {DEFAULT_ON}")));
     }
 }

@@ -95,15 +95,16 @@ pi 프로필은 `model` · `env` · `cwd` · `args` 와 `add_dirs` 만 쓴다(`p
 
 ## 설정
 
-설정 화면의 agent_session 페이지다. 기능별 묶음으로 나누고, 하위 칸이 있는 기능 중 끌 수 있는 것은 묶음 머리가 스위치다. 하위 칸 없이 켜고 끄기만 하는 기능은 **일반** 묶음의 토글이다. 스위치를 끄면 그 묶음의 칸이 숨고 plugin 은 그 기능을 끈다(묶음 규칙은 [플러그인 개발](../../dev-guide/plugin-development.md#설정-페이지)). 라벨은 짧게 두고 세부는 여기에 둔다. 아래 값은 모두 코드의 기본값과 같고 시험(`manifest_defaults_match_the_code` · `manifest_default_matches_the_code`)이 매니페스트와 대조한다.
+설정 화면의 agent_session 페이지다. 기능별 묶음으로 나누고 대화 → 작업 중 → 쉴 때 → 알림 순서로 둔다. 끌 수 있는 기능은 묶음 머리가 스위치이고, 하위 칸 없이 켜고 끄기만 하는 기능은 칸 없는 스위치 머리다. 스위치를 끄면 그 묶음의 칸이 숨고 plugin 은 그 기능을 끈다(묶음 규칙은 [플러그인 개발](../../dev-guide/plugin-development.md#설정-페이지)). 라벨은 짧게 두고 세부는 여기에 둔다. 아래 값은 모두 코드의 기본값과 같고 시험(`manifest_defaults_match_the_code` · `manifest_default_matches_the_code`)이 매니페스트와 대조한다.
 
 | 묶음 | 머리 스위치(기본) | 칸(기본) |
 |---|---|---|
-| 일반 | 없음 | `cache_watch`(켬) · `idle_reclaim`(켬) |
 | 대화 기록 보관 | 없음 | `memory_turns`(0) · `disk_swap`(끔) |
 | 체크리스트 게이트 | 없음 | `gate_max_rounds`(3, 1–10) |
 | 작업 중 현행화 | `sync_threshold_on`(켬) | `sync_threshold_tokens`(400,000, 1 이상) |
 | 유휴 현행화 | `idle_sync_on`(켬) | `idle_sync_tokens`(150,000, 1 이상) |
+| 유휴 세션 프로세스 회수 | `idle_reclaim`(켬) | 없음 |
+| 프롬프트 캐시 재작성 알림 | `cache_watch`(켬) | 없음 |
 
 - `memory_turns`: 탭 메모리에 남길 턴 수. 0 이면 전부라 끄는 스위치가 따로 없다.
 - `disk_swap`: 넘친 턴을 버리지 않고 디스크로 옮긴다.
@@ -111,7 +112,7 @@ pi 프로필은 `model` · `env` · `cwd` · `args` 와 `add_dirs` 만 쓴다(`p
 - `gate_max_rounds`: 작업 하나에 체크리스트 게이트를 몇 번까지 돌리나. 게이트를 켜고 끄는 것은 보낼 때 고르므로(Alt+Enter) 묶음 스위치가 없다.
 - `sync_threshold_on` · `sync_threshold_tokens`: 켜져 있으면 작업 중인 세션의 턴 끝 컨텍스트가 이 토큰 수를 넘을 때 현행화 → compact 를 연다. 기준은 창의 90% 를 넘지 않게 끌어내린다. 끄는 것은 스위치뿐이고, 기준 칸의 1 미만 값은 기본값으로 읽는다.
 - `idle_sync_on` · `idle_sync_tokens`: 켜져 있으면 쉬는 세션이 이 토큰 수 이상일 때 유휴 시각(캐시 수명 − 1분: 240초 · 3,540초)에 현행화 → compact 를 연다. 끄는 것은 스위치뿐이고, 기준 칸의 1 미만 값은 기본값으로 읽는다.
-- `idle_reclaim`: 유휴 시각에 세션의 claude 를 내린다. 유휴 현행화가 꺼졌거나 기준 미만이면 바로 내린다. 다음 입력이 `--resume` 으로 다시 띄운다.
+- `idle_reclaim`: 유휴 시각에 세션의 claude 를 내린다. 유휴 현행화가 꺼졌거나 기준 미만이면 바로 내린다. 유휴 현행화를 꺼도 이 스위치가 숨지 않게 그 묶음 밖에 둔다. 다음 입력이 `--resume` 으로 다시 띄운다.
 - 설정 창에 글 칸이 없어 노출하지 않는 키: `gate_prompt` · `gate_sentinel`(게이트 문구 · 완료 표지) · `sync_prompt` · `compact_prompt`(현행화 · compact 문구). 값이 없으면 코드 기본값을 쓴다.
 - 바꾼 값은 최대 10초 뒤에 현행화 판정에 반영된다(설정 변경을 plugin 에 알리는 길이 없어 짧은 캐시로 다시 읽는다).
 

@@ -1960,8 +1960,17 @@ mod tests {
             let group = manifest_field(on, "id");
             assert_eq!(manifest_field(key, "group"), group);
         }
-        assert_eq!(manifest_field(RECLAIM_KEY, "kind"), "toggle");
-        assert_eq!(manifest_field(RECLAIM_KEY, "group"), "general");
+        // 유휴 회수는 유휴 현행화 묶음 밖의 자기 스위치 머리다 — 그 묶음에 들면 유휴 현행화를 끌 때
+        // 회수 스위치까지 숨는다.
+        assert_eq!(manifest_field(RECLAIM_KEY, "kind"), "group");
+        assert!(
+            !include_str!("../tasty-plugin.toml")
+                .split("[[contributes.settings_pages.items]]")
+                .find(|b| b.contains(&format!("storage_key = \"{RECLAIM_KEY}\"")))
+                .expect("idle_reclaim")
+                .contains("group = "),
+            "유휴 회수가 다른 묶음에 들었다"
+        );
         for key in [THRESHOLD_KEY, IDLE_KEY] {
             assert_eq!(num(key, "min"), IDLE_TOKENS_MIN, "끄는 것은 스위치뿐이다");
         }
@@ -2019,7 +2028,7 @@ mod tests {
                 let n = val.trim_matches('"').chars().count();
                 assert!(n <= 80, "{lang} {key}: {n}자 — 값 칸이 창 밖으로 밀린다");
             }
-            assert_eq!(seen, 12, "{lang}: 라벨 수가 칸 수와 다르다");
+            assert_eq!(seen, 11, "{lang}: 라벨 수가 칸 수와 다르다");
         }
     }
 
