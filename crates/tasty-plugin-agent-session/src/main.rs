@@ -43,6 +43,7 @@ mod hookless;
 mod i18n;
 mod idle_reclaim;
 mod ipc;
+mod lazy_webview;
 mod local;
 mod manage;
 mod md_table;
@@ -1058,6 +1059,12 @@ impl Plugin for SupervisorPlugin {
                 context_menu::on_selected(&SdkHost(&host), &ctx.envelope.payload, |sid| {
                     self.convos.contains_key(&sid)
                 });
+            }
+            return;
+        }
+        if ctx.envelope.key == lazy_webview::WEBVIEW_CREATED_EVENT {
+            if let Some(host) = self.host.clone() {
+                self.webview_created(&SdkHost(&host), &ctx.envelope.payload);
             }
             return;
         }
