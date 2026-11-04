@@ -437,7 +437,7 @@ impl SupervisorPlugin {
         // 물음(권한·AskUserQuestion)을 기다리는 탭이면 이 말은 대기열로 들어갈 뿐 물음을 풀지 못한다.
         // 답을 기다리게 두면 보낸 쪽은 상한까지 서 있다가 "도는 중" 만 받는다 — 곧바로 그렇게 답한다.
         if tell::waits_on_question(c) {
-            c.queued.push(text);
+            send_queue::push(c, &text);
             reply(Ok(tell::queued_behind_question(sid, &session)));
             session_surface::patch(
                 &SdkHost(&hh),
@@ -640,7 +640,7 @@ impl SupervisorPlugin {
         // 그 세션을 한가하다고 볼 때다(`catch_up` 모듈).
         let catch_up_on_finish = restoring && session.is_some();
         // 쌓여 있던 말도 되살린다 — 세션이 한가하면 다음 폴링이 보낸다.
-        let queued = send_queue::queued_from_snapshot(params);
+        let queued = send_queue::restore(session.as_deref(), params);
         // 마지막으로 본 상태줄 값 — meta 에 남겨 둔 것(`surface_link::USAGE_META_KEY`). 다음 원문이 오면 덮는다.
         let usage = session
             .as_ref()
@@ -830,6 +830,7 @@ impl Plugin for SupervisorPlugin {
         };
         // 이 탭이 디스크로 옮겨 둔 대화도 함께 거둔다 — 탭이 닫히면 메모리의 대화도 사라진다.
         turn_archive::remove_for(&id);
+        send_queue::remove_for(&id);
         match supervisor::LocalSupervisor::new().stop(&id) {
             Ok(()) => tracing::info!("[agent_session] 탭 닫힘 — 세션 {id} 를 재웠다"),
             Err(e) => tracing::warn!("[agent_session] 탭 닫힘 — 세션 {id} 를 못 재웠다: {e}"),

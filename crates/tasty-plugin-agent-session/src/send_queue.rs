@@ -18,6 +18,14 @@
 //! 쌓을지는 plugin 이 정하고 [`settle_script`] 로 그 자리를 고친다 — 쌓으면 확정 항목이
 //! 되고, 보내면 대기 칸에서 빠져 대화 끝의 진행 중 턴이 된다. 페이지가 판정을 흉내 내지
 //! 않으므로 둘이 어긋날 수 없다.
+//!
+//! # 파일
+//!
+//! 쌓인 말은 바뀔 때마다 `<데이터 폴더>/send-queue/<세션 id>.json` 에 쓰고, 꺼내 보내면 지운다
+//! ([`push`] · [`take_batch`]). 레이아웃 스냅샷은 호스트가 저장할 때만 기록되므로 그 사이 plugin 이나
+//! 앱이 죽으면 쌓인 말이 사라진다. 탭을 되살릴 때는 파일이 스냅샷보다 앞선다([`restore`]).
+
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
@@ -32,22 +40,109 @@ const JOIN: &str = "\n\n";
 /// 나중 말보다 늦게 가면 안 된다.
 pub fn take_or_queue(convo: &mut Convo, text: &str, busy: bool) -> Option<String> {
     if busy {
-        convo.queued.push(text.to_string());
+        push(convo, text);
         return None;
     }
     if convo.queued.is_empty() {
         return Some(text.to_string());
     }
-    convo.queued.push(text.to_string());
+    push(convo, text);
     take_batch(convo)
 }
 
-/// 쌓인 말을 한 메시지로 꺼낸다 — 비었으면 `None`.
+/// 말 하나를 쌓고 파일에 쓴다 — 대기열에 넣는 자리는 모두 이 길로 온다.
+pub fn push(convo: &mut Convo, text: &str) {
+    convo.queued.push(text.to_string());
+    save(convo);
+}
+
+/// 쌓인 말을 한 메시지로 꺼낸다 — 비었으면 `None`. 꺼낸 말은 파일에서도 지운다(소비).
 pub fn take_batch(convo: &mut Convo) -> Option<String> {
     if convo.queued.is_empty() {
         return None;
     }
-    Some(std::mem::take(&mut convo.queued).join(JOIN))
+    let batch = std::mem::take(&mut convo.queued).join(JOIN);
+    save(convo);
+    Some(batch)
+}
+
+/// 세션의 대기열 파일 — `<데이터 폴더>/send-queue/<세션 id>.json`. 경로 문자가 섞인 id 는 쓰지 않는다.
+pub fn queue_path(data_dir: &Path, session_id: &str) -> Option<PathBuf> {
+    crate::turn_archive::archive_path(data_dir, session_id).map(|p| {
+        data_dir
+            .join("send-queue")
+            .join(p.with_extension("json").file_name().unwrap_or_default())
+    })
+}
+
+/// 지금 대기열을 파일에 옮긴다 — 비었으면 지운다. 세션 id · 데이터 폴더가 없으면 메모리에만 둔다.
+fn save(convo: &Convo) {
+    if let Some(path) = convo
+        .session_id
+        .as_deref()
+        .zip(crate::turn_archive::data_dir())
+        .and_then(|(s, d)| queue_path(&d, s))
+        && let Err(e) = write_queue(&path, &convo.queued)
+    {
+        tracing::warn!(
+            "[agent_session] 대기열 파일을 못 썼다({}): {e}",
+            path.display()
+        );
+    }
+}
+
+/// 대기열을 파일에 쓴다 — 임시 파일에 쓰고 바꿔 단다(쓰다 죽어도 반쪽 파일이 남지 않는다). 비었으면 지운다.
+pub fn write_queue(path: &Path, queued: &[String]) -> std::io::Result<()> {
+    if queued.is_empty() {
+        return match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(
+        &tmp,
+        serde_json::to_vec(queued).map_err(std::io::Error::other)?,
+    )?;
+    std::fs::rename(&tmp, path)
+}
+
+/// 대기열 파일을 읽는다 — 없으면 `None`, 모양이 틀리면 빈 대기열.
+pub fn read_queue(path: &Path) -> Option<Vec<String>> {
+    let bytes = std::fs::read(path).ok()?;
+    Some(
+        serde_json::from_slice::<Vec<String>>(&bytes).unwrap_or_else(|e| {
+            tracing::warn!(
+                "[agent_session] 대기열 파일을 못 읽었다({}): {e}",
+                path.display()
+            );
+            Vec::new()
+        }),
+    )
+}
+
+/// 탭을 되살릴 때의 대기열 — 파일이 있으면 파일(마지막으로 바뀐 값), 없으면 스냅샷.
+pub fn restore(session_id: Option<&str>, snap: &Value) -> Vec<String> {
+    session_id
+        .zip(crate::turn_archive::data_dir())
+        .and_then(|(s, d)| queue_path(&d, s))
+        .and_then(|p| read_queue(&p))
+        .unwrap_or_else(|| queued_from_snapshot(snap))
+}
+
+/// 세션의 대기열 파일을 지운다 — 탭을 닫을 때. 다시 열면 스냅샷이 되살린다.
+pub fn remove_for(session_id: &str) {
+    if let Some(path) = crate::turn_archive::data_dir().and_then(|d| queue_path(&d, session_id))
+        && let Err(e) = write_queue(&path, &[])
+    {
+        tracing::warn!(
+            "[agent_session] 대기열 파일을 못 지웠다({}): {e}",
+            path.display()
+        );
+    }
 }
 
 /// 제출 URL 의 번호(`agent-send=<n>`) — 페이지가 대기 칸에 단 것과 같은 값이다.
@@ -178,6 +273,56 @@ mod tests {
         assert!(page.contains("d.textContent=v"));
         // 보낸 턴은 앱이 그린다 — 글은 자식 텍스트라 Preact 가 이스케이프한다.
         assert!(include_str!("../assets/app.js").contains("${auto ? L.auto : t.sent}</div>"));
+    }
+
+    /// 쌓으면 파일이 생기고, 꺼내면 지워지고, 되살리면 파일이 스냅샷을 이긴다.
+    #[test]
+    fn the_queue_file_tracks_pushes_and_consumption() {
+        let dir = std::env::temp_dir().join(format!("tasty-send-queue-{}", std::process::id()));
+        let path = queue_path(&dir, "sess-1").expect("안전한 id");
+        assert!(path.ends_with("send-queue/sess-1.json"));
+        assert!(queue_path(&dir, "../x").is_none(), "경로 문자를 받는다");
+        write_queue(&path, &["a".into(), "b\n\"q\"".into()]).expect("쓰기");
+        assert_eq!(
+            read_queue(&path),
+            Some(vec!["a".to_string(), "b\n\"q\"".to_string()])
+        );
+        assert!(
+            !path.with_extension("json.tmp").exists(),
+            "임시 파일이 남는다"
+        );
+        write_queue(&path, &[]).expect("지우기");
+        assert!(!path.exists(), "비운 대기열 파일이 남는다");
+        assert_eq!(read_queue(&path), None);
+        write_queue(&path, &[]).expect("없는 파일을 지워도 오류가 아니다");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"{").unwrap();
+        assert_eq!(read_queue(&path), Some(Vec::new()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 대기열에 넣는 자리는 모두 파일에 쓰는 길을 지난다 — 직접 `queued.push` 하면 파일이 낡는다.
+    #[test]
+    fn every_enqueue_goes_through_push() {
+        for (name, src) in [
+            ("main.rs", include_str!("main.rs")),
+            ("start.rs", include_str!("start.rs")),
+            ("retry_429.rs", include_str!("retry_429.rs")),
+            ("clear.rs", include_str!("clear.rs")),
+            ("add_dir.rs", include_str!("add_dir.rs")),
+        ] {
+            let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
+            for bad in [
+                "queued.push(",
+                "queued.extend(",
+                "queued.clear(",
+                ".queued = ",
+            ] {
+                assert!(!prod.contains(bad), "{name} 가 대기열을 직접 고친다: {bad}");
+            }
+        }
+        assert!(include_str!("main.rs").contains("send_queue::restore("));
+        assert!(include_str!("main.rs").contains("send_queue::remove_for(&id)"));
     }
 
     #[test]

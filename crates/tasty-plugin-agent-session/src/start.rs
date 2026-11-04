@@ -167,7 +167,9 @@ impl SupervisorPlugin {
         let Some(session) = c.session_id.clone() else {
             return;
         };
-        c.queued.extend(prompt);
+        if let Some(p) = prompt {
+            crate::send_queue::push(c, &p);
+        }
         c.briefing = true;
         // 맥락 턴도 이 탭이 연 턴이다 — 그 답이 "에이전트가 이어서" 로 붙지 않게(`own_turns`).
         c.own_turns.opened();
