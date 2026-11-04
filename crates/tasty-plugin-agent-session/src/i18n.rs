@@ -204,6 +204,7 @@ mod tests {
         ("manage.rs", include_str!("manage.rs")),
         ("roles.rs", include_str!("roles.rs")),
         ("ipc.rs", include_str!("ipc.rs")),
+        ("lazy_webview.rs", include_str!("lazy_webview.rs")),
         ("local.rs", include_str!("local.rs")),
         ("local/turns.rs", include_str!("local/turns.rs")),
         ("models.rs", include_str!("models.rs")),

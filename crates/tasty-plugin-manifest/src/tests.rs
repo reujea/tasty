@@ -3651,6 +3651,7 @@ fn settings_pages_text_without_any_default_rejected() {
 fn lazy_kind_manifest(rendering: &str) -> String {
     format!(
         r#"
+        manifest_version = 1
         id = "com.example.view"
         name = "View"
         version = "0.1.0"
