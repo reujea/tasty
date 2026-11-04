@@ -1,6 +1,7 @@
 //! agent-session 대화 탭의 GUI 시험(macOS). 번들 plugin 을 띄워야 해서 `gui_tests` 와 다른 바이너리다 — 번들 사용은
 //! 바이너리 단위로 정한다(`spawn_diag::SUITES_THAT_CALL_BUNDLED_PLUGINS`).
-//! 격리된 디스플레이에서 `cargo test --test agent_session_gui -- --ignored --test-threads=1 a_chat_tab` 로 실행한다.
+//! 격리된 디스플레이에서 `cargo test --test agent_session_gui -- --ignored --test-threads=1 a_chat_tab a_surface_divider_drags`
+//! 로 실행한다. 분할선 시험은 번들 markdown · mdedit 의 webview 옆에서 분할선을 실제로 끈다.
 //!
 //! agent-session 대화 탭(macOS) — 가짜 claude(stream-json)로 멀티턴, 입력칸 실입력, 권한 카드 실클릭을 돌린다.
 //!
@@ -166,4 +167,78 @@ fn a_chat_tab_runs_turns_typed_input_and_a_permission_click() {
         "Allow 를 눌러도 허용을 받지 못했다: {}",
         last_answer(&inst, sid)
     );
+}
+
+/// 메인 창 안쪽 크기(물리 px)와 위치·배율.
+fn main_window(inst: &gui_common::GuiTestInstance) -> (f64, f64, f64, f64, f64) {
+    let windows = inst.call("debug.window.list", json!({}));
+    let w = windows["windows"]
+        .as_array()
+        .and_then(|w| w.iter().find(|w| w["kind"] == "main"))
+        .cloned()
+        .unwrap_or_else(|| panic!("메인 창이 없다: {windows}"));
+    let f = |v: &Value| v.as_f64().unwrap_or_else(|| panic!("숫자가 아니다: {w}"));
+    (
+        f(&w["inner_position"]["x"]),
+        f(&w["inner_position"]["y"]),
+        f(&w["inner_size"]["width"]),
+        f(&w["inner_size"]["height"]),
+        f(&w["scale_factor"]),
+    )
+}
+
+fn surface_rect(inst: &gui_common::GuiTestInstance, sid: u64) -> (f64, f64, f64, f64) {
+    let r = inst.call("debug.surface_rect", json!({ "surface_id": sid }));
+    let f = |k: &str| {
+        r["rect"][k]
+            .as_f64()
+            .unwrap_or_else(|| panic!("rect.{k}: {r}"))
+    };
+    (f("x"), f("y"), f("width"), f("height"))
+}
+
+/// 분할선 hit 띠는 webview 옆에서도 host 가 받는다(macOS 는 `KeyWebView` 의 `hitTest:` 가 띠를 뺀다).
+/// 터미널 옆에 각 종류를 세로로 나눠 두고, 틈 가운데와 오른쪽(webview 쪽) 3pt 에서 분할선을 실제로 끈다.
+#[test]
+#[ignore]
+fn a_surface_divider_drags_beside_every_webview_kind() {
+    let mut inst = gui_common::GuiTestInstance::spawn();
+    let doc = inst.home().join("divider-probe.md");
+    std::fs::write(&doc, "# probe\n\nbody\n").expect("문서 쓰기");
+    let left = inst.first_surface_id();
+    let mut report = Vec::new();
+    for kind in ["terminal", "markdown", "mdedit"] {
+        let res = inst.call(
+            "split",
+            json!({ "level": "surface", "direction": "vertical", "target_surface": left,
+                    "type": kind, "file": doc.display().to_string() }),
+        );
+        let right = res["new_surface_id"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{kind} 분할 실패: {res}"));
+        // webview 가 자리를 잡을 때까지 기다린다.
+        std::thread::sleep(Duration::from_secs(3));
+        for (spot, off) in [("gap", 0.0), ("webview+3pt", 3.0)] {
+            let (x, y, _, _, s) = main_window(&inst);
+            let (lx, ly, lw, lh) = surface_rect(&inst, left);
+            let (rx, _, _, _) = surface_rect(&inst, right);
+            let px = (x + (lx + lw + rx) / 2.0) / s + off;
+            let py = (y + ly + lh / 2.0) / s;
+            inst.drag_screen_points((px, py), (px + 80.0, py));
+            let (_, _, moved, _) = surface_rect(&inst, left);
+            report.push((kind, spot, moved - lw));
+            // 다음 자리를 같은 폭에서 재도록 되돌린다.
+            let (rx2, _, _, _) = surface_rect(&inst, right);
+            let back = (x + (lx + moved + rx2) / 2.0) / s;
+            inst.drag_screen_points((back, py), (back - (moved - lw) / s, py));
+        }
+        inst.call("surface.close", json!({ "surface_id": right }));
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    for (kind, spot, moved) in &report {
+        assert!(
+            *moved > 50.0,
+            "{kind} 옆 분할선을 {spot} 에서 끌어도 움직이지 않는다: {report:?}"
+        );
+    }
 }

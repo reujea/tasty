@@ -46,7 +46,7 @@ bash scripts/macos-vm-test.sh test unit   # 범위 하나만
 
 구간마다 걸린 시간은 같은 자리의 `timings.tsv` 에 `phase` · `seconds` · `rc` 세 열로 남고, 끝에 분·초
 요약이 찍힌다. 구간은 `boot`(가상머신 기동) · `clean`(캐시 판정·정리와 디스크 여유) · `sync`(작업 트리
-옮기기) 와 실행한 단계들이다. `gui` 범위는 `gui`(`tests/gui_tests.rs`) 와 `gui-agent`(`tests/agent_session_gui.rs` — 번들 plugin 을 띄우는 agent-session 대화 탭 시험) 두 단계이고, `all` 은 `gui` 단계만 돈다. `unit` 범위는 `unit-build`(`cargo build --workspace`) 와 `unit`(`cargo test`)
+옮기기) 와 실행한 단계들이다. `gui` 범위는 `gui`(`tests/gui_tests.rs`) 와 `gui-agent`(`tests/agent_session_gui.rs` — 번들 plugin 을 띄우는 agent-session 대화 탭 시험과 markdown · mdedit webview 옆 분할선 끌기 시험) 두 단계이고, `all` 은 `gui` 단계만 돈다. `unit` 범위는 `unit-build`(`cargo build --workspace`) 와 `unit`(`cargo test`)
 두 단계로 나뉘어 빌드 시간과 시험 시간을 따로 보며, 빌드가 실패하면 시험 단계를 건너뛰고 `unit` 도
 실패로 센다. 한 구간이 끝날 때마다 한 줄씩 더하므로 도중에 멈춘 실행도 끝난 구간까지는 남는다. 실행을
 새로 시작하면 파일을 비운다 — 실행끼리 비교하려면 `TASTY_VM_OUT` 을 실행마다 달리 준다.

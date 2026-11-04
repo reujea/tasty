@@ -246,6 +246,37 @@ impl GuiTestInstance {
         std::thread::sleep(Duration::from_millis(200));
     }
 
+    /// 화면 좌표(논리 pt)에서 왼쪽 단추를 누른 채 다른 좌표로 끌고 놓는다. 창 테두리 끌기처럼 OS 가 처리하는
+    /// 조작을 재현한다. 중간 지점을 여러 번 지나야 창 서버가 끌기로 받는다.
+    #[cfg(target_os = "macos")]
+    pub fn drag_screen_points(&mut self, from: (f64, f64), to: (f64, f64)) {
+        self.focus();
+        std::thread::sleep(Duration::from_millis(50));
+        let at = |p: (f64, f64)| (p.0.round() as i32, p.1.round() as i32);
+        let (x0, y0) = at(from);
+        self.enigo
+            .move_mouse(x0, y0, Coordinate::Abs)
+            .expect("mouse move failed");
+        std::thread::sleep(Duration::from_millis(150));
+        self.enigo
+            .button(enigo::Button::Left, Direction::Press)
+            .expect("mouse press failed");
+        std::thread::sleep(Duration::from_millis(150));
+        for k in 1..=10 {
+            let f = f64::from(k) / 10.0;
+            let (x, y) = at((from.0 + (to.0 - from.0) * f, from.1 + (to.1 - from.1) * f));
+            self.enigo
+                .move_mouse(x, y, Coordinate::Abs)
+                .expect("mouse move failed");
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        std::thread::sleep(Duration::from_millis(150));
+        self.enigo
+            .button(enigo::Button::Left, Direction::Release)
+            .expect("mouse release failed");
+        std::thread::sleep(Duration::from_millis(400));
+    }
+
     pub fn focus(&self) {
         #[cfg(target_os = "windows")]
         // SAFETY: HWND는 spawn에서 얻은 Win32 핸들 값이며 이 호출에서 메모리 포인터로 역참조하지 않는다.
