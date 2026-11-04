@@ -20,6 +20,11 @@ const SAME_AS_ENGLISH_ALLOWLIST: &[(&str, &[&str], &str)] = &[
         "statusline 축약 라벨 — Claude Code statusline 표기를 그대로 쓴다",
     ),
     (
+        "sup.line.cache",
+        &["ko", "ja"],
+        "statusline 축약 라벨 — Claude Code statusline 표기를 그대로 쓴다",
+    ),
+    (
         "sup.line.cost",
         &["ko", "ja"],
         "statusline 축약 라벨 — Claude Code statusline 표기를 그대로 쓴다",
@@ -41,6 +46,11 @@ const SAME_AS_ENGLISH_ALLOWLIST: &[(&str, &[&str], &str)] = &[
     ),
     (
         "sup.line.plugin",
+        &["ko", "ja"],
+        "statusline 축약 라벨 — Claude Code statusline 표기를 그대로 쓴다",
+    ),
+    (
+        "sup.line.rest",
         &["ko", "ja"],
         "statusline 축약 라벨 — Claude Code statusline 표기를 그대로 쓴다",
     ),

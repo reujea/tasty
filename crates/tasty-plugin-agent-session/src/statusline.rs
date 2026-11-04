@@ -5,7 +5,7 @@
 //! ```text
 //! ▾ >> ~/reujea/…/src  @dev(me@example.com)(이름)  PID:6571  mem:1.1G  cc:v2.1.304
 //!   opus-5-5  style:default  ↑704k/↓133  sess:c8e27346-…
-//!   71% ■■■■░░ [710k/1.0M]  lat:2.6s(API 2.1s)  up:5h16m
+//!   71% ■■■■░░ [710k/1.0M]  lat:2.6s(API 2.1s)  up:5h16m  cache:3m12s  rest:2m12s
 //!   5h:25%(6:50 PM) 7d:8%(10-28 09:00)  Cost:$47.964
 //!   ⏵⏵ bypassPermissions · plugin:<supervisor id> · turns:3 · last reply ok
 //! ```
@@ -331,6 +331,12 @@ fn full_lines(convo: &Convo, busy: bool) -> Vec<Vec<Value>> {
             Some("sup.status.uptime_hint"),
         ));
     }
+    l.extend(crate::idle_clock::tokens(
+        convo,
+        busy,
+        std::time::Instant::now(),
+        crate::budget::now(),
+    ));
     out.push(l);
 
     // 4 — 한도 · 비용 · 그 프로필의 최근 1분.
@@ -660,6 +666,12 @@ pub(crate) fn html_of(v: &Value) -> String {
                 s(&k["label"]),
                 s(&k["cls"]),
                 k["pct"],
+                k["ts"]
+            ),
+            "clock" => format!(
+                r#"<span title="{}"><span class="k">{}:</span><b><time data-until="{}"></time></b></span>"#,
+                s(&k["title"]),
+                s(&k["label"]),
                 k["ts"]
             ),
             "plain" => format!(r#"<span class="{}">{}</span>"#, s(&k["cls"]), s(&k["text"])),

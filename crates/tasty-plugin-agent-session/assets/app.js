@@ -144,6 +144,21 @@
   function copyLink(mark) {
     return function (e) { e.preventDefault(); location.hash = mark + '=' + Date.now(); };
   }
+  // 유휴 시계 — 서버는 기한만 싣고 남은 시간은 여기서 센다(idle_clock.rs).
+  function left(s) {
+    if (s >= 3600) return Math.floor(s / 3600) + 'h' + p2(Math.floor(s / 60) % 60) + 'm';
+    if (s >= 60) return Math.floor(s / 60) + 'm' + p2(s % 60) + 's';
+    return s + 's';
+  }
+  function Clock(props) {
+    var k = props.k, s = Math.round(k.ts - Date.now() / 1000);
+    var cls = s <= 0 ? k.over : (s <= 60 ? 'wait' : undefined);
+    return html`<span title=${k.title}><span class="k">${k.label}:</span><b class=${cls}><time data-until=${String(k.ts)}>${s > 0 ? left(s) : k.done}</time></b></span>`;
+  }
+  function hasClock() {
+    return status.lines.some(function (l) { return l.some(function (k) { return k.t === 'clock'; }); });
+  }
+  setInterval(function () { if (hasClock()) drawStatus(); }, 1000);
   function Tok(props) {
     var k = props.k;
     return html`<span title=${k.title || undefined}>${k.label ? html`<span class="k">${k.label}:</span>` : null}<b class=${k.cls || undefined}>${k.val}</b></span>`;
@@ -158,6 +173,7 @@
       case 'sid': return html`<a class="sid" href="#" title=${k.title} onClick=${copyLink(k.mark)}><span class="k">${k.label}:</span><b>${k.val}</b></a>${note}`;
       case 'sess': return html`${k.pre || ''}<a class="sess" href="#" title=${k.title} onClick=${copyLink(k.mark)}>${k.label ? html`<span class="k">${k.label}:</span>` : null}<b>${k.val}</b></a>${k.post || ''}${note}`;
       case 'limit': return html`<span title=${k.title}><span class="k">${k.label}:</span><b class=${k.cls}>${k.pct}%</b>(<time data-ts=${String(k.ts)}>${resetTime(k.ts)}</time>)</span>`;
+      case 'clock': return html`<${Clock} k=${k} />`;
       case 'plain': return html`<span class=${k.cls}>${k.text}</span>`;
     }
     return null;

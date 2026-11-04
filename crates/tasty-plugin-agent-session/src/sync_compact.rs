@@ -107,11 +107,15 @@ pub const CACHE_TTL_1H: Duration = Duration::from_secs(3600);
 /// (`cache_watch` 의 강등). 관측이 없을 때(비우기 직후 · plugin 재기동 직후)만 프로필 `cache_ttl` 을 쓰고,
 /// 그것도 없으면 5분으로 본다(ADR-0377).
 pub fn idle_wait(u: &Usage, profile: Option<crate::agents::CacheTtl>) -> Duration {
+    cache_ttl(u, profile).saturating_sub(IDLE_LEAD)
+}
+
+/// 그 세션의 캐시 수명 — 관측값 > 프로필 > 5분([`idle_wait`] 와 같은 순서).
+pub fn cache_ttl(u: &Usage, profile: Option<crate::agents::CacheTtl>) -> Duration {
     let one_hour = u
         .cache_1h
         .unwrap_or_else(|| profile.is_some_and(crate::agents::CacheTtl::is_1h));
-    let ttl = if one_hour { CACHE_TTL_1H } else { CACHE_TTL_5M };
-    ttl.saturating_sub(IDLE_LEAD)
+    if one_hour { CACHE_TTL_1H } else { CACHE_TTL_5M }
 }
 
 /// 휴식 시계를 미는 IPC 메서드 — surface 를 겨눠 세션에 무언가를 시키는 명령. 읽기(`status` ·
@@ -260,6 +264,8 @@ pub struct SyncState {
     pub row_context: Option<u64>,
     /// 한도 현행화를 이미 연 창(그 창이 풀리는 시각) — 창마다 한 번만 연다([`limit_due`]).
     pub limit_spent: Option<i64>,
+    /// 상태줄의 두 시계가 쓰는 설정 · 마지막으로 그린 기한(`idle_clock`).
+    pub clock: crate::idle_clock::ClockState,
 }
 
 impl Default for SyncState {
@@ -282,6 +288,7 @@ impl Default for SyncState {
             turn_judged: false,
             row_context: None,
             limit_spent: None,
+            clock: crate::idle_clock::ClockState::default(),
         }
     }
 }
