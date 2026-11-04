@@ -978,13 +978,12 @@ impl crate::SupervisorPlugin {
                 tracing::debug!("[agent_session] surface={sid}: 유휴 현행화를 미룬다: {why:?}");
                 continue;
             }
-            // 시작이 거절돼도 이번 쉼에는 다시 안 쏜다 — 2초마다 같은 거절을 되풀이하지 않게.
-            if let Some(c) = self.convos.get_mut(&sid) {
-                if step == IdleStep::Sync {
-                    c.sync.idle_spent = true;
-                } else {
-                    c.sync.release_spent = true;
-                }
+            // 시작이 거절돼도 이번 쉼에는 다시 안 쏜다 — 2초마다 같은 거절을 되풀이하지 않게. 회수 표지는
+            // 아래에서 회수할 때 켠다 — 여기서 켜면 `release_due` 가 거짓이 되어 회수가 영영 안 돈다.
+            if step == IdleStep::Sync
+                && let Some(c) = self.convos.get_mut(&sid)
+            {
+                c.sync.idle_spent = true;
             }
             if step == IdleStep::Sync {
                 match self.start_sync(host, sid, Mode::Idle) {
@@ -1000,7 +999,7 @@ impl crate::SupervisorPlugin {
                     }
                 }
             }
-            // 현행화를 못 열었으면 회수는 휴식 시계를 따로 본다 — 사람이 방금 손댄 세션은 아직 두고, 그때가
+            // 회수로 골랐거나 현행화를 못 열었으면 휴식 시계를 본다 — 사람이 방금 손댄 세션은 아직 두고, 그때가
             // 되면 다음 판정이 회수로 고른다(현행화는 이번 쉼에 썼다).
             if knobs.reclaim && self.release_due(sid, &knobs, now) {
                 if let Some(c) = self.convos.get_mut(&sid) {
@@ -1929,6 +1928,22 @@ mod tests {
         assert!(c.sync.last_activity.is_some());
         assert!(!c.sync.idle_spent);
         assert!(!c.sync.release_spent);
+    }
+
+    /// 회수 표지는 `release_due` 를 본 뒤에 켠다 — 먼저 켜면 회수 판정이 늘 거짓이라 회수가 안 돈다
+    /// (VM 실측에서 그랬다).
+    #[test]
+    fn the_release_mark_follows_the_release_check() {
+        let src = include_str!("sync_compact.rs");
+        let at = src.find("fn run_idle_syncs(").expect("함수가 없다");
+        let body = &src[at..at + src[at..].find("\n    }\n").expect("끝이 없다")];
+        let check = body.find("self.release_due(").expect("회수 판정을 안 본다");
+        let marks: Vec<usize> = body
+            .match_indices("release_spent = true")
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(marks.len(), 1, "회수 표지를 켜는 자리가 하나가 아니다");
+        assert!(check < marks[0], "회수 판정 전에 표지를 켠다");
     }
 
     #[test]
