@@ -744,6 +744,25 @@ pub enum SettingsItemDecl {
         group: Option<String>,
     },
 
+    /// 읽기 전용 글. host 는 고칠 수 없는 글(선택·복사는 된다)로 그린다. plugin 이 쓰는 값을 보여 주기만 한다.
+    ///
+    /// - `storage_key` 의 저장값이 문자열이면 그것을 보인다. 없으면 `default_key`(i18n) 를, 그것도 없으면
+    ///   `default` 를 보인다. `default_key` · `default` 중 하나는 있어야 한다(검증).
+    /// - host 는 이 칸에 쓰지 않는다.
+    Text {
+        id: String,
+        label_key: String,
+        #[serde(default)]
+        storage_key: Option<String>,
+        #[serde(default)]
+        default: String,
+        #[serde(default)]
+        default_key: Option<String>,
+        /// 들어갈 묶음(`kind = "group"` 항목의 `id`). 없으면 묶음 밖이다.
+        #[serde(default)]
+        group: Option<String>,
+    },
+
     /// 묶음 머리. host 는 머리 줄을 그리고 그 아래에 `group = "<id>"` 인 항목을 모아 그린다.
     ///
     /// - `storage_key` 가 있으면 머리에 Switch 를 두고 `plugin_settings.<plugin_id>.<storage_key>` 에
@@ -807,7 +826,8 @@ pub struct SelectOptionDecl {
 }
 
 impl SettingsItemDecl {
-    /// 공통 형식 검사에 쓸 ID·라벨 번역 키·저장 키를 반환한다. 스위치 없는 묶음 머리는 저장 키가 없다.
+    /// 공통 형식 검사에 쓸 ID·라벨 번역 키·저장 키를 반환한다. 스위치 없는 묶음 머리와 저장 키 없는
+    /// 읽기 전용 글은 저장 키가 없다.
     pub(crate) fn common(&self) -> (&str, &str, Option<&str>) {
         match self {
             SettingsItemDecl::FontOverride {
@@ -838,6 +858,12 @@ impl SettingsItemDecl {
                 label_key,
                 storage_key,
                 ..
+            }
+            | SettingsItemDecl::Text {
+                id,
+                label_key,
+                storage_key,
+                ..
             } => (id, label_key, storage_key.as_deref()),
         }
     }
@@ -847,7 +873,8 @@ impl SettingsItemDecl {
         match self {
             SettingsItemDecl::Toggle { group, .. }
             | SettingsItemDecl::Select { group, .. }
-            | SettingsItemDecl::Number { group, .. } => group.as_deref(),
+            | SettingsItemDecl::Number { group, .. }
+            | SettingsItemDecl::Text { group, .. } => group.as_deref(),
             SettingsItemDecl::FontOverride { .. } | SettingsItemDecl::Group { .. } => None,
         }
     }

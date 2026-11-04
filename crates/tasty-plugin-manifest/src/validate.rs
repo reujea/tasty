@@ -960,6 +960,19 @@ impl Manifest {
             SettingsItemDecl::FontOverride { .. }
             | SettingsItemDecl::Toggle { .. }
             | SettingsItemDecl::Group { .. } => {}
+            SettingsItemDecl::Text {
+                default,
+                default_key,
+                ..
+            } => {
+                if default.is_empty() && default_key.as_deref().is_none_or(str::is_empty) {
+                    anyhow::bail!(
+                        "contributes.settings_pages '{}' item '{}': text needs default or default_key",
+                        page.id,
+                        id
+                    );
+                }
+            }
             SettingsItemDecl::Select {
                 options, default, ..
             } => {

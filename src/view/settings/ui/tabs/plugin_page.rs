@@ -3,6 +3,7 @@
 //! 항목은 매니페스트의 `kind` 별 컨트롤로 그린다. 묶음(`kind = "group"`)은 머리 줄을 그리고 그
 //! 아래에 `group` 이 그 묶음인 항목을 모은다. 스위치 머리를 끄면 묶음의 항목을 그리지 않는다.
 //! 스위치 값은 `toggle` 과 같은 `plugin_settings.<plugin_id>.<storage_key>` 칸에 bool 로 저장한다.
+//! 읽기 전용 글(`kind = "text"`)은 저장값이나 기본 글을 보여 주기만 하고 쓰지 않는다.
 
 use std::collections::HashMap;
 
@@ -10,7 +11,9 @@ use crate::i18n::t;
 use crate::settings::{PluginSettingValue, Settings};
 use tasty_plugin_manifest::{SettingsEntry, SettingsItemDecl, SettingsPageContribute};
 use tasty_type_geometry::length::LogicalPx;
-use tasty_ui_widgets::{SettingsRow, settings_group_header, settings_label_column};
+use tasty_ui_widgets::{
+    SettingsRow, settings_group_header, settings_label_column, settings_text_row,
+};
 
 use super::appearance::{SurfaceFontTarget, draw_surface_font_section};
 
@@ -64,7 +67,7 @@ fn page_rows<'a>(
     rows
 }
 
-/// plugin이 선언한 FontOverride·Toggle·Select·Number 항목과 묶음 머리를 공통 위젯으로 그린다.
+/// plugin이 선언한 FontOverride·Toggle·Select·Number·Text 항목과 묶음 머리를 공통 위젯으로 그린다.
 /// 글꼴은 plugin_font_overrides, 나머지는 plugin 설정 저장소의 storage_key를 사용한다.
 pub(super) fn draw_plugin_settings_page(
     ui: &mut egui::Ui,
@@ -83,6 +86,7 @@ pub(super) fn draw_plugin_settings_page(
             SettingsItemDecl::Toggle { label_key, .. }
             | SettingsItemDecl::Select { label_key, .. }
             | SettingsItemDecl::Number { label_key, .. }
+            | SettingsItemDecl::Text { label_key, .. }
             | SettingsItemDecl::Group { label_key, .. } => Some(SettingsRow::new(t(label_key))),
             SettingsItemDecl::FontOverride { .. } => None,
         })
@@ -213,8 +217,46 @@ fn draw_plugin_item(
                 suffix_key.as_deref(),
             );
         }
+        SettingsItemDecl::Text { label_key, .. } => {
+            let th = crate::theme::theme();
+            ui.add_space(th.spacing_sm.value());
+            settings_text_row(
+                ui,
+                &th,
+                col,
+                t(label_key),
+                &text_value(settings, plugin_id, item),
+            );
+        }
         SettingsItemDecl::Group { .. } => {}
     }
+}
+
+/// 읽기 전용 글에 보일 값 — 저장된 문자열(앞뒤 공백을 뺀 값, 공백뿐이면 없는 것), 없으면 번역한 기본 글, 그것도 없으면 `default`.
+/// plugin 은 빈 값을 기본값으로 읽으므로 화면도 같은 규칙을 따른다.
+fn text_value(settings: &Settings, plugin_id: &str, item: &SettingsItemDecl) -> String {
+    let SettingsItemDecl::Text {
+        storage_key,
+        default,
+        default_key,
+        ..
+    } = item
+    else {
+        return String::new();
+    };
+    let stored =
+        storage_key
+            .as_deref()
+            .and_then(|key| match settings.plugin_setting(plugin_id, key) {
+                Some(PluginSettingValue::Text(s)) if !s.trim().is_empty() => {
+                    Some(s.trim().to_string())
+                }
+                _ => None,
+            });
+    stored.unwrap_or_else(|| match default_key.as_deref() {
+        Some(key) if !key.is_empty() => t(key).to_string(),
+        _ => default.clone(),
+    })
 }
 
 /// plugin 설정 한 행. 페이지가 정한 라벨 열과 설정 행 격자를 쓴다.
@@ -364,7 +406,7 @@ fn draw_plugin_number(
 
 #[cfg(test)]
 mod tests {
-    use super::{PageRow, page_rows};
+    use super::{PageRow, page_rows, text_value};
     use crate::settings::{PluginSettingValue, Settings};
     use tasty_plugin_manifest::SettingsPageContribute;
 
@@ -503,5 +545,65 @@ mod tests {
             shape(&page_rows(&Settings::default(), PLUGIN, &p)),
             ["a", "b"]
         );
+    }
+
+    /// 읽기 전용 글은 저장값(앞뒤 공백 제외)을 먼저 보이고, 없거나 공백뿐이면 기본 글을 보인다 — plugin 이
+    /// 같은 규칙으로 값을 읽으므로 화면이 실제로 쓰는 문구와 갈리지 않는다.
+    #[test]
+    fn a_text_item_shows_the_stored_value_then_its_default() {
+        let p = page(
+            r#"
+            [[contributes.settings_pages.items]]
+            kind = "text"
+            id = "sentinel"
+            label_key = "x.sentinel"
+            storage_key = "sentinel"
+            default = "[[DONE]]"
+            "#,
+        );
+        let item = &p.items[0];
+        let mut s = Settings::default();
+        assert_eq!(text_value(&s, PLUGIN, item), "[[DONE]]");
+        s.set_plugin_setting(PLUGIN, "sentinel", PluginSettingValue::Text("  ".into()));
+        assert_eq!(
+            text_value(&s, PLUGIN, item),
+            "[[DONE]]",
+            "공백뿐인 값은 없는 것"
+        );
+        s.set_plugin_setting(
+            PLUGIN,
+            "sentinel",
+            PluginSettingValue::Text(" [[OK]] ".into()),
+        );
+        assert_eq!(text_value(&s, PLUGIN, item), "[[OK]]");
+        // 다른 종류의 저장값은 글로 읽지 않는다.
+        s.set_plugin_setting(PLUGIN, "sentinel", PluginSettingValue::Bool(true));
+        assert_eq!(text_value(&s, PLUGIN, item), "[[DONE]]");
+    }
+
+    /// 읽기 전용 글도 묶음 규칙을 따른다 — 스위치 없는 머리 아래 늘 보인다.
+    #[test]
+    fn a_text_item_sits_in_its_group() {
+        let p = page(
+            r#"
+            [[contributes.settings_pages.items]]
+            kind = "group"
+            id = "gate"
+            label_key = "x.gate"
+
+            [[contributes.settings_pages.items]]
+            kind = "text"
+            id = "prompt"
+            label_key = "x.prompt"
+            default_key = "x.default_prompt"
+            group = "gate"
+            "#,
+        );
+        let rows = page_rows(&Settings::default(), PLUGIN, &p);
+        assert_eq!(rows.len(), 2);
+        assert!(matches!(
+            rows[1],
+            PageRow::Item(SettingsItemDecl::Text { .. })
+        ));
     }
 }

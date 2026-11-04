@@ -606,6 +606,7 @@ form-control 폭: `field-width-{xs,color,md,range,lg}` = 90/110/160/180/200 (디
 | `Sandbox scripts:` `Switch` | `draw_plugin_toggle` | `switch`(28×16) on | |
 | `Note` | Note 라벨 | caption · text-muted | |
 | (디자인 없음) 묶음 머리 | `draw_group_header` → `tasty_ui_widgets::settings_group_header` | `plugin_settings_groups.rs` (`plugin-settings-groups` spec) | 위 구분선(`border_width` · `border-default`, 위 `spacing_md`) · 아래 `spacing_sm` · 라벨 열에 `font_size_heading` `text-primary` 라벨 · `storage_key` 가 있으면 `settings-label-gap` 뒤 Switch. 끄면 묶음 행을 그리지 않는다. 디자인 시안을 받지 않은 구성이다 |
+| (디자인 없음) 읽기 전용 글 행 | `draw_plugin_item` 의 `Text` → `tasty_ui_widgets::settings_text_row` | `plugin_settings_groups.rs` (`plugin-settings-groups` spec) | 앞 `spacing_sm` · 라벨 위 맞춤(`settings_stack_row` `align_top`) · 컨트롤 열에서 줄 바꿈 · `font_size_body` `text-secondary` · 테두리·배경 없음 · 선택·복사만 된다. 디자인 시안을 받지 않은 구성이다 |
 
 <a id="banner-banner-02--galleryoverlaysjsx-banner-section"></a>
 

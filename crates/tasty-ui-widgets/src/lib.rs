@@ -89,6 +89,7 @@ mod settings_anomaly;
 mod settings_group;
 mod settings_row;
 mod settings_row_stack;
+mod settings_text_row;
 mod shell_setup;
 mod spacing;
 mod spinner;
@@ -326,6 +327,7 @@ pub use settings_row::{
     settings_label_gap, settings_row_caption,
 };
 pub use settings_row_stack::{StackRow, row_should_stack, settings_stack_row};
+pub use settings_text_row::settings_text_row;
 pub use shell_setup::{
     SHELL_SETUP_FORM_WIDTH, ShellSetupCheck, ShellSetupOutput, ShellSetupView, shell_setup_screen,
 };

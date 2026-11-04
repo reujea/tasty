@@ -1,11 +1,14 @@
 //! 묶음이 있는 플러그인 설정 페이지 예제. 스위치 없는 머리는 늘 펼쳐 두고, 스위치 머리를 끄면
-//! 그 묶음의 행을 그리지 않는다(본체 `draw_plugin_settings_page` 의 묶음 규칙).
+//! 그 묶음의 행을 그리지 않는다(본체 `draw_plugin_settings_page` 의 묶음 규칙). 읽기 전용 글 행은
+//! 고칠 수 없는 문구를 컨트롤 열에서 줄을 바꿔 보인다(`kind = "text"`).
 
 use std::cell::RefCell;
 
 use tasty_type_appearance::theme::Theme;
 use tasty_type_geometry::length::LogicalPx;
-use tasty_ui_widgets::{Input, SettingsRow, settings_group_header, settings_label_column, switch};
+use tasty_ui_widgets::{
+    Input, SettingsRow, settings_group_header, settings_label_column, settings_text_row, switch,
+};
 
 use crate::catalog::spec::{self, StageVariant, TokenChip};
 use crate::catalog::widgets::dialog as kit;
@@ -45,6 +48,9 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
                     "Sync while working",
                     "Sync tokens",
                     "Sync when idle",
+                    "Prompts",
+                    "Check instruction",
+                    "Completion marker",
                 ]
                 .map(SettingsRow::new);
                 let col = settings_label_column(ui, theme, &labels);
@@ -87,6 +93,19 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
                     if st.idle_on {
                         number_row(ui, theme, col, "Sync tokens", &mut st.idle_tokens, "tokens");
                     }
+                    // 스위치 없는 머리 아래 읽기 전용 글 — 긴 문구는 컨트롤 열에서 줄을 바꾼다.
+                    settings_group_header(ui, theme, col, "Prompts", None, false);
+                    ui.add_space(theme.spacing_sm.value());
+                    settings_text_row(
+                        ui,
+                        theme,
+                        col,
+                        "Check instruction",
+                        "Before ending the turn, check that the result meets the request, \
+                         that it was verified by running it, and that nothing is left undone.",
+                    );
+                    ui.add_space(theme.spacing_sm.value());
+                    settings_text_row(ui, theme, col, "Completion marker", "[[DONE]]");
                 });
             });
         });
@@ -105,6 +124,10 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
             ("header gap", "spacing_sm below the divider"),
             ("plain group", "no switch — rows always shown"),
             ("switched group", "off hides the group's rows"),
+            (
+                "text row",
+                "read-only · font_size_body · text-secondary · wraps · label top",
+            ),
         ],
         &[
             TokenChip::new(
