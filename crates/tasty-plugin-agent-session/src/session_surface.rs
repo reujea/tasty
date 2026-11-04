@@ -3898,7 +3898,7 @@ mod spec_conformance {
     /// 파일이 없는 폴더를 고를 수 없다"*
     #[test]
     fn the_picker_asks_for_no_extension_filter_as_documented() {
-        let p = crate::folder_pick::trigger_params(1, None);
+        let p = crate::folder_pick::trigger_params(1, None, "");
         assert_eq!(
             p["filters"].as_array().map(Vec::len),
             Some(0),

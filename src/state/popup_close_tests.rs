@@ -1021,6 +1021,7 @@ fn file_handler_picker_close_intent_now_marks_cancelled() {
 fn mk_file_picker_data() -> FilePickerData {
     FilePickerData {
         save_name: None,
+        folder: false,
         request_id: crate::state::FilePickerRequestId(1),
         mirror_ws_id: None,
         remote_host: None,

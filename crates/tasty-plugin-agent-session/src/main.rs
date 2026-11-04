@@ -873,7 +873,7 @@ impl Plugin for SupervisorPlugin {
             });
             match host.call(
                 "file_picker.trigger",
-                folder_pick::trigger_params(sid, start.as_deref()),
+                folder_pick::trigger_params(sid, start.as_deref(), &ctx.url),
             ) {
                 Ok(v) => {
                     match v.get("request_id").and_then(serde_json::Value::as_u64) {
@@ -2140,7 +2140,7 @@ mod failure_layers {
         for (paths, cancelled, what) in [
             (vec!["/w/a.md"], true, "취소"),
             (vec![], false, "빈 결과"),
-            // `/` 는 빠졌다 — directory 모드에서 **고를 수 있는 폴더**다
+            // `/` 는 빠졌다 — folder 모드에서 **고를 수 있는 폴더**다
             // (2026-09-28). 폴더도 부모도 아닌 것만 여기 남는다.
             (vec!["bare.txt"], false, "폴더도 부모도 아닌 경로"),
         ] {

@@ -1,12 +1,13 @@
 //! 폴더 고르기 — host `file_picker` popup 을 빌려 쓴다(ADR-0058).
 //!
-//! **host 피커에 디렉토리 모드가 생겼다**(2026-09-28). `directory: true`
-//! 를 실으면 확정 대상이 **지금 보고 있는 폴더**이고, 파일 행은 보이되
-//! 고를 수 없다. 응답 `paths[0]` 이 그 폴더 경로다.
+//! `mode: "folder"` 로 열면 확정 대상이 고른 하위 폴더, 없으면 **지금 보고
+//! 있는 폴더**이고, 파일 행은 보이되 고를 수 없다. 응답 `paths[0]` 이 그
+//! 폴더 경로다. host 는 모르는 키를 조용히 버리므로 모드 이름이 틀리면
+//! 파일 피커로 열린다.
 //!
-//! **종전에는 우회로 돌았다** — 디렉토리 모드가 없어 *"아무 파일이나
-//! 고르면 그 부모를 쓴다"* 고 했는데, 사용자에게 설명해야 하는 동작은
-//! 표면이 잘못된 것이다. 그래서 host 쪽에 모드를 열었다.
+//! 단추 클릭이 낸 navigation URL 을 `user_navigation_url` 로 돌려준다. host 가
+//! 그것을 사용자 조작으로 확인해야 피커가 포커스를 가진 popup 으로 열린다.
+//! 없으면 passive popup 이 되고, 키를 받는 이 webview 가 피커를 덮는다.
 //!
 //! popup instance 는 안 싣는다 — `owner_popup_instance` 는 선택이고,
 //! "popup 밖(surface 위젯 등)에서 호출하면 생략한다"가 host 의 계약이다.
@@ -53,11 +54,10 @@ impl ResultWire {
 }
 
 /// `file_picker.trigger` 파라미터. 호출과 떼어 두어 시험이 wire 모양을 본다.
-pub fn trigger_params(surface_id: u32, start_dir: Option<&str>) -> Value {
+pub fn trigger_params(surface_id: u32, start_dir: Option<&str>, nav_url: &str) -> Value {
     json!({
-        // **폴더를 고른다**(host protocol 2026-09-28). 확정 대상이
-        // 현재 폴더라 파일 행을 고를 필요가 없다.
-        "directory": true,
+        "mode": "folder",
+        "user_navigation_url": nav_url,
         // 필터를 **안 건다** — 우리가 쓰는 것은 파일이 아니라 그 폴더다.
         "filters": Vec::<String>::new(),
         "start_dir": start_dir,
@@ -65,12 +65,12 @@ pub fn trigger_params(surface_id: u32, start_dir: Option<&str>) -> Value {
     })
 }
 
-/// 고른 **폴더**가 작업 디렉토리다(2026-09-28 · `directory: true`).
+/// 고른 **폴더**가 작업 디렉토리다(`mode: "folder"`).
 ///
 /// 취소·빈 결과는 `None`. 빈 문자열도 `None` — 그것을 cwd 로 넘기면
 /// *"설정을 따른다"* 와 구분되지 않는다.
 ///
-/// **옛 host 는 파일 경로를 준다**(`directory` 를 모르는 판). 그때도
+/// **옛 host 는 파일 경로를 준다**(`folder` 모드를 모르는 판). 그때도
 /// 망가지지 않게 **폴더가 아니면 부모로 접는다** — 종전 우회와 같은
 /// 동작이라 옛 host 에 붙어도 사용자는 차이를 못 느낀다.
 pub fn dir_from_result(r: &ResultWire) -> Option<String> {
@@ -81,7 +81,7 @@ pub fn dir_from_result(r: &ResultWire) -> Option<String> {
     let p = std::path::Path::new(raw);
     // **`is_dir()` 로 가르지 않는다**(2026-09-28 정정).
     //
-    // 우리는 `directory: true` 로 요청했고 host 는 그 답으로 **폴더
+    // 우리는 `mode: "folder"` 로 요청했고 host 는 그 답으로 **폴더
     // 경로**를 준다 — 그것이 계약이다. 그런데 `is_dir()` 은 이 프로세스
     // 에서 stat 을 때리는 것이라, 실패하면(권한·경합·원격 경로) 조용히
     // false 가 되어 **부모로 한 칸 올라간다**. 사용자는 고른 폴더가
@@ -162,7 +162,7 @@ mod tests {
     /// *"agent 설정을 따른다"* 와 구분되지 않는다.
     #[test]
     fn a_path_without_a_usable_parent_yields_nothing() {
-        // **`/` 는 이제 정상이다**(2026-09-28 · directory 모드). 종전에는
+        // **`/` 는 이제 정상이다**(folder 모드). 종전에는
         // *"파일을 고르고 부모를 쓴다"* 였으므로 부모가 없는 `/` 가 결함
         // 이었는데, 지금은 `/` 를 **고를 수 있는 폴더**로 받는다.
         assert_eq!(dir_from_result(&wire(&["/"], false)), Some("/".to_string()));
@@ -210,7 +210,7 @@ mod tests {
     /// 폴더를 고를 수 없다 — 고르려는 것이 파일이 아니라 폴더라서다.
     #[test]
     fn no_extension_filter_is_requested() {
-        let p = trigger_params(7, Some("/w"));
+        let p = trigger_params(7, Some("/w"), "");
         assert_eq!(p["filters"].as_array().map(Vec::len), Some(0));
         assert_eq!(p["start_dir"], "/w");
         assert_eq!(p["origin_surface_id"], 7);
@@ -220,7 +220,7 @@ mod tests {
     /// 없는 부모를 신고하면 host 가 세울 스택이 틀어진다.
     #[test]
     fn no_owner_popup_is_claimed() {
-        let p = trigger_params(7, None);
+        let p = trigger_params(7, None, "");
         assert!(
             p.get("owner_popup_instance").is_none(),
             "없는 popup 부모를 신고했다"
@@ -274,27 +274,37 @@ mod host_contract_tests {
     /// 호스트 선언(`src/adapters/ipc/handler/file_picker.rs:35`):
     /// `filters: Vec<String>` · `owner_popup_instance: Option<u64>` ·
     /// `start_dir: Option<String>` · `origin_surface_id: Option<u32>` ·
-    /// `directory: bool`(2026-09-28) — 다섯 다 `#[serde(default)]`.
+    /// `mode: "open" | "save" | "folder"` · `user_navigation_url: Option<String>`.
     ///
     /// **이름이 하나 틀리면 그 필드는 조용히 기본값이 된다** — serde 는
     /// 모르는 키를 버리고 오류를 안 낸다. `start_dir` 를 `startDir` 로
     /// 적었다면 피커는 **늘 홈에서 열리고** 아무도 못 알아챈다.
     #[test]
     fn the_wire_matches_what_the_host_declares() {
-        let p = trigger_params(7, Some("/w/proj"));
+        let p = trigger_params(7, Some("/w/proj"), "agent-browse=1");
         let o = p.as_object().expect("객체가 아니다");
 
-        // 우리가 싣는 키는 넷이다 — 호스트가 아는 이름이어야 한다.
+        // 우리가 싣는 키는 다섯이다 — 호스트가 아는 이름이어야 한다.
         let mut keys: Vec<&str> = o.keys().map(String::as_str).collect();
         keys.sort_unstable();
         assert_eq!(
             keys,
-            vec!["directory", "filters", "origin_surface_id", "start_dir"],
+            vec![
+                "filters",
+                "mode",
+                "origin_surface_id",
+                "start_dir",
+                "user_navigation_url"
+            ],
             "호스트가 모르는 키를 싣거나 이름이 틀렸다"
         );
         // **폴더 모드를 켜고 있나** — 이 칸이 빠지면 host 가 파일
         // 피커를 열고, 사용자는 다시 "아무 파일이나 고르세요" 로 돌아간다.
-        assert_eq!(p["directory"], serde_json::json!(true));
+        assert_eq!(p["mode"], "folder");
+        assert_eq!(
+            p["user_navigation_url"], "agent-browse=1",
+            "클릭 URL 이 빠지면 피커가 passive 로 열려 webview 에 덮인다"
+        );
 
         // 타입도 맞아야 한다 — 문자열로 싣는 surface id 는 거절된다.
         assert!(p["filters"].is_array(), "filters 는 배열이어야 한다");
@@ -310,7 +320,7 @@ mod host_contract_tests {
     /// `null` 을 실으면 "홈에서 연다" 는 뜻이 된다(생략과 같다).
     #[test]
     fn an_absent_start_dir_is_null_and_that_means_home() {
-        let p = trigger_params(7, None);
+        let p = trigger_params(7, None, "");
         assert!(p["start_dir"].is_null());
     }
 }
