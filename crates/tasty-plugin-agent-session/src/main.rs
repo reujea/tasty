@@ -33,6 +33,7 @@ mod catch_up;
 mod clear;
 mod client;
 mod commands;
+mod context_menu;
 mod copy_from;
 mod folder_pick;
 mod gate;
@@ -815,6 +816,13 @@ impl Plugin for SupervisorPlugin {
         &mut self,
         ctx: tasty_plugin_sdk::WebviewNavigationAttemptCtx,
     ) {
+        // 우클릭 — 호스트 메뉴("터미널 ID 복사")를 연다. 매번 남기는 아래 기록에서 뺀다.
+        if let Some(req) = context_menu::parse(&ctx.url) {
+            if let Some(host) = self.host.clone() {
+                context_menu::open(&SdkHost(&host), ctx.surface_id, req);
+            }
+            return;
+        }
         // 이 surface 가 낸 것이 아니면 무시한다 — 다른 링크까지 입력으로 읽으면
         // 사용자가 안 보낸 말이 에이전트에게 간다.
         // 실물 URL 을 남긴다 — 어떤 모양으로 오는지 추측하지 않는다(한 번

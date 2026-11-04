@@ -24,6 +24,11 @@ surface 우클릭 컨텍스트 메뉴는 surface 종류에 따라 생산 경로�
   `secondary_clicked()`를 확인해 `PendingNativeMenu::Surface`를 설정한다.
   explorer는 같은 프레임에서 `apply_explorer_action`이 위치별 메뉴를 먼저 선택하며,
   fallback은 `is_none()`일 때만 메뉴를 추가한다.
+- **plugin webview 페이지**: 페이지가 OS 우클릭을 받으므로 egui fallback이 닿지 않는다.
+  페이지가 `contextmenu`를 막고 위치를 소유 plugin에 넘기면, plugin이 `webview.context_menu`
+  (`src/app/dispatch/plugin_webview_menu.rs`)로 `PendingNativeMenu::WebviewSurface`를 세운다. 좌표는 webview 왼쪽 위
+  기준 논리 픽셀이고 host가 드러난 webview 영역(`native_content_rects`)으로 창 좌표를 만든다. 항목은 "터미널 ID 복사"
+  하나다(`src/view/main/webview_menu.rs`). 이 경로를 쓰는 plugin은 agent-session이다([agent session](../surfaces/agent-session/index.md)).
 - **explorer의 나머지 영역**: 파일 셀, content의 빈 영역, 트리 노드, 즐겨찾기는 각 위치에 맞는
   메뉴를 만든다. `draw_explorer` 마지막에서는 전체 rect를 확인해 툴바·주소창·내부 탭바·상태줄·
   빈 사이드바의 우클릭에도 Empty 메뉴를 제공한다. 파일 브라우저 위에 무관한 Surface 메뉴

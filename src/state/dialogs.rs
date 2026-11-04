@@ -62,6 +62,12 @@ pub enum PendingNativeMenu {
         x: f32,
         y: f32,
     },
+    /// plugin webview 페이지의 우클릭 메뉴(`webview.context_menu`). 위치는 논리 픽셀이다.
+    WebviewSurface {
+        surface_id: u32,
+        x: f32,
+        y: f32,
+    },
     /// 파일·다중 선택·빈 영역의 파일 메뉴. 빈 paths는 cwd를 뜻한다.
     /// single_is_dir는 paths가 하나일 때만 유효하며 위치는 논리 픽셀이다.
     Explorer {

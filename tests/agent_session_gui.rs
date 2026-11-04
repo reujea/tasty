@@ -1,6 +1,6 @@
 //! agent-session 대화 탭의 GUI 시험(macOS). 번들 plugin 을 띄워야 해서 `gui_tests` 와 다른 바이너리다 — 번들 사용은
 //! 바이너리 단위로 정한다(`spawn_diag::SUITES_THAT_CALL_BUNDLED_PLUGINS`).
-//! 격리된 디스플레이에서 `cargo test --test agent_session_gui -- --ignored --test-threads=1 a_chat_tab a_surface_divider_drags`
+//! 격리된 디스플레이에서 `cargo test --test agent_session_gui -- --ignored --test-threads=1 a_chat_tab a_surface_divider_drags a_right_click`
 //! 로 실행한다. 분할선 시험은 번들 markdown · mdedit 의 webview 옆에서 분할선을 실제로 끈다.
 //!
 //! agent-session 대화 탭(macOS) — 가짜 claude(stream-json)로 멀티턴, 입력칸 실입력, 권한 카드 실클릭을 돌린다.
@@ -241,4 +241,43 @@ fn a_surface_divider_drags_beside_every_webview_kind() {
             "{kind} 옆 분할선을 {spot} 에서 끌어도 움직이지 않는다: {report:?}"
         );
     }
+}
+
+/// 페이지 우클릭은 WebKit 메뉴 대신 host 메뉴(`WebviewSurface`)를 연다 — 페이지 스크립트 → fragment → plugin →
+/// `webview.context_menu` → host 를 모두 지난다. 시험 인스턴스는 native 메뉴를 띄우지 않고 요청을 잡아 둔다
+/// (`TASTY_DEBUG_SUPPRESS_NATIVE_MENU`). 입력칸 안이나 고른 글 위의 우클릭은 기본 메뉴로 남으므로, 시작 화면의
+/// 몇 자리를 차례로 눌러 입력칸이 아닌 자리에서 메뉴가 오는지 본다.
+#[test]
+#[ignore]
+fn a_right_click_on_the_page_opens_the_host_menu() {
+    let mut inst = gui_common::GuiTestInstance::spawn();
+    let pane = inst.first_pane_id();
+    let created = inst.call(
+        "tab.create",
+        json!({ "pane_id": pane, "type": "agent_session" }),
+    );
+    let sid = created["surface_id"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("대화 탭을 못 만들었다: {created}"));
+    inst.call("debug.switch_tab", json!({ "index": 1 }));
+    std::thread::sleep(Duration::from_secs(3));
+    let mut seen = Value::Null;
+    'spots: for (fx, dy) in [(0.95, 12.0), (0.95, 60.0), (0.5, 12.0), (0.8, 200.0)] {
+        let (x, y, _, _, s) = main_window(&inst);
+        let (sx, sy, sw, _) = surface_rect(&inst, sid);
+        inst.right_click_screen_points((x + sx + sw * fx) / s, (y + sy) / s + dy);
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_secs(3) {
+            seen = inst.debug_pending_menu();
+            if seen["kind"] == "WebviewSurface" {
+                break 'spots;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+    assert_eq!(
+        seen["kind"], "WebviewSurface",
+        "host 메뉴가 열리지 않았다: {seen}"
+    );
+    assert_eq!(seen["surface_id"].as_u64(), Some(sid), "{seen}");
 }

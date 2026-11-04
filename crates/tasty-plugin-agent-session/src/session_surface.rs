@@ -1082,7 +1082,8 @@ fn bump_doc_generation(surface_id: u32) {
 /// 이 surface 의 지금 대화를 webview 에 싣는다.
 pub fn push<H: HostCall>(host: &H, surface_id: u32, convo: &Convo, busy: bool) {
     bump_doc_generation(surface_id);
-    let doc = render(convo, busy);
+    // 우클릭 처리기는 모든 화면(시작 · 대화)에 붙인다. 문서 끝에 둬 첫 `<script>` 를 재는 시험과 겹치지 않는다.
+    let doc = render(convo, busy) + &crate::context_menu::script();
     if let Err(e) = host.call(
         "webview.set_url",
         serde_json::json!({ "surface_id": surface_id, "url": doc }),

@@ -246,6 +246,21 @@ impl GuiTestInstance {
         std::thread::sleep(Duration::from_millis(200));
     }
 
+    /// [`Self::click_screen_points`] 의 오른쪽 단추판. native WebView 의 우클릭(`contextmenu`)을 재현한다.
+    #[cfg(target_os = "macos")]
+    pub fn right_click_screen_points(&mut self, x: f64, y: f64) {
+        self.focus();
+        std::thread::sleep(Duration::from_millis(50));
+        self.enigo
+            .move_mouse(x.round() as i32, y.round() as i32, Coordinate::Abs)
+            .expect("mouse move failed");
+        std::thread::sleep(Duration::from_millis(80));
+        self.enigo
+            .button(enigo::Button::Right, Direction::Click)
+            .expect("mouse right click failed");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
     /// 화면 좌표(논리 pt)에서 왼쪽 단추를 누른 채 다른 좌표로 끌고 놓는다. 창 테두리 끌기처럼 OS 가 처리하는
     /// 조작을 재현한다. 중간 지점을 여러 번 지나야 창 서버가 끌기로 받는다.
     #[cfg(target_os = "macos")]
