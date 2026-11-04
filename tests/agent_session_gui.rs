@@ -1,7 +1,8 @@
 //! agent-session 대화 탭의 GUI 시험(macOS). 번들 plugin 을 띄워야 해서 `gui_tests` 와 다른 바이너리다 — 번들 사용은
 //! 바이너리 단위로 정한다(`spawn_diag::SUITES_THAT_CALL_BUNDLED_PLUGINS`).
-//! 격리된 디스플레이에서 `cargo test --test agent_session_gui -- --ignored --test-threads=1 a_chat_tab a_surface_divider_drags a_right_click a_project_skill an_agent_log`
-//! 로 실행한다. 분할선 시험은 번들 markdown · mdedit 의 webview 옆에서 분할선을 실제로 끈다.
+//! 격리된 디스플레이에서 `cargo test --test agent_session_gui -- --ignored --test-threads=1 a_chat_tab a_surface_divider_drags a_right_click a_project_skill an_agent_log the_memory_saver`
+//! 로 실행한다. 분할선 시험은 번들 markdown · mdedit 의 webview 옆에서 분할선을 실제로 끈다. 메모리 절약 시험은
+//! 설정을 켠 `config.toml` 로 띄워 가려진 대화 탭의 WebView 가 내려가고 다시 만들어지는지 본다.
 //!
 //! agent-session 대화 탭(macOS) — 가짜 claude(stream-json)로 멀티턴, 입력칸 실입력, 권한 카드 실클릭을 돌린다.
 //!
@@ -486,4 +487,146 @@ fn an_agent_log_lists_main_steps_subagents_and_background_tasks() {
         [("Bash", "echo probe", "ok"), ("Read", "/nope", "err")],
         "경계 뒤 단계 · 성패가 아니다: {log}"
     );
+}
+
+/// 그 탭의 문서를 WebView 생성 통지로 다시 실은 횟수 — plugin 로그에서 센다. 메모리 절약이 WebView 를 없앴다가
+/// 다시 만들었는지는 이것으로 본다. 렌더링 프로세스 수는 WebKit 이 프로세스를 남겨 둘 수 있어 증거로 안 쓴다.
+fn reloads(inst: &gui_common::GuiTestInstance, sid: u64) -> usize {
+    let log = inst.home().join("plugins-logs/com.tasty.agent-session.log");
+    let want = format!("surface={sid}: WebView 가 생겨 문서를 다시 싣는다");
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .matches(&want)
+        .count()
+}
+
+/// 다시 실은 횟수가 그 수가 될 때까지 기다린다.
+fn reloads_become(inst: &gui_common::GuiTestInstance, sid: u64, want: usize) -> usize {
+    let start = std::time::Instant::now();
+    loop {
+        let n = reloads(inst, sid);
+        if n == want || start.elapsed() >= Duration::from_secs(10) {
+            return n;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// 이 기기의 WebKit 렌더링 프로세스 수.
+fn web_content_count() -> usize {
+    let out = std::process::Command::new("ps")
+        .args(["-axo", "command"])
+        .output()
+        .expect("ps");
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| l.contains("com.apple.WebKit.WebContent"))
+        .count()
+}
+
+/// 렌더링 프로세스가 그 수가 될 때까지 기다린다 — 없앤 WebView 의 프로세스는 조금 늦게 내려간다.
+fn web_content_becomes(want: usize) -> usize {
+    let start = std::time::Instant::now();
+    loop {
+        let n = web_content_count();
+        if n == want || start.elapsed() >= Duration::from_secs(10) {
+            return n;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// 메모리 절약(`release_hidden_webview`) — 가려진 대화 탭의 WebView 를 없애고, 다시 보이면 새로 만들어 문서를
+/// 다시 싣고, 쓰던 글이 입력칸에 돌아온다(돌아온 글을 Enter 로 보내 답으로 확인한다). 새로 만든 WebView 의
+/// 입력칸은 비어 시작하므로 그 글이 가면 plugin 이 되살린 것이다.
+///
+/// 프로세스는 다른 대화 탭이 보이는 동안 센다 — 보이는 WebView 가 하나도 없으면 WebKit 이 마지막 렌더링
+/// 프로세스를 다음 WebView 가 생길 때까지 남겨 두므로(VM 실측 2026-11-04: 40초 이상) 그때의 수는 증거가 아니다.
+#[test]
+#[ignore]
+fn the_memory_saver_unloads_hidden_chat_tabs_and_restores_the_draft() {
+    let mut inst = gui_common::GuiTestInstance::spawn_with_config(Some(
+        "[plugin_settings.\"com.tasty.agent-session\"]\nrelease_hidden_webview = true\n",
+    ));
+    install_fake_profile(&inst);
+    let pane = inst.first_pane_id();
+    let created = inst.call(
+        "tab.create",
+        json!({ "pane_id": pane, "type": "agent_session" }),
+    );
+    let sid = created["surface_id"].as_u64().expect("대화 탭");
+    inst.call("debug.switch_tab", json!({ "index": 1 }));
+    let started = inst.call(
+        "agent_session.start",
+        json!({ "surface_id": sid, "agent": "fake" }),
+    );
+    let session = started["session_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("세션을 못 열었다: {started}"))
+        .to_string();
+    assert_eq!(
+        reloads_become(&inst, sid, 1),
+        1,
+        "처음 보인 탭의 WebView 생성 통지가 없다"
+    );
+
+    // 입력칸에 쓰고 보내지 않는다 — plugin 이 받아 파일에 둔 것으로 자리를 찾는다.
+    let file = inst
+        .home()
+        .join("plugin-data/com.tasty.agent-session/view-state")
+        .join(format!("{session}.json"));
+    let mut input_y = None;
+    for up in (2..=24).map(|k| f64::from(k) * 10.0) {
+        let (x, y) = surface_point(&inst, sid, (INPUT_X, up));
+        inst.click_screen_points(x, y);
+        inst.type_text("draft-x");
+        std::thread::sleep(Duration::from_millis(900));
+        if std::fs::read_to_string(&file).is_ok_and(|s| s.contains("draft-x")) {
+            input_y = Some(up);
+            break;
+        }
+    }
+    let input_y =
+        input_y.expect("쓰던 글이 파일에 안 남았다 — 입력칸을 못 찾았거나 보내기가 꺼졌다");
+
+    // 다른 대화 탭으로 — 가려진 탭의 WebView 를 없앤다. 그 탭의 WebView 가 생긴 뒤에 센다(생기기 전에는 가려진
+    // 탭의 프로세스 하나뿐이라 없애지 않아도 1 이다). 보이는 탭 하나의 프로세스만 남고, 다시 실은 횟수는 그대로다.
+    let other = inst.call(
+        "tab.create",
+        json!({ "pane_id": pane, "type": "agent_session" }),
+    )["surface_id"]
+        .as_u64()
+        .expect("둘째 대화 탭");
+    inst.call("debug.switch_tab", json!({ "index": 2 }));
+    assert_eq!(
+        reloads_become(&inst, other, 1),
+        1,
+        "둘째 탭의 WebView 가 안 생겼다"
+    );
+    assert_eq!(
+        web_content_becomes(1),
+        1,
+        "가려진 대화 탭의 렌더링 프로세스가 남았다"
+    );
+    assert_eq!(reloads(&inst, sid), 1, "가려진 동안 문서를 다시 실었다");
+
+    // 돌아오면 새로 만들어 다시 싣는다 — 없애지 않았다면 생성 통지가 다시 오지 않는다.
+    inst.call("debug.switch_tab", json!({ "index": 1 }));
+    assert_eq!(
+        reloads_become(&inst, sid, 2),
+        2,
+        "다시 보인 탭의 WebView 를 새로 만들지 않았다 — 가려질 때 안 없앴다"
+    );
+    std::thread::sleep(Duration::from_secs(2));
+    let (x, y) = surface_point(&inst, sid, (INPUT_X, input_y));
+    inst.click_screen_points(x, y);
+    inst.press_key(Key::End);
+    inst.press_key(Key::Return);
+    assert!(
+        answered(&inst, sid, "echo: draft-x", Duration::from_secs(8)),
+        "되살린 글이 안 갔다: {}",
+        last_answer(&inst, sid)
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!file.exists(), "보낸 뒤에도 쓰던 글 파일이 남았다");
 }

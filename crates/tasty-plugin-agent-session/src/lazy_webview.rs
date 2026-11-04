@@ -31,7 +31,7 @@ impl crate::SupervisorPlugin {
             tracing::debug!("[agent_session] surface={sid}: 모르는 탭의 WebView 생성 통지");
             return;
         };
-        tracing::debug!("[agent_session] surface={sid}: WebView 가 생겨 문서를 다시 싣는다");
+        tracing::info!("[agent_session] surface={sid}: WebView 가 생겨 문서를 다시 싣는다");
         crate::session_surface::push(host, sid, c, self.activity.is_busy(c));
     }
 }

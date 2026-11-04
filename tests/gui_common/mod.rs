@@ -121,6 +121,11 @@ const GUI_SPAWN_PORT_TIMEOUT: Duration = Duration::from_secs(15);
 
 impl GuiTestInstance {
     pub fn spawn() -> Self {
+        Self::spawn_with_config(None)
+    }
+
+    /// 격리 홈에 `config.toml` 을 먼저 써 두고 띄운다 — 시작할 때만 읽는 설정(plugin 설정 등)을 켠 채 시험한다.
+    pub fn spawn_with_config(config: Option<&str>) -> Self {
         // 시계 해상도에 의존하지 않고 PID와 프로세스 내 카운터로 임시 경로를 구별한다.
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let unique = format!(
@@ -131,6 +136,10 @@ impl GuiTestInstance {
         let port_file = std::env::temp_dir().join(format!("tasty-gui-test-{unique}.port"));
 
         let isolated_home = std::env::temp_dir().join(format!("tasty-gui-test-home-{unique}"));
+        if let Some(config) = config {
+            std::fs::create_dir_all(&isolated_home).expect("격리 홈");
+            std::fs::write(isolated_home.join("config.toml"), config).expect("config.toml 쓰기");
+        }
 
         // debug 기록 모드로 native 메뉴를 실제로 열지 않고 IPC에서 확인한다.
         let mut command = Command::new(env!("CARGO_BIN_EXE_tasty"));
