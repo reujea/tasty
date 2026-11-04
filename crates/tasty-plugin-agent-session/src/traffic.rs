@@ -474,9 +474,13 @@ fn tunnel(
                     .fetch_add(early.len() as u64, Ordering::Relaxed);
             }
             relay(client_r, &mut server_w, &up2, &st2.up_bytes);
+            // 자식이 연결을 닫았다 — 서버가 연결을 열어 둔 채(keep-alive) 있어도 내림 쪽을 끝낸다. TLS 클라이언트는
+            // 반만 닫고 답을 기다리지 않는다.
+            close(&server_w);
         });
     let mut client_w = client;
     relay(server_r, &mut client_w, down, &stats.down_bytes);
+    close(&client_w);
     if let Ok(h) = uploader
         && h.join().is_err()
     {
@@ -505,6 +509,13 @@ fn relay(mut from: TcpStream, to: &mut TcpStream, bucket: &Bucket, counter: &Ato
     }
     if let Err(e) = from.shutdown(Shutdown::Read) {
         tracing::trace!("[agent_session] 트래픽 터널 읽기 닫기: {e}");
+    }
+}
+
+/// 터널 한쪽이 끝나면 소켓을 양쪽 다 닫아 반대 방향 중계도 끝나게 한다.
+fn close(s: &TcpStream) {
+    if let Err(e) = s.shutdown(Shutdown::Both) {
+        tracing::trace!("[agent_session] 트래픽 터널 닫기: {e}");
     }
 }
 

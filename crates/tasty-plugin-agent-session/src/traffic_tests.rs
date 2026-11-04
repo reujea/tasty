@@ -267,3 +267,35 @@ fn a_plain_request_is_refused() {
     let (head, _) = read_head(&mut s).unwrap();
     assert!(head.starts_with("HTTP/1.1 405"), "{head}");
 }
+
+/// 서버가 연결을 끝까지 열어 둬도(keep-alive) 자식이 닫으면 터널이 닫힌다 — 남은 중계 스레드가 쌓이지 않는다.
+#[test]
+fn a_tunnel_closes_when_the_child_hangs_up() {
+    let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let target = l.local_addr().unwrap().port();
+    let held = Arc::new(Mutex::new(Vec::new()));
+    let held2 = Arc::clone(&held);
+    std::thread::spawn(move || {
+        for c in l.incoming().flatten() {
+            held2.lock().unwrap().push(c);
+        }
+    });
+    let t = controller(0.0, 0.0);
+    let port = port_of(&t.proxy_url(None).unwrap());
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.write_all(format!("CONNECT 127.0.0.1:{target} HTTP/1.1\r\n\r\n").as_bytes())
+        .unwrap();
+    let (head, _) = read_head(&mut s).unwrap();
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert_eq!(t.report()["tunnels_open"], 1);
+    drop(s);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while t.report()["tunnels_open"] != 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        t.report()["tunnels_open"],
+        0,
+        "자식이 닫았는데 터널이 남았다"
+    );
+}
