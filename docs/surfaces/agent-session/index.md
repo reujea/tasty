@@ -100,9 +100,10 @@ pi 프로필은 `model` · `env` · `cwd` · `args` 와 `add_dirs` 만 쓴다(`p
 | 묶음 | 머리 스위치(기본) | 칸(기본) |
 |---|---|---|
 | 대화 기록 보관 | 없음 | `memory_turns`(0) · `disk_swap`(끔) |
-| 체크리스트 게이트 | 없음 | `gate_max_rounds`(3, 1–10) |
+| 체크리스트 게이트 | 없음 | `gate_max_rounds`(3, 1–10) · `gate_prompt`(읽기 전용) · `gate_sentinel`(읽기 전용) |
 | 작업 중 현행화 | `sync_threshold_on`(켬) | `sync_threshold_tokens`(400,000, 1 이상) |
 | 유휴 현행화 | `idle_sync_on`(켬) | `idle_sync_tokens`(150,000, 1 이상) |
+| 현행화 문구 | 없음 | `sync_prompt`(읽기 전용) · `compact_prompt`(읽기 전용) |
 | 유휴 세션 프로세스 회수 | `idle_reclaim`(켬) | 없음 |
 | 프롬프트 캐시 재작성 알림 | `cache_watch`(켬) | 없음 |
 
@@ -113,7 +114,7 @@ pi 프로필은 `model` · `env` · `cwd` · `args` 와 `add_dirs` 만 쓴다(`p
 - `sync_threshold_on` · `sync_threshold_tokens`: 켜져 있으면 작업 중인 세션의 턴 끝 컨텍스트가 이 토큰 수를 넘을 때 현행화 → compact 를 연다. 기준은 창의 90% 를 넘지 않게 끌어내린다. 끄는 것은 스위치뿐이고, 기준 칸의 1 미만 값은 기본값으로 읽는다.
 - `idle_sync_on` · `idle_sync_tokens`: 켜져 있으면 쉬는 세션이 이 토큰 수 이상일 때 유휴 시각(캐시 수명 − 1분: 240초 · 3,540초)에 현행화 → compact 를 연다. 끄는 것은 스위치뿐이고, 기준 칸의 1 미만 값은 기본값으로 읽는다.
 - `idle_reclaim`: 유휴 시각에 세션의 claude 를 내린다. 유휴 현행화가 꺼졌거나 기준 미만이면 바로 내린다. 유휴 현행화를 꺼도 이 스위치가 숨지 않게 그 묶음 밖에 둔다. 다음 입력이 `--resume` 으로 다시 띄운다.
-- 설정 창에 글 칸이 없어 노출하지 않는 키: `gate_prompt` · `gate_sentinel`(게이트 문구 · 완료 표지) · `sync_prompt` · `compact_prompt`(현행화 · compact 문구). 값이 없으면 코드 기본값을 쓴다.
+- 문구 칸 `gate_prompt` · `gate_sentinel`(게이트 문구 · 완료 표지) · `sync_prompt` · `compact_prompt`(현행화 · compact 문구)는 읽기 전용 글이라 설정 창에서 고칠 수 없다. 저장값이 없으면(공백뿐인 값 포함) 코드 기본값을 쓰고 화면도 그 기본 문구(활성 언어)를 보인다. 현행화 문구는 작업 중 · 유휴 현행화가 함께 쓰므로 두 스위치 묶음 밖의 묶음에 둔다.
 - 바꾼 값은 최대 10초 뒤에 현행화 판정에 반영된다(설정 변경을 plugin 에 알리는 길이 없어 짧은 캐시로 다시 읽는다).
 
 ## IPC·CLI

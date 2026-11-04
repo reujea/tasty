@@ -1,7 +1,7 @@
 manifest_version = 1
 id = "com.tasty.agent-session"
 name = "Agent Session"
-version = "0.1.13"
+version = "0.1.14"
 description = "Chat tabs that run Claude Code (stream-json) or pi (rpc) sessions, started from agent profiles and role folders"
 api_version = "1"
 
@@ -160,7 +160,8 @@ required = false
 #
 # 기능별 묶음(`kind = "group"`)으로 나누고 대화 → 작업 중 → 쉴 때 → 알림 순서로 둔다. 끌 수 있는 기능은
 # 묶음 머리가 스위치이고(`storage_key`), 끄면 설정 창이 그 묶음의 칸을 숨기고 plugin 은 그 기능을 끈다.
-# 칸이 없는 기능은 스위치 머리만 둔다. 각 `default` 는 코드의 기본값과 같아야 한다(호스트는 안 건드린
+# 칸이 없는 기능은 스위치 머리만 둔다. 모델에게 보내는 문구는 읽기 전용 글(`kind = "text"`)로 보이기만 한다 —
+# 기본 문구는 plugin 번역 키(`default_key`)이고, 다른 길로 값이 들어오면 그 값이 보인다. 각 `default` 는 코드의 기본값과 같아야 한다(호스트는 안 건드린
 # 값을 비워서 돌려준다) — 어느 시험이 보는지는 칸마다 적었다.
 [[contributes.settings_pages]]
 id = "agent_session"
@@ -211,6 +212,23 @@ max = 10.0
 suffix_key = "sup.settings.gate_max_rounds_suffix"
 group = "gate"
 
+# 게이트 문구 · 완료 표지 — 고칠 수 없게 보이기만 한다(`gate::tests::manifest_defaults_match_the_code`).
+[[contributes.settings_pages.items]]
+kind = "text"
+id = "gate_prompt"
+label_key = "sup.settings.gate_prompt"
+storage_key = "gate_prompt"
+default_key = "sup.default.gate_prompt"
+group = "gate"
+
+[[contributes.settings_pages.items]]
+kind = "text"
+id = "gate_sentinel"
+label_key = "sup.settings.gate_sentinel"
+storage_key = "gate_sentinel"
+default = "[[TASTY-CHECKLIST-DONE]]"
+group = "gate"
+
 # 작업 중 현행화 — 턴 끝 컨텍스트(토큰)가 기준을 넘으면 현행화 → compact(`sync_compact`). 기준은 창의 90% 를
 # 넘지 않게 끌어내려 쓴다. 끄는 것은 묶음 스위치뿐이다 — 기준은 1 이상이다(`sync_compact::tests::manifest_defaults_match_the_code`).
 [[contributes.settings_pages.items]]
@@ -250,6 +268,29 @@ min = 1.0
 max = 2000000.0
 suffix_key = "sup.settings.idle_sync_suffix"
 group = "idle_sync"
+
+# 현행화 문구 — 작업 중 · 유휴 현행화가 함께 쓰므로 두 스위치 묶음 밖의 스위치 없는 묶음이다. 고칠 수 없게
+# 보이기만 한다(`sync_compact::tests::manifest_defaults_match_the_code`).
+[[contributes.settings_pages.items]]
+kind = "group"
+id = "sync_prompts"
+label_key = "sup.settings.group_sync_prompts"
+
+[[contributes.settings_pages.items]]
+kind = "text"
+id = "sync_prompt"
+label_key = "sup.settings.sync_prompt"
+storage_key = "sync_prompt"
+default_key = "sup.default.sync_prompt"
+group = "sync_prompts"
+
+[[contributes.settings_pages.items]]
+kind = "text"
+id = "compact_prompt"
+label_key = "sup.settings.compact_prompt"
+storage_key = "compact_prompt"
+default_key = "sup.default.compact_prompt"
+group = "sync_prompts"
 
 # 유휴 회수(`idle_reclaim`) — 위 유휴 시각에 세션의 claude 를 내리고 다음 입력에 `--resume` 으로 다시 띄운다.
 # 유휴 현행화가 꺼져도 돌아야 하므로 그 묶음 밖의 자기 스위치 머리다(`sync_compact::tests::manifest_defaults_match_the_code`).

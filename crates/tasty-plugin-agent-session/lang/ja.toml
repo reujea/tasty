@@ -435,6 +435,11 @@ cache_watch = "プロンプトキャッシュ再作成の通知"
 group_gate = "チェックリストゲート"
 gate_max_rounds = "タスクごとの回数"
 gate_max_rounds_suffix = "回"
+gate_prompt = "点検の指示文"
+gate_sentinel = "完了マーカー"
+group_sync_prompts = "同期の文言"
+sync_prompt = "同期の指示文"
+compact_prompt = "compact の焦点指示"
 
 [sup.sync]
 over = "⚠ 同期"

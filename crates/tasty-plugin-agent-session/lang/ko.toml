@@ -435,6 +435,11 @@ cache_watch = "프롬프트 캐시 재작성 알림"
 group_gate = "체크리스트 게이트"
 gate_max_rounds = "작업당 반복 수"
 gate_max_rounds_suffix = "회"
+gate_prompt = "점검 지시문"
+gate_sentinel = "완료 표지"
+group_sync_prompts = "현행화 문구"
+sync_prompt = "현행화 지시문"
+compact_prompt = "compact 초점 지시문"
 
 [sup.sync]
 over = "⚠ 현행화"

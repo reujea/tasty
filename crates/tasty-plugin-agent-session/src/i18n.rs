@@ -348,7 +348,12 @@ mod tests {
             ("en", include_str!("../lang/en.toml"), "in English"),
             ("ja", include_str!("../lang/ja.toml"), "同じ日本語で書く"),
         ] {
+            // `[sup.default]` 절만 본다 — 설정 창 라벨(`[sup.settings]`)에도 같은 이름의 키가 있다.
             let line = body
+                .split("[sup.default]")
+                .nth(1)
+                .and_then(|s| s.split("\n[").next())
+                .unwrap_or_else(|| panic!("{locale}.toml 에 [sup.default] 가 없다"))
                 .lines()
                 .find(|l| l.starts_with("compact_prompt ="))
                 .unwrap_or_else(|| panic!("{locale}.toml 에 compact_prompt 가 없다"));

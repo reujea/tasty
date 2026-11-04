@@ -437,6 +437,11 @@ cache_watch = "Prompt cache rewrite notices"
 group_gate = "Checklist gate"
 gate_max_rounds = "Rounds per task"
 gate_max_rounds_suffix = "rounds"
+gate_prompt = "Check instruction"
+gate_sentinel = "Completion marker"
+group_sync_prompts = "Sync prompts"
+sync_prompt = "Sync instruction"
+compact_prompt = "Compact focus instruction"
 
 [sup.sync]
 over = "⚠ sync"

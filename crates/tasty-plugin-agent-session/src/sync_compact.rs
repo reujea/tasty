@@ -1934,12 +1934,27 @@ mod tests {
         let num = |k: &str, f: &str| manifest_field(k, f).parse::<f64>().expect("number");
         assert_eq!(num(THRESHOLD_KEY, "default"), DEFAULT_THRESHOLD_TOKENS);
         assert_eq!(num(THRESHOLD_KEY, "max"), IDLE_TOKENS_MAX);
-        // 문구 칸(`sync_prompt` · `compact_prompt`)은 매니페스트에 없다 — 호스트 설정 칸에 글 칸이 없어
-        // 코드 기본값을 쓴다. 다른 길로 값이 들어오면 그것을 따른다(`text_or`).
-        assert!(
-            !include_str!("../tasty-plugin.toml")
-                .contains(&format!("storage_key = \"{PROMPT_KEY}\""))
-        );
+        // 문구 칸(`sync_prompt` · `compact_prompt`)은 읽기 전용 글이고 기본 글은 코드와 같은 번역 키다.
+        // 다른 길로 값이 들어오면 그것을 따른다(`text_or`) — 설정 창도 그 값을 보인다.
+        for (key, default_key) in [
+            (PROMPT_KEY, "sup.default.sync_prompt"),
+            (COMPACT_KEY, "sup.default.compact_prompt"),
+        ] {
+            assert_eq!(
+                manifest_field(key, "kind"),
+                "text",
+                "{key} 를 고칠 수 있는 칸으로 냈다"
+            );
+            assert_eq!(manifest_field(key, "default_key"), default_key);
+            assert!(
+                include_str!("sync_compact.rs")
+                    .contains(&format!("crate::i18n::t(\"{default_key}\")"))
+            );
+            // 두 현행화가 함께 쓰는 문구라 어느 스위치 묶음에도 들지 않는다 — 들면 그 스위치를 끌 때 숨는다.
+            let group = manifest_field(key, "group");
+            assert_ne!(group, manifest_field(THRESHOLD_ON_KEY, "id"));
+            assert_ne!(group, manifest_field(IDLE_ON_KEY, "id"));
+        }
         assert_eq!(num(IDLE_KEY, "default"), DEFAULT_IDLE_TOKENS);
         assert_eq!(num(IDLE_KEY, "max"), IDLE_TOKENS_MAX);
         assert_eq!(
@@ -2028,7 +2043,7 @@ mod tests {
                 let n = val.trim_matches('"').chars().count();
                 assert!(n <= 80, "{lang} {key}: {n}자 — 값 칸이 창 밖으로 밀린다");
             }
-            assert_eq!(seen, 11, "{lang}: 라벨 수가 칸 수와 다르다");
+            assert_eq!(seen, 16, "{lang}: 라벨 수가 칸 수와 다르다");
         }
     }
 

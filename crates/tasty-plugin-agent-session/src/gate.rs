@@ -8,7 +8,7 @@
 //!   그 말에 켜지고, Enter(Send)로 보내면 꺼진다. 상태는 탭에 남아(스냅샷 포함) 그 일이 끝나거나 다음 말을
 //!   보낼 때까지 간다. IPC `agent_session.gate` · CLI 로도 켜고 끈다.
 //! - 상한: 설정 › 플러그인 › 에이전트 세션의 체크리스트 게이트 묶음(`gate_max_rounds`). 문구 · 표지(`gate_prompt` ·
-//!   `gate_sentinel`)는 설정 창에 글 칸이 없어 코드 기본값을 쓴다.
+//!   `gate_sentinel`)는 설정 창에 읽기 전용 글로만 보이고, 저장값이 없으면 코드 기본값을 쓴다.
 //! - 사용자가 새 말을 보내면 라운드는 0 부터다(그 턴의 보낸 말이 점검 문구가 아니면 새 일이다).
 //! - 현행화 · compact 가 도는 동안은 판정하지 않는다 — 게이트가 먼저, 현행화는 그 턴이 끝난 뒤다.
 
@@ -412,9 +412,18 @@ mod tests {
                 .trim_matches('"')
                 .to_string()
         };
-        // 문구 · 표지 칸은 매니페스트에 없다 — 호스트 설정 칸에 글 칸이 없어 코드 기본값을 쓴다.
-        assert!(!m.contains(&format!("storage_key = \"{PROMPT_KEY}\"")));
-        assert!(!m.contains(&format!("storage_key = \"{SENTINEL_KEY}\"")));
+        // 문구 · 표지 칸은 읽기 전용 글이다 — 설정 창이 보이는 기본 글이 코드가 쓰는 기본값과 같아야 한다.
+        // 문구는 같은 번역 키를 가리키고(`default_prompt`), 표지는 상수를 그대로 싣는다.
+        for key in [PROMPT_KEY, SENTINEL_KEY] {
+            assert_eq!(
+                field(key, "kind"),
+                "text",
+                "{key} 를 고칠 수 있는 칸으로 냈다"
+            );
+        }
+        assert_eq!(field(PROMPT_KEY, "default_key"), "sup.default.gate_prompt");
+        assert!(include_str!("gate.rs").contains("crate::i18n::t(\"sup.default.gate_prompt\")"));
+        assert_eq!(field(SENTINEL_KEY, "default"), DEFAULT_SENTINEL);
         assert_eq!(
             field(ROUNDS_KEY, "default").parse::<f64>().ok(),
             Some(DEFAULT_MAX_ROUNDS)
