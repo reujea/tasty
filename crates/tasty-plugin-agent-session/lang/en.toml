@@ -422,16 +422,21 @@ outro = "You can work with windows, tabs and surfaces through the tasty CLI. Run
 agent_session = "Agent Session"
 
 [sup.settings]
+group_general = "General"
+group_history = "Conversation history"
 memory_turns = "Turns kept in memory (0 = all)"
 memory_turns_suffix = "turns"
 disk_swap = "Move overflow turns to disk"
-sync_threshold = "Sync at tokens while working (0 = off)"
+group_sync = "Sync while working"
+sync_threshold = "Context at turn end"
 sync_threshold_suffix = "tokens"
-idle_sync = "Sync at tokens when idle (240 s/3,540 s · 0 = off)"
+group_idle_sync = "Sync when idle"
+idle_sync = "Context after idling (240 s/3,540 s)"
 idle_sync_suffix = "tokens"
 idle_reclaim = "Release idle sessions"
 cache_watch = "Prompt cache rewrite notices"
-gate_max_rounds = "Checklist rounds per task"
+group_gate = "Checklist gate"
+gate_max_rounds = "Rounds per task"
 gate_max_rounds_suffix = "rounds"
 
 [sup.sync]

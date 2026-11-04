@@ -158,84 +158,39 @@ required = false
 # 라벨은 설정 화면의 라벨 칸(최대 240px)에 한두 줄로 들어가게 짧게 둔다 — 세부(만료 시각 · 재개 방식)는
 # `docs/surfaces/agent-session/index.md` 의 설정 절에 있다.
 #
-# 대화 탭의 턴 보관 한도 — 터미널의 scrollback 줄 수·디스크 스왑과 같은 축(`turn_archive`).
-# 기본값은 `turn_archive::read_limits` 의 기본과 같아야 한다(호스트는 안 건드린 값을
-# 비워서 돌려준다).
+# 기능별 묶음(`kind = "group"`)으로 나눈다. 끌 수 있는 기능은 묶음 머리가 스위치이고(`storage_key`),
+# 끄면 설정 창이 그 묶음의 칸을 숨기고 plugin 은 그 기능을 끈다. 각 `default` 는 코드의 기본값과
+# 같아야 한다(호스트는 안 건드린 값을 비워서 돌려준다) — 어느 시험이 보는지는 칸마다 적었다.
 [[contributes.settings_pages]]
 id = "agent_session"
 title_key = "settings.subtab.agent_session"
 category = "plugin"
 
+# 대화 기록 보관 — 터미널의 scrollback 줄 수·디스크 스왑과 같은 축(`turn_archive::read_limits`).
+# 0 이 "전부" 라 끄는 스위치가 따로 없다.
+# 일반 — 하위 칸 없이 켜고 끄기만 하는 기능을 한 묶음에 모은다(스위치 없는 머리).
 [[contributes.settings_pages.items]]
-kind = "number"
-id = "memory_turns"
-label_key = "sup.settings.memory_turns"
-storage_key = "memory_turns"
-default = 0.0
-min = 0.0
-max = 100000.0
-suffix_key = "sup.settings.memory_turns_suffix"
+kind = "group"
+id = "general"
+label_key = "sup.settings.group_general"
 
-[[contributes.settings_pages.items]]
-kind = "toggle"
-id = "disk_swap"
-label_key = "sup.settings.disk_swap"
-storage_key = "disk_swap"
-default = false
-
-# 캐시 재작성 알림(`cache_watch`, ADR-0380) — 끄면 알림·상태줄 토큰만 끄고 지표는 남긴다.
-# `default` 는 코드와 같아야 한다(`cache_watch::tests::manifest_default_matches_the_code`).
 [[contributes.settings_pages.items]]
 kind = "toggle"
 id = "cache_watch"
 label_key = "sup.settings.cache_watch"
 storage_key = "cache_watch"
 default = true
+group = "general"
 
-# 체크리스트 게이트(`gate`, ADR-0371) — 터미널 claude 의 continue-checklist 와 같은 문구 · 표지 · 상한.
-# `default` 들은 코드의 기본값과 같아야 한다(`gate::tests::manifest_defaults_match_the_code`).
-[[contributes.settings_pages.items]]
-kind = "number"
-id = "gate_max_rounds"
-label_key = "sup.settings.gate_max_rounds"
-storage_key = "gate_max_rounds"
-default = 3.0
-min = 1.0
-max = 10.0
-suffix_key = "sup.settings.gate_max_rounds_suffix"
-
-# 컨텍스트 기준(토큰) → 현행화 → compact(`sync_compact`). 0 이면 끈다. 턴 끝 기준은 창의 90% 를
-# 넘지 않게 끌어내려 쓴다. 현행화·compact 문구와 체크리스트 문구는 코드 기본값을 쓴다.
-# `default` 들은 코드의 기본값과 같아야 한다(`sync_compact::tests::manifest_defaults_match_the_code`).
-[[contributes.settings_pages.items]]
-kind = "number"
-id = "idle_sync_tokens"
-label_key = "sup.settings.idle_sync"
-storage_key = "idle_sync_tokens"
-default = 150000.0
-min = 0.0
-max = 2000000.0
-suffix_key = "sup.settings.idle_sync_suffix"
-
-# 유휴 회수(`idle_reclaim`) — 위 유휴 체크 시각에 세션의 claude 를 내리고 다음 입력에 `--resume` 으로
-# 다시 띄운다. `default` 는 코드와 같아야 한다(`sync_compact::tests::manifest_defaults_match_the_code`).
+# 체크리스트 게이트(`gate`, ADR-0371) — 켜고 끄기는 보낼 때 고르므로(Alt+Enter) 스위치가 없다.
+# 터미널 claude 의 continue-checklist 와 같은 상한(`gate::tests::manifest_defaults_match_the_code`).
 [[contributes.settings_pages.items]]
 kind = "toggle"
 id = "idle_reclaim"
 label_key = "sup.settings.idle_reclaim"
 storage_key = "idle_reclaim"
 default = true
-
-[[contributes.settings_pages.items]]
-kind = "number"
-id = "sync_threshold_tokens"
-label_key = "sup.settings.sync_threshold"
-storage_key = "sync_threshold_tokens"
-default = 400000.0
-min = 0.0
-max = 2000000.0
-suffix_key = "sup.settings.sync_threshold_suffix"
-
+group = "general"
 
 # 작업 그래프(`tasty agent task`)의 `agent_session.tell` 노드가 **그 턴이 끝날 때까지** 기다리게 한다 —
 # claude plugin 의 `tell-wait` 와 같은 자리다. `tell` 은 답을 2분까지만 기다리고 돌아오므로, 더 긴 턴은
@@ -389,3 +344,87 @@ flags = [
     { name = "surface_id", type = "u32", flag = "--surface", required = false, help = "Surface to ask about (defaults to the caller's TASTY_SURFACE_ID)", help_i18n_key = "sup.cli.arg.surface_args.surface_id.help" },
 ]
 
+[[contributes.settings_pages.items]]
+kind = "group"
+id = "history"
+label_key = "sup.settings.group_history"
+
+[[contributes.settings_pages.items]]
+kind = "number"
+id = "memory_turns"
+label_key = "sup.settings.memory_turns"
+storage_key = "memory_turns"
+default = 0.0
+min = 0.0
+max = 100000.0
+suffix_key = "sup.settings.memory_turns_suffix"
+group = "history"
+
+[[contributes.settings_pages.items]]
+kind = "toggle"
+id = "disk_swap"
+label_key = "sup.settings.disk_swap"
+storage_key = "disk_swap"
+default = false
+group = "history"
+
+# 캐시 재작성 알림(`cache_watch`, ADR-0380) — 끄면 알림·상태줄 토큰만 끄고 지표는 남긴다. 머리 스위치가 곧
+# 설정이다(`cache_watch::tests::manifest_default_matches_the_code`).
+[[contributes.settings_pages.items]]
+kind = "group"
+id = "gate"
+label_key = "sup.settings.group_gate"
+
+[[contributes.settings_pages.items]]
+kind = "number"
+id = "gate_max_rounds"
+label_key = "sup.settings.gate_max_rounds"
+storage_key = "gate_max_rounds"
+default = 3.0
+min = 1.0
+max = 10.0
+suffix_key = "sup.settings.gate_max_rounds_suffix"
+group = "gate"
+
+# 작업 중 현행화 — 턴 끝 컨텍스트(토큰)가 기준을 넘으면 현행화 → compact(`sync_compact`). 기준은 창의 90% 를
+# 넘지 않게 끌어내려 쓴다. 끄는 것은 묶음 스위치뿐이다 — 기준은 1 이상이다(`sync_compact::tests::manifest_defaults_match_the_code`).
+[[contributes.settings_pages.items]]
+kind = "group"
+id = "sync_working"
+label_key = "sup.settings.group_sync"
+storage_key = "sync_threshold_on"
+default = true
+
+[[contributes.settings_pages.items]]
+kind = "number"
+id = "sync_threshold_tokens"
+label_key = "sup.settings.sync_threshold"
+storage_key = "sync_threshold_tokens"
+default = 400000.0
+min = 1.0
+max = 2000000.0
+suffix_key = "sup.settings.sync_threshold_suffix"
+group = "sync_working"
+
+# 유휴 현행화 — 캐시가 식기 전(5분 캐시 240초 · 1시간 캐시 3,540초 쉰 뒤) 컨텍스트가 기준 이상이면 현행화 →
+# compact. 끄는 것은 묶음 스위치뿐이다 — 기준은 1 이상이다.
+[[contributes.settings_pages.items]]
+kind = "group"
+id = "idle_sync"
+label_key = "sup.settings.group_idle_sync"
+storage_key = "idle_sync_on"
+default = true
+
+[[contributes.settings_pages.items]]
+kind = "number"
+id = "idle_sync_tokens"
+label_key = "sup.settings.idle_sync"
+storage_key = "idle_sync_tokens"
+default = 150000.0
+min = 1.0
+max = 2000000.0
+suffix_key = "sup.settings.idle_sync_suffix"
+group = "idle_sync"
+
+# 유휴 회수(`idle_reclaim`) — 위 유휴 시각에 세션의 claude 를 내리고 다음 입력에 `--resume` 으로 다시 띄운다.
+# 머리 스위치가 곧 설정이다.

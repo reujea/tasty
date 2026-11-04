@@ -10,17 +10,17 @@
 //! # 언제 도나
 //!
 //! - **수동**: IPC `agent_session.sync_compact` · CLI `tasty agent-session sync-compact`.
-//! - **자동**: 설정 `sync_threshold_tokens` 가 0 이 아니고, 턴 끝의 컨텍스트가 그 토큰 수(창의 90% 를
+//! - **자동**: 설정 묶음 스위치 `sync_threshold_on` 이 켜져 있고 `sync_threshold_tokens` 가 0 이 아니고, 턴 끝의 컨텍스트가 그 토큰 수(창의 90% 를
 //!   넘지 않게 끌어내린 값 — [`effective_threshold`])를 **넘는 순간**. 바로 시작하지 않고 그 탭이
 //!   [`AUTO_QUIET`] 동안 조용할 때 시작한다 — 일하는 중에 끼어들지 않으려는 것이고, 기준을
 //!   [`AUTO_URGENT_OVER`] 넘게 넘으면 다음 판정에서 바로 시작한다. 가드는 [`judge`] 에 모았다 —
 //!   넘을 때 1회 · 쿨다운 · compact 뒤에도 넘으면 해제(바닥값: 시스템 프롬프트와 도구 정의는
 //!   compact 로 안 준다) · 실패 뒤 재시도 안 함 · 내려가면 다시 장전.
-//! - **유휴**: 설정 `idle_sync_tokens` 가 0 이 아니고, 탭이 [`idle_wait`](캐시 수명 − 1분) 동안 쉬었고 점유가
+//! - **유휴**: 설정 묶음 스위치 `idle_sync_on` 이 켜져 있고 `idle_sync_tokens` 가 0 이 아니고, 탭이 [`idle_wait`](캐시 수명 − 1분) 동안 쉬었고 점유가
 //!   그 토큰 수 이상일 때 — 그 세션의 프롬프트 캐시가 식기 전에 정리한다. 쉼 하나에 한 번이고,
 //!   사람이 다음 말을 보내야 다시 열린다([`ready_for_idle`]).
 //! - **유휴 회수**: 설정 `idle_reclaim`(기본 켬)이면 같은 시각에 세션의 claude 를 내린다 — 기준 이상이면
-//!   위 현행화 → compact 가 끝난 뒤, 미만이거나 기준이 0 이면 바로([`idle_step`] · `idle_reclaim`).
+//!   위 현행화 → compact 가 끝난 뒤, 미만이거나 유휴 현행화가 꺼졌으면 바로([`idle_step`] · `idle_reclaim`).
 //!   다음 입력이 `--resume` 으로 다시 띄운다. 회수와 현행화가 한 시계를 본다(ADR-0390 의 예고 모드를 데몬
 //!   없이 옮긴 것).
 //!
@@ -49,14 +49,21 @@ pub const PROMPT_KEY: &str = "sync_prompt";
 pub const COMPACT_KEY: &str = "compact_prompt";
 pub const IDLE_KEY: &str = "idle_sync_tokens";
 pub const RECLAIM_KEY: &str = "idle_reclaim";
+/// 설정 창 묶음 머리의 스위치 — 끄면 그 기준을 0(끔)으로 읽는다. 기준 칸의 0 도 계속 끔이다.
+pub const THRESHOLD_ON_KEY: &str = "sync_threshold_on";
+pub const IDLE_ON_KEY: &str = "idle_sync_on";
 
 /// 기본값 — 매니페스트의 `default` 와 같아야 한다(`manifest_defaults_match_the_code`).
 pub const DEFAULT_THRESHOLD_TOKENS: f64 = 400_000.0;
 pub const DEFAULT_IDLE_TOKENS: f64 = 150_000.0;
 pub const DEFAULT_RECLAIM: bool = true;
+pub const DEFAULT_THRESHOLD_ON: bool = true;
+pub const DEFAULT_IDLE_ON: bool = true;
 
 /// 유휴 기준의 위 끝 — 가장 큰 창(1M)의 두 배면 막을 일이 없다.
 pub const IDLE_TOKENS_MAX: f64 = 2_000_000.0;
+/// 기준 칸의 아래 끝. 끄는 것은 묶음 스위치뿐이라 1 미만(예전의 "0 = 끔")은 기본값으로 읽는다.
+pub const IDLE_TOKENS_MIN: f64 = 1.0;
 /// 기본 현행화 문구 — 받는 쪽 스킬의 트리거 문구라 로케일을 따른다.
 pub fn default_sync_prompt() -> String {
     crate::i18n::t("sup.default.sync_prompt")
@@ -282,18 +289,44 @@ fn text_or<H: HostCall>(host: &H, key: &str, default: &str) -> String {
         .unwrap_or_else(|| default.to_string())
 }
 
-/// 설정을 읽는다. 두 기준 모두 토큰이고 0 은 끔이다.
+/// 묶음 스위치가 켜졌을 때만 기준(토큰)을 읽는다 — 꺼졌으면 0(끔).
+fn tokens_if_on<H: HostCall>(
+    host: &H,
+    on_key: &str,
+    on_default: bool,
+    key: &str,
+    default: f64,
+) -> f64 {
+    let on = setting(host, on_key)
+        .and_then(|v| v.as_bool())
+        .unwrap_or(on_default);
+    if !on {
+        return 0.0;
+    }
+    setting(host, key)
+        .and_then(|v| v.as_f64())
+        .filter(|n| n.is_finite() && *n >= IDLE_TOKENS_MIN)
+        .unwrap_or(default)
+        .clamp(IDLE_TOKENS_MIN, IDLE_TOKENS_MAX)
+}
+
+/// 설정을 읽는다. 두 기준 모두 토큰이다. 묶음 스위치를 끈 기준만 0(끔)으로 읽는다 — 기준 칸의 0 은 끔이
+/// 아니라 잘못된 값이라 기본값이 된다.
 pub fn read_knobs<H: HostCall>(host: &H) -> Knobs {
-    let turn_tokens = setting(host, THRESHOLD_KEY)
-        .and_then(|v| v.as_f64())
-        .filter(|n| n.is_finite())
-        .unwrap_or(DEFAULT_THRESHOLD_TOKENS)
-        .clamp(0.0, IDLE_TOKENS_MAX);
-    let idle_tokens = setting(host, IDLE_KEY)
-        .and_then(|v| v.as_f64())
-        .filter(|n| n.is_finite())
-        .unwrap_or(DEFAULT_IDLE_TOKENS)
-        .clamp(0.0, IDLE_TOKENS_MAX);
+    let turn_tokens = tokens_if_on(
+        host,
+        THRESHOLD_ON_KEY,
+        DEFAULT_THRESHOLD_ON,
+        THRESHOLD_KEY,
+        DEFAULT_THRESHOLD_TOKENS,
+    );
+    let idle_tokens = tokens_if_on(
+        host,
+        IDLE_ON_KEY,
+        DEFAULT_IDLE_ON,
+        IDLE_KEY,
+        DEFAULT_IDLE_TOKENS,
+    );
     Knobs {
         turn_tokens,
         idle_tokens,
@@ -1829,6 +1862,44 @@ mod tests {
         assert_eq!(k.compact, "요지만");
     }
 
+    /// 설정 창의 묶음 스위치를 끄면 그 기준을 0(끔)으로 읽는다 — 기준 칸에 남은 값과 상관없다. 다른 기준과
+    /// 유휴 회수는 그대로다. 켜면 기준 칸의 값이 돌아온다.
+    #[test]
+    fn a_switched_off_group_turns_its_sync_off() {
+        let on = |turn: bool, idle: bool| {
+            read_knobs(&Settings(vec![
+                (THRESHOLD_ON_KEY, json!(turn)),
+                (THRESHOLD_KEY, json!(300_000.0)),
+                (IDLE_ON_KEY, json!(idle)),
+                (IDLE_KEY, json!(120_000.0)),
+            ]))
+        };
+        let k = on(false, true);
+        assert_eq!((k.turn_tokens, k.idle_tokens), (0.0, 120_000.0));
+        assert!(k.reclaim, "유휴 회수는 따로 끈다");
+        let k = on(true, false);
+        assert_eq!((k.turn_tokens, k.idle_tokens), (300_000.0, 0.0));
+        let k = on(true, true);
+        assert_eq!((k.turn_tokens, k.idle_tokens), (300_000.0, 120_000.0));
+        // 끄면 판정이 실제로 안 연다 — 0 이 끔이라는 기존 계약을 그대로 탄다.
+        assert_eq!(
+            effective_threshold(&Usage::default(), on(false, true).turn_tokens),
+            None
+        );
+        assert!(!ready_for_idle(
+            &idle_tab(900_000),
+            false,
+            at(240),
+            on(true, false).idle_tokens
+        ));
+        assert!(ready_for_idle(
+            &idle_tab(900_000),
+            false,
+            at(240),
+            on(true, true).idle_tokens
+        ));
+    }
+
     #[test]
     fn the_done_call_carries_the_surface_and_the_reason() {
         assert_eq!(
@@ -1875,6 +1946,36 @@ mod tests {
             manifest_field(RECLAIM_KEY, "default"),
             DEFAULT_RECLAIM.to_string()
         );
+        assert_eq!(
+            manifest_field(THRESHOLD_ON_KEY, "default"),
+            DEFAULT_THRESHOLD_ON.to_string()
+        );
+        assert_eq!(
+            manifest_field(IDLE_ON_KEY, "default"),
+            DEFAULT_IDLE_ON.to_string()
+        );
+        // 스위치는 묶음 머리이고 기준 칸이 그 묶음에 든다 — 끄면 설정 창이 기준 칸을 숨긴다.
+        for (on, key) in [(THRESHOLD_ON_KEY, THRESHOLD_KEY), (IDLE_ON_KEY, IDLE_KEY)] {
+            assert_eq!(manifest_field(on, "kind"), "group");
+            let group = manifest_field(on, "id");
+            assert_eq!(manifest_field(key, "group"), group);
+        }
+        assert_eq!(manifest_field(RECLAIM_KEY, "kind"), "toggle");
+        assert_eq!(manifest_field(RECLAIM_KEY, "group"), "general");
+        for key in [THRESHOLD_KEY, IDLE_KEY] {
+            assert_eq!(num(key, "min"), IDLE_TOKENS_MIN, "끄는 것은 스위치뿐이다");
+        }
+    }
+
+    /// 기준 칸의 0 은 끔이 아니다 — 스위치가 켜져 있으면 기본값으로 읽어 기능이 그대로 돈다.
+    #[test]
+    fn a_zero_threshold_reads_as_the_default_not_off() {
+        let k = read_knobs(&Settings(vec![
+            (THRESHOLD_KEY, json!(0.0)),
+            (IDLE_KEY, json!(0.5)),
+        ]));
+        assert_eq!(k.turn_tokens, DEFAULT_THRESHOLD_TOKENS);
+        assert_eq!(k.idle_tokens, DEFAULT_IDLE_TOKENS);
     }
 
     /// [현행화] 단추와 그 표시 설정은 없앴다 — 매니페스트에 칸이 남으면 설정 창에 아무것도
@@ -1918,7 +2019,7 @@ mod tests {
                 let n = val.trim_matches('"').chars().count();
                 assert!(n <= 80, "{lang} {key}: {n}자 — 값 칸이 창 밖으로 밀린다");
             }
-            assert_eq!(seen, 7, "{lang}: 라벨 수가 칸 수와 다르다");
+            assert_eq!(seen, 12, "{lang}: 라벨 수가 칸 수와 다르다");
         }
     }
 

@@ -420,16 +420,21 @@ outro = "tasty CLI でウィンドウ・タブ・surface を扱える。`tasty l
 agent_session = "エージェントセッション"
 
 [sup.settings]
+group_general = "一般"
+group_history = "会話履歴の保管"
 memory_turns = "メモリに保つターン数 (0 = 全部)"
 memory_turns_suffix = "ターン"
 disk_swap = "溢れたターンをディスクへ移す"
-sync_threshold = "作業中の同期トークン (0 = オフ)"
+group_sync = "作業中の同期"
+sync_threshold = "ターン終了時のコンテキスト基準"
 sync_threshold_suffix = "トークン"
-idle_sync = "アイドル時の同期トークン (240秒/3,540秒 · 0 = オフ)"
+group_idle_sync = "アイドル時の同期"
+idle_sync = "アイドル後のコンテキスト基準 (240秒/3,540秒)"
 idle_sync_suffix = "トークン"
 idle_reclaim = "アイドルセッションを解放"
 cache_watch = "プロンプトキャッシュ再作成の通知"
-gate_max_rounds = "タスクごとのチェックリスト回数"
+group_gate = "チェックリストゲート"
+gate_max_rounds = "タスクごとの回数"
 gate_max_rounds_suffix = "回"
 
 [sup.sync]

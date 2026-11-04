@@ -531,6 +531,7 @@ mod tests {
             .find(|b| b.contains(&format!("storage_key = \"{SETTING_KEY}\"")))
             .expect("cache_watch setting");
         assert!(block.contains("kind = \"toggle\""));
+        assert!(block.contains("group = \"general\""), "일반 묶음에 든다");
         assert!(block.contains(&format!("default = {DEFAULT_ON}")));
     }
 }

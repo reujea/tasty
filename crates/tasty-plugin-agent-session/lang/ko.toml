@@ -420,16 +420,21 @@ outro = "tasty CLI 로 윈도우·탭·surface 를 다룰 수 있다. `tasty lis
 agent_session = "에이전트 세션"
 
 [sup.settings]
+group_general = "일반"
+group_history = "대화 기록 보관"
 memory_turns = "메모리 유지 턴 수 (0 = 전부)"
 memory_turns_suffix = "턴"
 disk_swap = "넘친 턴을 디스크로 옮기기"
-sync_threshold = "작업 중 현행화 토큰 (0 = 끔)"
+group_sync = "작업 중 현행화"
+sync_threshold = "턴 끝 컨텍스트 기준"
 sync_threshold_suffix = "토큰"
-idle_sync = "유휴 현행화 토큰 (240초/3,540초 · 0 = 끔)"
+group_idle_sync = "유휴 현행화"
+idle_sync = "쉰 뒤 컨텍스트 기준 (240초/3,540초)"
 idle_sync_suffix = "토큰"
 idle_reclaim = "유휴 세션 프로세스 회수"
 cache_watch = "프롬프트 캐시 재작성 알림"
-gate_max_rounds = "작업당 체크리스트 반복 수"
+group_gate = "체크리스트 게이트"
+gate_max_rounds = "작업당 반복 수"
 gate_max_rounds_suffix = "회"
 
 [sup.sync]
