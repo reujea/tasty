@@ -366,6 +366,7 @@ mod settings_resolve_tests {
                 decl,
                 &manifest.contributes.settings_pages,
             ),
+            lazy: decl.lazy_webview,
         }
     }
 
@@ -417,6 +418,7 @@ mod settings_resolve_tests {
                 allow_remote_content: false,
                 color_scheme: "dark".into(),
             },
+            lazy: false,
         };
         let mut settings = Settings::default();
         assert_eq!(

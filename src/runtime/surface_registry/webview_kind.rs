@@ -93,6 +93,8 @@ impl WebViewSettingDefaults {
 pub struct WebViewSettingsSource {
     pub plugin_id: String,
     pub defaults: WebViewSettingDefaults,
+    /// kind 선언의 `lazy_webview` — 처음 보일 때 WebView를 만들고 그 전 메시지는 버린다.
+    pub lazy: bool,
 }
 
 /// 같은 kind를 다른 plugin이 다시 등록하면 surface 등록부처럼 나중 등록이 설정 출처가 된다.
@@ -104,6 +106,7 @@ pub fn register_webview_kind(
     let source = WebViewSettingsSource {
         plugin_id: plugin_id.to_string(),
         defaults: WebViewSettingDefaults::from_manifest(decl, settings_pages),
+        lazy: decl.lazy_webview,
     };
     let previous = {
         let mut guard = crate::poison::recover_write(WEBVIEW_KINDS.write(), WHAT, &POISON_REPORTED);
@@ -133,6 +136,12 @@ pub fn webview_settings_source(kind: &str) -> Option<WebViewSettingsSource> {
     crate::poison::recover_read(WEBVIEW_KINDS.read(), WHAT, &POISON_REPORTED)
         .as_ref()
         .and_then(|s| s.get(kind).cloned())
+}
+
+/// 처음 보일 때 만드는 webview kind인가. 미등록 kind는 false다.
+#[cfg(any(feature = "gui", test))]
+pub fn is_lazy_webview_kind(kind: &str) -> bool {
+    webview_settings_source(kind).is_some_and(|s| s.lazy)
 }
 
 /// 전역 집합을 등록·초기화·조회하는 검사는 이 락을 함께 사용해야 한다.
@@ -250,6 +259,22 @@ default = true
         assert!(both.sandbox_scripts);
         assert!(both.allow_remote_content);
         assert_eq!(both.color_scheme, "dark");
+    }
+
+    #[test]
+    fn lazy_flag_follows_the_kind_declaration() {
+        let _guard = WEBVIEW_KIND_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        reset_for_test();
+        register_webview_kind("com.example.a", &decl("eager"), &[]);
+        let mut lazy = decl("lazy");
+        lazy.lazy_webview = true;
+        register_webview_kind("com.example.a", &lazy, &[]);
+        assert!(!is_lazy_webview_kind("eager"));
+        assert!(is_lazy_webview_kind("lazy"));
+        assert!(!is_lazy_webview_kind("unknown"));
+        reset_for_test();
     }
 
     #[test]
