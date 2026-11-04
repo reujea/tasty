@@ -127,6 +127,9 @@ mod tests {
         let prod: String = [
             include_str!("session_surface.rs"),
             include_str!("session_surface/start_form.rs"),
+            include_str!("session_surface/start_style.rs"),
+            include_str!("session_surface/table.rs"),
+            include_str!("manage/view.rs"),
         ]
         .iter()
         .map(|src| src.split("#[cfg(test)]").next().unwrap_or(src))
@@ -220,6 +223,15 @@ mod tests {
             "session_surface/start_form.rs",
             include_str!("session_surface/start_form.rs"),
         ),
+        (
+            "session_surface/start_style.rs",
+            include_str!("session_surface/start_style.rs"),
+        ),
+        (
+            "session_surface/table.rs",
+            include_str!("session_surface/table.rs"),
+        ),
+        ("manage/view.rs", include_str!("manage/view.rs")),
         ("shell_path.rs", include_str!("shell_path.rs")),
         ("start.rs", include_str!("start.rs")),
         ("statusline.rs", include_str!("statusline.rs")),
@@ -281,9 +293,16 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
 
-        // `i18n::t("키")` · `t1(...)` · `tn(...)` 에서 첫 인자를 뽑는다.
+        // `i18n::t("키")` · `t1(...)` · `tn(...)` 에서 첫 인자를 뽑는다. `use crate::i18n::t` 로 들여와
+        // `t("sup.…")` 로 부르는 자리(관리 탭 등)도 같은 키라 함께 뽑는다.
         let mut keys: Vec<&str> = Vec::new();
-        for (pat, _) in [("i18n::t(\"", 0), ("i18n::t1(\"", 0), ("i18n::tn(\"", 0)] {
+        for (pat, _) in [
+            ("i18n::t(\"", 0),
+            ("i18n::t1(\"", 0),
+            ("i18n::tn(\"", 0),
+            ("t(\"sup.", 0),
+            ("t1(\"sup.", 0),
+        ] {
             let mut rest = src.as_str();
             while let Some(i) = rest.find(pat) {
                 rest = &rest[i + pat.len()..];

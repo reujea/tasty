@@ -700,6 +700,7 @@ impl SupervisorPlugin {
         if let Some(c) = self.convos.get_mut(&surface_id) {
             c.known_agents = known;
             c.attachable = attachable;
+            c.tab_id = Some(surface_id);
         }
     }
 }
@@ -851,12 +852,13 @@ impl Plugin for SupervisorPlugin {
         }
 
         // 폴더 찾기 — host 피커를 연다. 답은 `on_event` 로 비동기로 온다.
-        if session_surface::parse_browse(&ctx.url).is_some() {
-            let start = self
-                .convos
-                .get(&sid)
-                .map(|c| c.cwd_pick.clone())
-                .filter(|c| !c.is_empty());
+        if let Some(target) = session_surface::parse_browse(&ctx.url) {
+            // 답을 어느 칸에 넣을지 기억한다 — 답에는 요청 id 만 온다. 연결 탭의 칸만 시작 폴더를 준다.
+            let start = self.convos.get_mut(&sid).and_then(|c| {
+                c.pick_target = target;
+                (target == session_surface::PickField::Start && !c.cwd_pick.is_empty())
+                    .then(|| c.cwd_pick.clone())
+            });
             match host.call(
                 "file_picker.trigger",
                 folder_pick::trigger_params(sid, start.as_deref()),
@@ -1030,11 +1032,18 @@ impl Plugin for SupervisorPlugin {
         let Some(host) = self.host.clone() else {
             return;
         };
-        if let Some(c) = self.convos.get_mut(&sid) {
+        let Some(c) = self.convos.get_mut(&sid) else {
+            return;
+        };
+        // 연결 탭의 칸은 다시 그릴 때마다 되싣는다(`cwd_pick`). 관리 탭의 칸은 한 번만 싣는다 —
+        // 남겨 두면 다음에 다시 그릴 때마다 사용자가 고친 값을 덮는다.
+        if c.pick_target == session_surface::PickField::Start {
             c.cwd_pick = dir;
-        }
-        if let Some(c) = self.convos.get(&sid) {
             session_surface::push(&SdkHost(&host), sid, c, false);
+        } else {
+            c.field_pick = Some((c.pick_target, dir));
+            session_surface::push(&SdkHost(&host), sid, c, false);
+            c.field_pick = None;
         }
     }
 
@@ -1972,10 +1981,13 @@ mod user_scenarios {
     #[test]
     fn a_user_picks_a_working_folder_and_it_lands_in_the_field() {
         let form = session_surface::render_start(&[], &[], &[], "", None);
-        let url = href_from(&form, r##"class="browse""##);
+        let url = href_from(&form, r##"class="with-btn""##);
 
         // 찾기는 **시작이 아니다** — 눌러도 세션이 안 뜬다.
-        assert_eq!(session_surface::parse_browse(&url), Some(()));
+        assert_eq!(
+            session_surface::parse_browse(&url),
+            Some(session_surface::PickField::Start)
+        );
         assert_eq!(
             session_surface::parse_start(&url),
             None,

@@ -20,6 +20,8 @@
 //! (markdown 이 같은 자리에 같은 주석을 달아 두었다).
 
 mod start_form;
+mod start_style;
+pub(crate) mod table;
 
 use std::collections::HashMap;
 
@@ -47,8 +49,39 @@ const ATTACH_MARK: &str = "agent-attach";
 /// 같으면 단추 한 번에 첫 프로필로 세션이 떠 버린다.
 const PICK_MARK: &str = "agent-cwd";
 
-/// 폴더 찾기 단추 — host 피커를 연다. 값을 안 싣는다(고르는 것은 피커다).
-const BROWSE_MARK: &str = "agent-browse";
+/// 폴더 찾기 단추 — host 피커를 연다. 값을 안 싣는다(고르는 것은 피커다). `pf=` 는 고른 폴더를
+/// 넣을 칸이다([`PickField`]).
+pub(crate) const BROWSE_MARK: &str = "agent-browse";
+
+/// 폴더 피커가 고른 값을 넣을 칸 — 연결 탭의 작업 폴더(기본) · 에이전트의 작업 폴더 · 역할 폴더 ·
+/// 가져올 상위 폴더.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PickField {
+    #[default]
+    Start,
+    AgentCwd,
+    RolePath,
+    RoleScan,
+}
+
+impl PickField {
+    /// 폼 칸 이름 — 단추 주소의 `pf=` 값과 같다.
+    pub fn param(self) -> &'static str {
+        match self {
+            PickField::Start => "c",
+            PickField::AgentCwd => "pw",
+            PickField::RolePath => "rp",
+            PickField::RoleScan => "rs",
+        }
+    }
+
+    fn of_param(v: &str) -> Self {
+        [Self::AgentCwd, Self::RolePath, Self::RoleScan]
+            .into_iter()
+            .find(|f| f.param() == v)
+            .unwrap_or_default()
+    }
+}
 
 /// 세션 **삭제** 표식 — 되돌릴 수 없으므로 확인 단계를 거친다.
 ///
@@ -136,8 +169,14 @@ pub struct Convo {
     pub profiles: Vec<crate::agents::AgentProfile>,
     /// 역할 폴더 명부 — 시작 폼의 역할 칸과 관리 절이 쓴다.
     pub roles: Vec<crate::roles::Role>,
-    /// 관리 절(프로필 · 역할)의 마지막 결과 한 줄 — 폼을 다시 그릴 때 보인다.
-    pub manage_note: Option<String>,
+    /// 관리 탭(에이전트 · 역할)의 마지막 결과 — 화면을 다시 그릴 때 그 탭 위에 보인다.
+    pub manage_note: Option<crate::manage::Note>,
+    /// 열린 폴더 피커의 답을 넣을 칸 — 찾기 단추가 정한다.
+    pub pick_target: PickField,
+    /// 관리 탭의 폴더 칸에 고른 값 — 한 번 그리고 비운다(`cwd_pick` 과 달리 연결 폼 칸이 아니다).
+    pub field_pick: Option<(PickField, String)>,
+    /// 이 탭의 surface id — 세션 표가 "이 탭" 을 가른다. 목록을 받을 때 채운다.
+    pub tab_id: Option<u32>,
     /// 폴더 단추로 고른 값 — 폼을 다시 그릴 때 칸에 되싣는다.
     pub cwd_pick: String,
     /// 직전 시작이 **실패한 사유** — 화면에 남긴다.
@@ -425,11 +464,20 @@ pub fn parse_attach(url: &str) -> Option<String> {
     (!id.trim().is_empty()).then_some(id)
 }
 
-/// 폴더 찾기 단추를 눌렀나 — 값이 없다(고르는 것은 피커다).
-pub fn parse_browse(url: &str) -> Option<()> {
+/// 폴더 찾기 단추를 눌렀나 — 고른 값을 넣을 칸을 돌려준다(`pf=`, 없으면 연결 탭의 작업 폴더).
+pub fn parse_browse(url: &str) -> Option<PickField> {
     let q = query_of(url)?;
     let fields: Vec<&str> = q.split('&').collect();
-    has_mark(&fields, BROWSE_MARK).then_some(())
+    if !has_mark(&fields, BROWSE_MARK) {
+        return None;
+    }
+    Some(
+        fields
+            .iter()
+            .find_map(|kv| kv.strip_prefix("pf="))
+            .map(PickField::of_param)
+            .unwrap_or_default(),
+    )
 }
 
 /// 폴더 단추 — 값만 싣고 **시작하지는 않는다**.
@@ -578,7 +626,9 @@ pub fn render(convo: &Convo, busy: bool) -> String {
             convo.start_error.as_deref(),
             &start_form::Extras {
                 roles: &convo.roles,
-                manage_note: convo.manage_note.as_deref(),
+                manage_note: convo.manage_note.as_ref(),
+                this_tab: convo.tab_id,
+                field_pick: convo.field_pick.as_ref().map(|(f, v)| (*f, v.as_str())),
             },
         );
     }
@@ -2466,53 +2516,159 @@ mod tests {
 mod start_form_tests {
     use super::*;
 
-    /// 시작 폼은 두 탭이다 — 연결(선택 · 옵션 · 세션 목록)과 에이전트 관리(생성 · 목록).
-    /// 평소에는 연결 탭이 열리고, 관리 결과가 있으면 관리 탭이 열린다.
+    /// 시작 화면은 세 탭이다 — 연결(선택 · 옵션 · 세션 목록) · 에이전트 관리(폼 · 표) · 역할 관리(폼 ·
+    /// 가져오기 · 표). 평소에는 연결 탭이 열리고, 관리 결과가 있으면 그 결과의 탭이 열린다.
     #[test]
-    fn the_start_form_is_split_into_connect_and_manage_tabs() {
+    fn the_start_form_is_split_into_three_tabs() {
         let plain = render(&Convo::default(), false);
         let connect = plain.find(r#"id="tab-connect""#).expect("연결 탭이 없다");
-        let manage = plain.find(r#"id="tab-manage""#).expect("관리 탭이 없다");
-        assert!(connect < manage);
-        let (c, m) = plain.split_at(manage);
+        let agents = plain
+            .find(r#"id="tab-agents""#)
+            .expect("에이전트 관리 탭이 없다");
+        let roles = plain
+            .find(r#"id="tab-roles""#)
+            .expect("역할 관리 탭이 없다");
+        assert!(connect < agents && agents < roles);
         assert!(
-            c[connect..].contains(r#"name="a""#),
+            plain[connect..agents].contains(r#"name="a""#),
             "에이전트 선택이 연결 탭 밖이다"
         );
-        assert!(c[connect..].contains(r#"id="pm""#), "옵션이 연결 탭 밖이다");
         assert!(
-            m.contains(r#"id="pform""#),
-            "에이전트 생성이 관리 탭 밖이다"
+            plain[connect..agents].contains(r#"id="pm""#),
+            "옵션이 연결 탭 밖이다"
+        );
+        assert!(
+            plain[agents..roles].contains(r#"id="pform""#),
+            "에이전트 폼이 에이전트 관리 탭 밖이다"
+        );
+        assert!(
+            plain[roles..].contains(r#"id="rform""#),
+            "역할 폼이 역할 관리 탭 밖이다"
+        );
+        assert!(
+            !plain[agents..roles].contains(r#"name="rn""#),
+            "역할 칸이 에이전트 관리 탭에 남았다"
         );
         assert!(plain.contains(r#"class="pane on" id="tab-connect""#));
-        assert!(plain.contains(r#"class="pane" id="tab-manage""#));
+        assert!(plain.contains(r#"class="pane" id="tab-agents""#));
+        assert!(
+            plain.contains(r#"class="seg" role="tablist""#),
+            "세그먼트 컨트롤이 아니다"
+        );
+        assert!(
+            plain.contains("sessionStorage"),
+            "고른 탭을 기억하지 않는다"
+        );
 
+        let note = |tab| crate::manage::Note {
+            text: "saved".into(),
+            ok: true,
+            tab,
+        };
         let after = render(
             &Convo {
-                manage_note: Some("saved".into()),
+                manage_note: Some(note(crate::manage::Tab::Agents)),
                 ..Default::default()
             },
             false,
         );
         assert!(after.contains(r#"class="pane" id="tab-connect""#));
-        assert!(after.contains(r#"class="pane on" id="tab-manage""#));
-        assert!(after.contains("if(true){show('manage');}"));
+        assert!(after.contains(r#"class="pane on" id="tab-agents""#));
+        assert!(after.contains("var forced='agents';"));
+        let role = render(
+            &Convo {
+                manage_note: Some(note(crate::manage::Tab::Roles)),
+                ..Default::default()
+            },
+            false,
+        );
+        assert!(role.contains(r#"class="pane on" id="tab-roles""#));
+        assert!(role.contains("var forced='roles';"));
+        assert!(plain.contains("var forced=null;"));
     }
 
-    /// 옆에 surface 를 열어 폭이 줄면 세션 표가 카드처럼 접힌다 — 고정 열 8개가 가로로 넘치지 않게.
+    /// 폭이 좁으면 표 상자가 가로로 스크롤한다 — 행을 카드로 접지 않는다. 행이 많으면 세로로도
+    /// 스크롤한다(쪽 나눔이 없다).
     #[test]
-    fn the_session_table_folds_on_narrow_widths() {
-        let h = render(&Convo::default(), false);
-        let narrow = h
-            .split("@media (max-width:760px){")
+    fn the_session_table_scrolls_instead_of_folding_or_paging() {
+        let h = render_start(&[], &many(25, "stopped"), &[], "", None);
+        let css = &h[..h.find("</style>").expect("CSS 가 없다")];
+        let wrap = css
+            .split(" .tbl-wrap{")
             .nth(1)
-            .expect("좁은 폭 규칙이 없다");
-        let rule = &narrow[..narrow.find("\n }").unwrap_or(narrow.len())];
+            .and_then(|r| r.split('}').next())
+            .expect("표 상자 규칙이 없다");
         assert!(
-            rule.contains("#rows tr{display:block}")
-                || rule.contains("#rows,#rows tbody,#rows tr{display:block}")
+            wrap.contains("overflow:auto") && wrap.contains("max-height"),
+            "{wrap}"
         );
-        assert!(rule.contains("#rows td.path{display:block;max-width:none;white-space:normal}"));
+        assert!(
+            h.contains(r#"<div class="tbl-wrap"><table class="tbl" id="rows" style="min-width:"#)
+        );
+        assert!(
+            !css.contains("@media (max-width:760px)"),
+            "좁은 폭에서 카드로 접는다"
+        );
+        for gone in [r#"id="pager""#, r#"id="prev""#, "PER=", "page_of"] {
+            assert!(!h.contains(gone), "쪽 나눔이 남았다: {gone}");
+        }
+        let td = css
+            .split(" .tbl th,.tbl td{")
+            .nth(1)
+            .and_then(|r| r.split('}').next())
+            .expect("칸 규칙이 없다");
+        for want in [
+            "white-space:nowrap",
+            "text-overflow:ellipsis",
+            "overflow:hidden",
+        ] {
+            assert!(td.contains(want), "칸이 한 줄이 아니다: {want}");
+        }
+    }
+
+    /// 표는 머리글 줄이 있고 열마다 이름이 있다. 조작 칸은 맨 오른쪽이고 마우스를 올리거나 포커스가
+    /// 들어올 때 보인다 — 키보드로도 닿게 `visibility` 로 숨기지 않는다.
+    #[test]
+    fn the_session_table_has_a_header_and_hover_revealed_actions() {
+        let h = render_start(&[], &many(2, "stopped"), &[], "", None);
+        let head = h
+            .split("<thead>")
+            .nth(1)
+            .and_then(|r| r.split("</thead>").next())
+            .expect("머리글이 없다");
+        for col in [
+            "상태",
+            "에이전트",
+            "폴더",
+            "변경",
+            "세션 ID",
+            "에이전트 세션",
+            "탭",
+        ] {
+            assert!(
+                head.contains(&format!(">{col}</th>")),
+                "머리글에 {col} 이 없다"
+            );
+        }
+        assert!(
+            head.contains(r#"id="allpick""#),
+            "전체 선택이 머리글에 없다"
+        );
+        assert_eq!(head.matches("<th").count(), 9, "{head}");
+        assert!(
+            head.ends_with(r#"<th class="acts" scope="col"></th></tr>"#),
+            "조작 칸이 맨 오른쪽이 아니다"
+        );
+        let css = &h[..h.find("</style>").expect("CSS")];
+        assert!(css.contains(".tbl td.acts>*{opacity:0}"));
+        assert!(
+            css.contains(".tbl tbody tr:focus-within td.acts>*"),
+            "키보드 포커스로 안 보인다"
+        );
+        assert!(
+            !css.contains("visibility:hidden"),
+            "숨긴 단추는 탭 키가 못 닿는다"
+        );
     }
 
     /// 세션이 없으면 **시작 폼**이다 — 빈 대화창이 아니다.
@@ -2812,7 +2968,7 @@ mod start_form_tests {
         for id in [
             "id=\"q\"",
             "id=\"rows\"",
-            "id=\"prev\"",
+            "id=\"allpick\"",
             "id=\"delsel\"",
             "id=\"bulk\"",
         ] {
@@ -2875,7 +3031,7 @@ mod start_form_tests {
         // 더하면 찾던 것이 창 밖으로 밀려 **멀쩡한데 빨간불**이 난다 —
         // 실제로 `details.more` 를 넣었다가 그랬고, 규칙을 아래로 옮겨
         // 풀었다. 고치려면 `</style>` 까지 전부 보는 쪽이 맞다.
-        let css_head: String = css.chars().take(4000).collect();
+        let css_head = &css[..css.find("</style>").expect("CSS 가 안 닫혔다")];
         assert!(
             css_head.contains("#rows tr.on{"),
             "고른 행에 줄 색이 없다 — 켜도 안 보인다"
@@ -2922,7 +3078,7 @@ mod start_form_tests {
         for (needle, what) in [
             (r##"id="q""##, "검색칸"),
             (r##"id="rows""##, "표 걸이"),
-            (r##"id="pager""##, "페이저"),
+            (r##"<thead>"##, "머리글"),
             (r##"id="count""##, "건수"),
             (r##"id="nomatch""##, "없음 문구"),
         ] {
@@ -3114,7 +3270,24 @@ mod start_form_tests {
     #[test]
     fn browsing_is_its_own_branch() {
         let url = "x?agent-browse=1";
-        assert_eq!(parse_browse(url), Some(()));
+        assert_eq!(parse_browse(url), Some(PickField::Start));
+        // 관리 탭의 폴더 칸 — 어느 칸에 넣을지가 함께 온다. 모르는 칸은 연결 탭의 칸이다.
+        assert_eq!(
+            parse_browse("x?agent-browse=1&pf=pw"),
+            Some(PickField::AgentCwd)
+        );
+        assert_eq!(
+            parse_browse("x?agent-browse=1&pf=rp"),
+            Some(PickField::RolePath)
+        );
+        assert_eq!(
+            parse_browse("x?agent-browse=1&pf=rs"),
+            Some(PickField::RoleScan)
+        );
+        assert_eq!(
+            parse_browse("x?agent-browse=1&pf=zz"),
+            Some(PickField::Start)
+        );
         assert_eq!(parse_start(url), None, "찾기를 시작으로 읽었다");
         assert_eq!(parse_cwd_pick(url), None, "찾기를 고르기로 읽었다");
         assert_eq!(parse_input(url), None, "찾기를 메시지로 읽었다");
@@ -3160,7 +3333,7 @@ mod start_form_tests {
     #[test]
     fn the_browse_button_is_there_even_without_a_roster() {
         let h = render_start(&[], &[], &[], "", None);
-        assert!(h.contains("폴더 찾기"), "명부가 비니 찾기 단추가 사라졌다");
+        assert!(h.contains("선택…"), "명부가 비니 찾기 단추가 사라졌다");
         assert!(h.contains(BROWSE_MARK), "찾기 표식이 없다");
     }
 
@@ -3326,7 +3499,7 @@ mod start_form_tests {
         };
         assert!(at("dev") < at("/w/proj") && at("/w/proj") < at("sup-1111"));
         assert!(at("sup-1111") < at("conv-2222") && at("conv-2222") < at("(ideabank-33)"));
-        assert_eq!(row.matches("<td").count(), 8, "칸 수가 다르다: {row}");
+        assert_eq!(row.matches("<td").count(), 9, "칸 수가 다르다: {row}");
         let acts = &row[at(r#"<td class="acts">"#)..];
         assert!(
             acts.contains("agent-attach=1") && acts.contains("agent-del=1"),
@@ -3353,7 +3526,7 @@ mod start_form_tests {
         let h = render_start(&[], &[att("aaaaaaaa-1", "running", false)], &[], "", None);
         assert!(h.contains("세션 목록"), "목록 절이 없다");
         assert!(h.contains("aaaaaaaa"), "세션 id 가 없다");
-        assert!(h.contains("이 탭에 붙이기"), "붙이는 길이 없다");
+        assert!(h.contains("이 탭에서 열기"), "여는 길이 없다");
     }
 
     /// 폴더를 함께 보여 준다 — 같은 agent 로 띄운 세션이 여럿이면 **이것이
@@ -3391,14 +3564,29 @@ mod start_form_tests {
                 att("a1", "running", false),
                 att("b2", "stopped", true),
                 att("c3", "failed", false),
+                att("d4", "stopped", false),
+                att("e5", "weird_state", false),
             ],
             &[],
             "",
             None,
         );
-        assert!(h.contains("도는 중"));
-        assert!(h.contains("재워짐"));
-        assert!(h.contains("failed"), "죽은 것의 사유가 사라졌다");
+        // 상태는 색만으로 가르지 않는다 — 글이 늘 함께 있고, 데몬 값은 화면 언어로 옮긴다.
+        assert!(h.contains(r#"<span class="dot run"></span>실행 중"#));
+        assert!(h.contains(r#"<span class="dot slept"></span>재워짐"#));
+        assert!(
+            h.contains(r#"<span class="dot dead"></span>실패"#),
+            "죽은 것의 사유가 사라졌다"
+        );
+        assert!(
+            h.contains(r#"<span class="dot dead"></span>중지됨"#),
+            "stopped 가 번역되지 않았다"
+        );
+        assert!(!h.contains(">stopped<"), "영어 상태가 남았다");
+        assert!(
+            h.contains("weird_state"),
+            "모르는 상태를 지웠다 — 데몬 값을 그대로 보여야 한다"
+        );
     }
 
     /// 목록 한 줄에 **남은 일**이 보인다 — 결정 대기 · 응답 대기 · 미커밋 · 마지막 활동.
@@ -3426,7 +3614,7 @@ mod start_form_tests {
     #[test]
     fn an_empty_list_says_so() {
         let h = render_start(&[], &[], &[], "", None);
-        assert!(h.contains("붙을 수 있는 세션이 없다"));
+        assert!(h.contains("열 수 있는 세션이 없습니다"));
     }
 
     /// 붙기 요청을 읽는다.
@@ -3677,9 +3865,9 @@ mod spec_conformance {
             "직접 치는 칸이 없다"
         );
         assert!(h.contains("/w/one"), "프로필이 쓰는 폴더 단추가 없다");
-        assert!(h.contains("폴더 찾기"), "찾기가 없다");
+        assert!(h.contains("선택…"), "찾기가 없다");
         assert!(
-            h.contains("비우면 agent 설정을 따른다"),
+            h.contains("비우면 에이전트 설정을 따릅니다"),
             "비웠을 때의 뜻이 안 적혀 있다"
         );
     }
@@ -3702,7 +3890,7 @@ mod spec_conformance {
         let h = render_start(&[], &[att], &[], "", None);
         assert!(h.contains("세션 목록"), "그 절이 없다");
         assert!(h.contains("aaaaaaaa"), "세션이 안 보인다");
-        assert!(h.contains("이 탭에 붙이기"), "누를 자리가 없다");
+        assert!(h.contains("이 탭에서 열기"), "누를 자리가 없다");
     }
 
     /// 문서: *"확장자 필터를 **안 걸어 둔 것도 그래서다** — 걸면 그 확장자

@@ -1,32 +1,36 @@
-//! 시작 폼의 **프로필 · 역할 관리** 절과 역할 고르기 칸.
+//! 시작 화면의 **에이전트 관리 · 역할 관리** 탭과 연결 탭의 역할 고르기 칸.
 //!
-//! 프로필은 세션 하나에 하나만 고르고(시작 폼의 select), 역할 폴더는 여럿을 고른다(체크 칸 `r`).
-//! 관리는 같은 화면에서 한다 — 고친 뒤 폼을 다시 그리면 select 와 체크 칸에 바로 나온다.
+//! 에이전트(프로필)는 세션 하나에 하나만 고르고(연결 탭의 select), 역할 폴더는 여럿을 고른다(체크
+//! 칸 `r`). 관리는 같은 화면에서 한다 — 고친 뒤 화면을 다시 그리면 select 와 체크 칸에 바로 나온다.
 //!
 //! | 표식 | 하는 일 | 칸 |
 //! |---|---|---|
-//! | [`PROFILE_SAVE`] | 프로필을 더하거나 고친다 | `pn` 이름 · `pt` 종류 · `pc` 명령 · `pw` 폴더 · `pmo` 모델 · `pe` 환경 |
-//! | [`PROFILE_DELETE`] | 프로필을 지운다 | `pn` |
+//! | [`PROFILE_SAVE`] | 에이전트를 만들거나(`pmode=new`) 편집한다(`pmode=edit`) | `pn` 이름 · `pt` 종류 · `pc` 명령 · `pw` 폴더 · `pmo` 모델 · `pe` 환경 |
+//! | [`PROFILE_DELETE`] | 에이전트를 삭제한다 | `pn` |
 //! | [`ROLE_ADD`] | 역할 폴더를 더한다 | `rn` 이름 · `rp` 경로 |
 //! | [`ROLE_SCAN`] | 폴더 아래 `CLAUDE.md` 를 가진 폴더를 모두 더한다 | `rs` 경로 |
-//! | [`ROLE_DELETE`] | 역할을 지운다 | `rd` |
+//! | [`ROLE_DELETE`] | 역할을 삭제한다 | `rd` |
 //!
-//! 있는 프로필을 고치면 **적은 칸만** 바꾼다 — `settings` · `add_dirs` · `args` 처럼 폼에 없는 칸은
-//! 그대로 둔다(CLI `profile-set` 으로 고친다). 환경 칸은 적었으면 통째로 바꾼다.
+//! 만들기는 있는 이름을 **거절한다** — 같은 폼이 만들기와 편집을 겸하면 실수로 덮어쓴다. 편집은
+//! 목록의 편집 단추로만 들어가고 이름을 잠근다. 편집은 **적은 칸만** 바꾼다 — `settings` ·
+//! `add_dirs` · `args` 처럼 폼에 없는 칸은 그대로 둔다(CLI `profile-set` 으로 고친다). 환경 칸은
+//! 적었으면 통째로 바꾼다.
 //!
 //! 폼 제출은 스크립트가 가로채 fragment 로 보낸다 — GET 제출은 문서를 떠나 흰 화면이 된다
 //! (`start_form` 의 제출 주석과 같은 이유).
 
+mod view;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use serde_json::Value;
-
 use crate::agents::{self, AgentProfile};
-use crate::i18n::{t, t1};
-use crate::roles::{self, Role};
-use crate::session_surface::{escape, has_mark, percent_decode, query_of};
+use crate::i18n::t1;
+use crate::roles;
+use crate::session_surface::{has_mark, percent_decode, query_of};
 use crate::{SdkHost, SupervisorPlugin, session_surface};
+
+pub use view::{FORM_SCRIPT, render_agents, render_roles, role_picker};
 
 pub const PROFILE_SAVE: &str = "agent-prof-save";
 pub const PROFILE_DELETE: &str = "agent-prof-del";
@@ -34,11 +38,13 @@ pub const ROLE_ADD: &str = "agent-role-add";
 pub const ROLE_SCAN: &str = "agent-role-scan";
 pub const ROLE_DELETE: &str = "agent-role-del";
 
-/// 관리 절이 보낸 요청.
+/// 관리 탭이 보낸 요청.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
     SaveProfile {
         name: String,
+        /// 편집인가 — `false` 면 새로 만들기라 있는 이름을 거절한다.
+        edit: bool,
         agent_type: String,
         command: Option<String>,
         cwd: Option<String>,
@@ -53,6 +59,40 @@ pub enum Action {
     },
     ScanRoles(String),
     DeleteRole(String),
+}
+
+/// 관리 결과를 보일 탭.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Agents,
+    Roles,
+}
+
+impl Tab {
+    /// 시작 화면의 탭 이름(`tab-<이름>`).
+    pub fn id(self) -> &'static str {
+        match self {
+            Tab::Agents => "agents",
+            Tab::Roles => "roles",
+        }
+    }
+}
+
+impl Action {
+    pub fn tab(&self) -> Tab {
+        match self {
+            Action::SaveProfile { .. } | Action::DeleteProfile(_) => Tab::Agents,
+            Action::AddRole { .. } | Action::ScanRoles(_) | Action::DeleteRole(_) => Tab::Roles,
+        }
+    }
+}
+
+/// 관리 요청의 결과 한 줄 — 성공인지와 보일 탭을 함께 든다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    pub text: String,
+    pub ok: bool,
+    pub tab: Tab,
 }
 
 /// 줄마다 `KEY=VALUE` — `=` 가 없거나 키가 빈 줄은 뺀다.
@@ -81,6 +121,8 @@ pub fn parse(url: &str) -> Option<Action> {
     if has_mark(&fields, PROFILE_SAVE) {
         return Some(Action::SaveProfile {
             name: get("pn")?,
+            // 모드가 없으면 만들기로 본다 — 모르는 요청이 있는 에이전트를 덮지 않게 한다.
+            edit: get("pmode").as_deref() == Some("edit"),
             agent_type: get("pt").unwrap_or_else(|| "claude".into()),
             command: get("pc"),
             cwd: get("pw"),
@@ -111,6 +153,7 @@ pub fn apply(action: &Action, profiles_dir: &Path, roles_file: &Path) -> Result<
     match action {
         Action::SaveProfile {
             name,
+            edit,
             agent_type,
             command,
             cwd,
@@ -120,7 +163,17 @@ pub fn apply(action: &Action, profiles_dir: &Path, roles_file: &Path) -> Result<
             if !agents::supported(agent_type) {
                 return Err(t1("sup.err.kind_unsupported", agent_type));
             }
-            let mut p = agents::load(Some(profiles_dir))
+            // 화면의 목록과 같은 기준(파일이 없을 때의 기본 `claude` 포함)으로 있는지 본다 — 목록에
+            // 보이는 이름을 만들기가 받으면 사용자에게는 덮어쓴 것으로 보인다.
+            let known = agents::load(Some(profiles_dir));
+            let exists = known.iter().any(|p| &p.name == name);
+            if !edit && exists {
+                return Err(t1("sup.manage.exists", name));
+            }
+            if *edit && !exists {
+                return Err(t1("sup.manage.not_found", name));
+            }
+            let mut p = known
                 .into_iter()
                 .find(|p| &p.name == name && profiles_dir.join(format!("{name}.json")).is_file())
                 .unwrap_or_else(|| AgentProfile {
@@ -148,7 +201,14 @@ pub fn apply(action: &Action, profiles_dir: &Path, roles_file: &Path) -> Result<
                 p.env = e.clone();
             }
             agents::save(profiles_dir, &p)?;
-            Ok(t1("sup.manage.saved", name))
+            Ok(t1(
+                if *edit {
+                    "sup.manage.saved"
+                } else {
+                    "sup.manage.created"
+                },
+                name,
+            ))
         }
         Action::DeleteProfile(name) => {
             agents::remove(profiles_dir, name)?;
@@ -170,7 +230,7 @@ pub fn apply(action: &Action, profiles_dir: &Path, roles_file: &Path) -> Result<
 }
 
 impl SupervisorPlugin {
-    /// 관리 요청을 반영하고 시작 폼을 다시 그린다 — 결과 한 줄을 폼 위에 남긴다.
+    /// 관리 요청을 반영하고 시작 화면을 다시 그린다 — 결과 한 줄을 그 탭 위에 남긴다.
     pub(crate) fn apply_manage(
         &mut self,
         host: &tasty_plugin_sdk::HostHandle,
@@ -184,10 +244,18 @@ impl SupervisorPlugin {
             return;
         };
         let note = match apply(action, &dir, &file) {
-            Ok(n) => n,
-            Err(why) => t1("sup.manage.failed", &why),
+            Ok(n) => Note {
+                text: n,
+                ok: true,
+                tab: action.tab(),
+            },
+            Err(why) => Note {
+                text: t1("sup.manage.failed", &why),
+                ok: false,
+                tab: action.tab(),
+            },
         };
-        tracing::info!("[agent_session] surface={sid}: 관리 — {note}");
+        tracing::info!("[agent_session] surface={sid}: 관리 — {}", note.text);
         let Some(c) = self.convos.get_mut(&sid) else {
             return;
         };
@@ -198,238 +266,13 @@ impl SupervisorPlugin {
     }
 }
 
-/// 시작 폼의 역할 칸 — 명부가 비면 아무것도 안 그린다.
-pub fn role_picker(roles: &[Role]) -> String {
-    if roles.is_empty() {
-        return String::new();
-    }
-    let mut h = format!(
-        r##"
- <style>.roles{{display:flex;flex-wrap:wrap;gap:4px 14px;margin:2px 0 4px}}
- .roles label.role{{display:inline-flex;align-items:center;gap:4px;margin:0;color:#c8ccd4}}
- .roles input{{width:auto;margin:0}} .roles .noguide{{color:#7d8694}}</style>
- <label>{label}</label>
- <div class="roles">"##,
-        label = escape(&t("sup.form.roles_label")),
-    );
-    for r in roles {
-        let missing = if r.guide().is_none() {
-            format!(
-                r##" <span class="noguide">({})</span>"##,
-                escape(&t("sup.manage.no_guide"))
-            )
-        } else {
-            String::new()
-        };
-        h.push_str(&format!(
-            r##"<label class="role" title="{path}"><input type="checkbox" name="r" value="{name}">{name}{missing}</label>"##,
-            path = escape(&r.path),
-            name = escape(&r.name),
-        ));
-    }
-    h.push_str(&format!(
-        r##"</div>
- <div class="note">{}</div>"##,
-        escape(&t("sup.form.roles_note"))
-    ));
-    h
-}
-
-/// 프로필 고르기 칸의 선택지 — 이름만.
-fn options(names: impl Iterator<Item = String>) -> String {
-    names
-        .map(|n| {
-            let n = escape(&n);
-            format!(r##"<option value="{n}">{n}</option>"##)
-        })
-        .collect()
-}
-
-/// 고칠 때 칸을 채우는 데이터 — 이름 → 칸 값. `</` 를 끊어 `<script>` 안에서 안전하게 둔다.
-fn fill_data(profiles: &[AgentProfile]) -> String {
-    let map: serde_json::Map<String, Value> = profiles
-        .iter()
-        .map(|p| {
-            let env: Vec<String> = p.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
-            (
-                p.name.clone(),
-                serde_json::json!({
-                    "pt": p.kind, "pc": p.command, "pw": p.cwd.clone().unwrap_or_default(),
-                    "pmo": p.model.clone().unwrap_or_default(), "pe": env.join("\n"),
-                }),
-            )
-        })
-        .collect();
-    Value::Object(map).to_string().replace("</", r"<\/")
-}
-
-/// 에이전트 목록 — 프로필마다 카드 한 장. 고치기는 생성 폼을 채우고, 지우기는 두 번 눌러야 간다.
-fn profile_cards(profiles: &[AgentProfile]) -> String {
-    if profiles.is_empty() {
-        return format!(
-            r##"<p class="none">{}</p>"##,
-            escape(&t("sup.manage.no_profiles"))
-        );
-    }
-    profiles
-        .iter()
-        .map(|p| {
-            let name = escape(&p.name);
-            let command = if p.command.is_empty() {
-                escape(&p.kind)
-            } else {
-                escape(&p.command)
-            };
-            let cwd = p
-                .cwd
-                .as_deref()
-                .map(|c| format!(r##"<div class="env">{}</div>"##, escape(c)))
-                .unwrap_or_default();
-            let env: String = p
-                .env
-                .iter()
-                .map(|(k, v)| format!("<code>{}={}</code> ", escape(k), escape(v)))
-                .collect();
-            let env = if env.is_empty() {
-                String::new()
-            } else {
-                format!(r##"<div class="env">{env}</div>"##)
-            };
-            format!(
-                r##"<div class="prof"><div class="mg-head"><b>{name}</b> <span class="mono">{kind} · {command}</span>
- <span class="mg-acts"><button type="button" class="btn mg-edit" data-name="{name}">{edit}</button>
- <a class="btn danger mg-del" href="#pn={name}&amp;{PROFILE_DELETE}=1" data-ask="{ask}">{delete}</a></span></div>{cwd}{env}</div>"##,
-                kind = escape(&p.kind),
-                edit = escape(&t("sup.manage.edit")),
-                ask = escape(&t("sup.manage.delete_ask")),
-                delete = escape(&t("sup.manage.delete")),
-            )
-        })
-        .collect()
-}
-
-/// 에이전트 관리 탭 — 에이전트 생성 · 에이전트 목록 · 역할 폴더와 그 제출 스크립트.
-pub fn render(profiles: &[AgentProfile], roles: &[Role], note: Option<&str>) -> String {
-    let types: String = agents::AGENT_TYPES
-        .iter()
-        .map(|k| format!(r##"<option value="{k}">{k}</option>"##))
-        .collect();
-    let profile_names = options(profiles.iter().map(|p| p.name.clone()));
-    let role_names = options(roles.iter().map(|r| r.name.clone()));
-    let role_rows: String = if roles.is_empty() {
-        format!(
-            r##"<p class="note">{}</p>"##,
-            escape(&t("sup.manage.no_roles"))
-        )
-    } else {
-        let rows: String = roles
-            .iter()
-            .map(|r| {
-                format!(
-                    r##"<li><b>{}</b> {}</li>"##,
-                    escape(&r.name),
-                    escape(&r.path)
-                )
-            })
-            .collect();
-        format!(r##"<ul class="mg-list">{rows}</ul>"##)
-    };
-    let note = note
-        .map(|n| format!(r##"<p class="mg-note">{}</p>"##, escape(n)))
-        .unwrap_or_default();
-    format!(
-        r##"<div id="manage">{note}
-<style>.mg{{margin:6px 0 12px}} .mg-head{{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center}}
- .mg-acts{{margin-left:auto;display:inline-flex;gap:6px}} .prof .env{{overflow-wrap:anywhere}} .mg textarea{{width:100%;box-sizing:border-box;min-height:4.5em;background:#0f1114;
- border:1px solid #2a2e37;color:#c8ccd4;font:inherit}} .mg-note{{color:#5ac17d}} .mg-list{{margin:4px 0 8px;padding-left:18px;color:#8b93a1}}
- .mg-list b{{color:#c8ccd4;font-weight:600}}</style>
-<h2>{create_title}</h2>
-<form class="mg" id="pform" method="get" action="#">
- <label for="pn">{name}</label><input id="pn" name="pn" list="pnl" autocomplete="off">
- <datalist id="pnl">{profile_names}</datalist>
- <label for="pt">{kind}</label><select id="pt" name="pt">{types}</select>
- <label for="pc">{command}</label><input id="pc" name="pc" autocomplete="off" placeholder="{command_hint}">
- <label for="pw">{cwd}</label><input id="pw" name="pw" autocomplete="off">
- <label for="pmo">{model}</label><input id="pmo" name="pmo" autocomplete="off">
- <label for="pe">{env}</label><textarea id="pe" name="pe" placeholder="{env_hint}"></textarea>
- <input type="hidden" name="{PROFILE_SAVE}" value="1">
- <div class="row"><button type="submit">{save}</button></div>
-</form>
-<div class="note">{create_note}</div>
-<h2>{list_title}</h2>
-{cards}
-<details class="more"><summary>{roles_sum}</summary>
-{role_rows}
-<form class="mg" method="get" action="#">
- <label>{role_name}</label><input name="rn" autocomplete="off">
- <label>{role_path}</label><input name="rp" autocomplete="off">
- <input type="hidden" name="{ROLE_ADD}" value="1">
- <div class="row"><button type="submit">{add}</button></div>
-</form>
-<form class="mg" method="get" action="#">
- <label>{scan_label}</label><input name="rs" autocomplete="off">
- <input type="hidden" name="{ROLE_SCAN}" value="1">
- <div class="row"><button type="submit">{scan}</button></div>
-</form>
-<form class="mg" method="get" action="#">
- <label>{role_delete}</label><select name="rd">{role_names}</select>
- <input type="hidden" name="{ROLE_DELETE}" value="1">
- <div class="row"><button type="submit">{delete}</button></div>
-</form>
-</details></div>
-<script>(function(){{
-var P={data};
-var n=document.getElementById('pn');
-if(n)n.addEventListener('change',function(){{
-  var p=P[n.value]; if(!p)return;
-  for(var k in p){{var e=document.getElementById(k); if(e)e.value=p[k];}}
-}});
-var eds=document.querySelectorAll('.mg-edit');
-for(var j=0;j<eds.length;j++)eds[j].addEventListener('click',function(){{
-  var nm=this.getAttribute('data-name'), p=P[nm]; if(!n||!p)return;
-  n.value=nm; for(var k in p){{var e=document.getElementById(k); if(e)e.value=p[k];}}
-  var f=document.getElementById('pform'); if(f)f.scrollIntoView();
-  n.focus();
-}});
-var dels=document.querySelectorAll('.mg-del');
-for(var d=0;d<dels.length;d++)dels[d].addEventListener('click',function(e){{
-  if(this.getAttribute('data-armed'))return;
-  e.preventDefault(); this.setAttribute('data-armed','1'); this.textContent=this.getAttribute('data-ask');
-}});
-var fs=document.querySelectorAll('form.mg');
-for(var i=0;i<fs.length;i++)fs[i].addEventListener('submit',function(e){{
-  e.preventDefault();
-  location.hash=new URLSearchParams(new FormData(e.target)).toString();
-}});
-}})();</script>"##,
-        create_title = escape(&t("sup.manage.create")),
-        create_note = escape(&t("sup.manage.create_note")),
-        list_title = escape(&t("sup.manage.list")),
-        cards = profile_cards(profiles),
-        name = escape(&t("sup.manage.name")),
-        kind = escape(&t("sup.manage.agent_type")),
-        command = escape(&t("sup.manage.command")),
-        command_hint = escape(&t("sup.manage.command_hint")),
-        cwd = escape(&t("sup.manage.cwd")),
-        model = escape(&t("sup.manage.model")),
-        env = escape(&t("sup.manage.env")),
-        env_hint = escape(&t("sup.manage.env_hint")),
-        save = escape(&t("sup.manage.save")),
-        delete = escape(&t("sup.manage.delete")),
-        roles_sum = escape(&t("sup.manage.roles")),
-        role_name = escape(&t("sup.manage.role_name")),
-        role_path = escape(&t("sup.manage.role_path")),
-        add = escape(&t("sup.manage.add")),
-        scan_label = escape(&t("sup.manage.scan_label")),
-        scan = escape(&t("sup.manage.scan")),
-        role_delete = escape(&t("sup.manage.role_delete")),
-        data = fill_data(profiles),
-    )
-}
-
 #[cfg(test)]
 mod tests {
+    use super::view::{env_cell, kind_cell};
     use super::*;
+    use crate::i18n::t;
+    use crate::roles::Role;
+    use crate::session_surface::{escape, table};
 
     fn tmp(tag: &str) -> std::path::PathBuf {
         static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -442,12 +285,25 @@ mod tests {
         d
     }
 
+    fn save(name: &str, edit: bool, agent_type: &str, cwd: Option<&str>) -> Action {
+        Action::SaveProfile {
+            name: name.into(),
+            edit,
+            agent_type: agent_type.into(),
+            command: None,
+            cwd: cwd.map(str::to_string),
+            model: None,
+            env: None,
+        }
+    }
+
     /// 제출 스크립트가 만드는 모양(`URLSearchParams`: 공백은 `+`, 줄바꿈은 `%0A`) 그대로 읽는다.
     #[test]
     fn a_profile_form_is_read_back() {
-        let url = "about:blank#pn=pi-dev&pt=pi&pc=&pw=%2Fwork&pmo=&pe=PI_CODING_AGENT_DIR%3D%2Fp%2F.pi%2Fagent%0AX%3Da+b&agent-prof-save=1";
+        let url = "about:blank#pn=pi-dev&pt=pi&pc=&pw=%2Fwork&pmo=&pe=PI_CODING_AGENT_DIR%3D%2Fp%2F.pi%2Fagent%0AX%3Da+b&pmode=new&agent-prof-save=1&nonce=1";
         let Some(Action::SaveProfile {
             name,
+            edit,
             agent_type,
             command,
             cwd,
@@ -458,11 +314,23 @@ mod tests {
             panic!("프로필 저장으로 안 읽혔다");
         };
         assert_eq!((name.as_str(), agent_type.as_str()), ("pi-dev", "pi"));
+        assert!(!edit, "만들기를 편집으로 읽었다");
         assert_eq!((command, model), (None, None), "빈 칸은 값이 아니다");
         assert_eq!(cwd.as_deref(), Some("/work"));
         let env = env.unwrap();
         assert_eq!(env["PI_CODING_AGENT_DIR"], "/p/.pi/agent");
         assert_eq!(env["X"], "a b");
+        assert!(matches!(
+            parse("about:blank#pn=cc&pmode=edit&agent-prof-save=1"),
+            Some(Action::SaveProfile { edit: true, .. })
+        ));
+        assert!(
+            matches!(
+                parse("about:blank#pn=cc&agent-prof-save=1"),
+                Some(Action::SaveProfile { edit: false, .. })
+            ),
+            "모드가 없는 요청은 만들기여야 한다 — 편집이면 있는 것을 덮는다"
+        );
         assert_eq!(
             parse("about:blank#rn=b&rp=%2Fr%2Fb&agent-role-add=1"),
             Some(Action::AddRole {
@@ -481,9 +349,9 @@ mod tests {
         );
     }
 
-    /// 있는 프로필을 고치면 적은 칸만 바뀐다 — 폼에 없는 `settings` · `args` 는 남는다.
+    /// 편집하면 적은 칸만 바뀐다 — 폼에 없는 `settings` · `args` 는 남는다.
     #[test]
-    fn saving_over_a_profile_keeps_the_fields_the_form_does_not_show() {
+    fn editing_a_profile_keeps_the_fields_the_form_does_not_show() {
         let d = tmp("save");
         let dir = d.join("profiles");
         let file = d.join("roles.json");
@@ -493,19 +361,7 @@ mod tests {
         )
         .unwrap();
         agents::save(&dir, &old).unwrap();
-        let note = apply(
-            &Action::SaveProfile {
-                name: "cc".into(),
-                agent_type: "claude".into(),
-                command: None,
-                cwd: Some("/w".into()),
-                model: None,
-                env: None,
-            },
-            &dir,
-            &file,
-        )
-        .unwrap();
+        let note = apply(&save("cc", true, "claude", Some("/w")), &dir, &file).unwrap();
         assert!(note.contains("cc"));
         let got = agents::load(Some(&dir));
         assert_eq!(got[0].cwd.as_deref(), Some("/w"));
@@ -513,78 +369,185 @@ mod tests {
         assert_eq!(got[0].settings, Some(serde_json::json!({"a":1})));
         assert_eq!(got[0].args, vec!["--x".to_string()]);
         // 종류를 바꾸면 명령이 그 종류로 간다.
-        apply(
-            &Action::SaveProfile {
-                name: "cc".into(),
-                agent_type: "pi".into(),
-                command: None,
-                cwd: None,
-                model: None,
-                env: None,
-            },
-            &dir,
-            &file,
-        )
-        .unwrap();
+        apply(&save("cc", true, "pi", None), &dir, &file).unwrap();
         let got = agents::load(Some(&dir));
         assert_eq!(
             (got[0].kind.as_str(), got[0].command.as_str()),
             ("pi", "pi")
         );
-        let bad = apply(
-            &Action::SaveProfile {
-                name: "x".into(),
-                agent_type: "codex".into(),
-                command: None,
-                cwd: None,
-                model: None,
-                env: None,
-            },
-            &dir,
-            &file,
-        );
+        let bad = apply(&save("x", false, "codex", None), &dir, &file);
         assert!(bad.is_err(), "모르는 종류는 거절한다");
     }
 
-    /// 목록 카드의 지우기 링크(브라우저가 `&amp;` 를 푼 모양)가 지우기로 읽힌다.
+    /// 만들기는 있는 이름을 **거절한다** — 같은 폼으로 만들고 고치면 실수로 덮어쓴다.
+    /// 편집은 없는 이름을 거절한다. 거절한 요청은 파일을 건드리지 않는다.
     #[test]
-    fn a_card_delete_link_is_read_back() {
-        let h = render(&[AgentProfile::default_claude()], &[], None);
+    fn creating_refuses_an_existing_name_and_editing_a_missing_one() {
+        let d = tmp("create");
+        let dir = d.join("profiles");
+        let file = d.join("roles.json");
+        apply(&save("cc", false, "claude", Some("/first")), &dir, &file).expect("새 이름은 만든다");
+        let again = apply(&save("cc", false, "pi", Some("/second")), &dir, &file);
+        assert!(again.is_err(), "있는 이름을 만들기로 덮었다");
+        let got = agents::load(Some(&dir));
+        assert_eq!(
+            (got[0].kind.as_str(), got[0].cwd.as_deref()),
+            ("claude", Some("/first")),
+            "거절했는데 파일이 바뀌었다"
+        );
+        assert!(
+            apply(&save("nope", true, "claude", None), &dir, &file).is_err(),
+            "없는 이름의 편집이 새로 만들었다"
+        );
+        assert!(!dir.join("nope.json").exists());
+        // 파일이 없을 때 보이는 기본 `claude` 도 목록에 있는 이름이다 — 만들기는 거절, 편집은 된다.
+        let d2 = tmp("default");
+        let dir2 = d2.join("profiles");
+        assert!(apply(&save("claude", false, "claude", None), &dir2, &file).is_err());
+        apply(&save("claude", true, "claude", Some("/w")), &dir2, &file)
+            .expect("기본 에이전트를 편집하지 못했다");
+        assert!(dir2.join("claude.json").is_file());
+    }
+
+    /// 표의 삭제 링크(브라우저가 `&amp;` 를 푼 모양 + 확인 단계의 `ok=1`)가 삭제로 읽힌다.
+    #[test]
+    fn a_row_delete_link_is_read_back() {
+        let h = render_agents(&[AgentProfile::default_claude()], None, None);
         let href = h
-            .split(r#"class="btn danger mg-del" href=""#)
+            .split(r#"class="btn danger del" href=""#)
             .nth(1)
             .and_then(|r| r.split('"').next())
-            .expect("지우기 링크가 없다")
+            .expect("삭제 링크가 없다")
             .replace("&amp;", "&");
         assert_eq!(
-            parse(&format!("about:blank{href}")),
+            parse(&format!("about:blank{href}&ok=1")),
             Some(Action::DeleteProfile("claude".into()))
+        );
+        let h = render_roles(
+            &[Role {
+                name: "b".into(),
+                path: "/r/b".into(),
+            }],
+            None,
+            None,
+            None,
+        );
+        let href = h
+            .split(r#"class="btn danger del" href=""#)
+            .nth(1)
+            .and_then(|r| r.split('"').next())
+            .expect("역할 삭제 링크가 없다")
+            .replace("&amp;", "&");
+        assert_eq!(
+            parse(&format!("about:blank{href}&ok=1")),
+            Some(Action::DeleteRole("b".into()))
         );
     }
 
-    /// 화면에 다섯 표식이 모두 있고, 역할 칸은 명부의 이름을 체크 칸 `r` 로 싣는다.
+    /// 두 탭에 다섯 표식이 모두 있고, 역할 칸은 명부의 이름을 체크 칸 `r` 로 싣는다.
     #[test]
-    fn the_section_carries_every_mark_and_the_picker_every_role() {
+    fn the_tabs_carry_every_mark_and_the_picker_every_role() {
         let roles = vec![Role {
             name: "builder".into(),
             path: "/r/builder".into(),
         }];
-        let h = render(&[AgentProfile::default_claude()], &roles, Some("ok"));
-        // 지우기는 폼이 아니라 목록 카드의 링크다.
+        let a = render_agents(&[AgentProfile::default_claude()], None, None);
+        let r = render_roles(&roles, None, None, None);
         assert!(
-            h.contains(&format!("#pn=claude&amp;{PROFILE_DELETE}=1")),
-            "카드에 지우기 표식이 없다"
+            a.contains(&format!("#pn=claude&amp;{PROFILE_DELETE}=1")),
+            "표에 에이전트 삭제 표식이 없다"
         );
-        for m in [PROFILE_SAVE, ROLE_ADD, ROLE_SCAN, ROLE_DELETE] {
-            assert!(h.contains(&format!(r#"name="{m}""#)), "{m} 표식이 없다");
+        assert!(
+            r.contains(&format!("#rd=builder&amp;{ROLE_DELETE}=1")),
+            "표에 역할 삭제 표식이 없다"
+        );
+        assert!(a.contains(&format!(r#"name="{PROFILE_SAVE}""#)));
+        for m in [ROLE_ADD, ROLE_SCAN] {
+            assert!(r.contains(&format!(r#"name="{m}""#)), "{m} 표식이 없다");
         }
         assert!(
-            h.contains("form.mg"),
+            FORM_SCRIPT.contains("form.mg"),
             "관리 폼 제출을 가로채는 스크립트가 없다"
         );
-        assert!(h.contains(r#"<option value="pi">pi</option>"#));
+        assert!(a.contains(r#"<option value="pi">pi</option>"#));
         let p = role_picker(&roles);
         assert!(p.contains(r#"name="r" value="builder""#), "{p}");
-        assert!(role_picker(&[]).is_empty());
+    }
+
+    /// 역할이 없어도 연결 탭에 역할 칸이 있다 — 회색 안내와 역할 관리 탭으로 가는 단추.
+    #[test]
+    fn the_role_picker_shows_a_way_to_the_roles_tab_when_empty() {
+        let p = role_picker(&[]);
+        assert!(p.contains(r#"class="roles-empty""#), "{p}");
+        assert!(
+            p.contains(r#"data-goto="roles""#),
+            "역할 관리로 가는 길이 없다: {p}"
+        );
+        assert!(!p.contains(r#"name="r""#));
+    }
+
+    /// 만들기와 편집이 갈린다 — 제목 · 단추 글이 모드마다 있고, 모드 칸이 제출에 실린다.
+    #[test]
+    fn the_agent_form_has_a_create_and_an_edit_mode() {
+        let h = render_agents(&[AgentProfile::default_claude()], None, None);
+        assert!(
+            h.contains(r#"id="pmode" name="pmode" value="new""#),
+            "모드 칸이 없다"
+        );
+        for (attr, key) in [
+            ("data-new", "sup.manage.create"),
+            ("data-edit", "sup.manage.edit_title"),
+            ("data-new", "sup.manage.create_button"),
+            ("data-edit", "sup.manage.save"),
+        ] {
+            assert!(
+                h.contains(&format!(r#"{attr}="{}""#, escape(&t(key)))),
+                "{attr} 에 {key} 가 없다"
+            );
+        }
+        assert!(
+            h.contains(r#"id="pcancel" hidden"#),
+            "취소 단추는 편집 때만 보인다"
+        );
+        assert!(
+            FORM_SCRIPT.contains("n.readOnly=edit"),
+            "편집에서 이름을 안 잠근다"
+        );
+        assert!(FORM_SCRIPT.contains("'Escape'"), "Esc 로 편집을 못 끝낸다");
+    }
+
+    /// 종류와 실행 명령이 같으면 한 번만, 다르면 둘 다 보인다. 환경 값의 홈은 `~` 로 줄인다.
+    #[test]
+    fn the_kind_shows_the_command_only_when_it_differs() {
+        let same = AgentProfile::default_claude();
+        assert_eq!(kind_cell(&same), "claude");
+        let other = AgentProfile {
+            command: "/opt/pi --x".into(),
+            kind: "pi".into(),
+            ..AgentProfile::default()
+        };
+        assert!(kind_cell(&other).contains("pi · <span class=\"mono\">/opt/pi --x</span>"));
+        let mut env = AgentProfile::default_claude();
+        env.env.insert("K".into(), "v".into());
+        assert!(env_cell(&env).contains(">K=v<"));
+        assert_eq!(env_cell(&same), table::nil());
+    }
+
+    /// 실패한 요청은 그 탭의 폼에 되살리기 표시를 싣고, 결과 줄을 실패 모양으로 그린다.
+    #[test]
+    fn a_failed_request_keeps_its_input_and_shows_as_an_error() {
+        let n = Note {
+            text: "x".into(),
+            ok: false,
+            tab: Tab::Agents,
+        };
+        let a = render_agents(&[], Some(&n), None);
+        assert!(a.contains(r##"id="pform" method="get" action="#" data-restore"##));
+        assert!(a.contains(r#"class="mg-note err""#));
+        let r = render_roles(&[], Some(&n), None, None);
+        assert!(!r.contains("data-restore"), "다른 탭의 폼까지 되살린다");
+        assert!(!r.contains("mg-note"), "다른 탭에 결과가 보인다");
+        let picked = render_agents(&[], None, Some("/w/p"));
+        assert!(picked.contains(r#"value="/w/p" data-picked="/w/p""#));
     }
 }
