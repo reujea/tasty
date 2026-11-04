@@ -47,6 +47,9 @@ permissions = [
     # 상태줄의 작업 폴더를 누르면 전체 경로를 복사한다 — webview 의 `navigator.clipboard` 는
     # `about:blank` 문서에서 막힐 수 있어 호스트 클립보드(`clipboard.set_text`)를 쓴다.
     "clipboard.write",
+    # API 트래픽 조절(`traffic_on`)이 켜지면 이 프로세스가 loopback 에 CONNECT 프록시를 열고 claude 의
+    # API 연결을 중계한다. 호스트가 강제하지 못하는 소켓 사용이라 이 토큰은 그 사실의 선언이다.
+    "network",
 ]
 
 lang_dir = "lang"
@@ -313,6 +316,39 @@ label_key = "sup.settings.cache_watch"
 storage_key = "cache_watch"
 default = true
 
+# API 트래픽 조절(`traffic`) — 상단 장비의 policing · shaping 한도보다 빠르게 보내 버려지는 일이 없게 claude 의 API
+# 연결을 loopback 프록시로 흘린다. 한도는 이 단말기의 agent 세션 전체가 나눠 쓴다. 머리 스위치는 기본 끔이고
+# 켜면 새로 뜨거나 재개되는 세션부터 적용된다. 한도 칸의 0 은 그 방향 무제한
+# (`sync_compact::tests::manifest_defaults_match_the_code`).
+[[contributes.settings_pages.items]]
+kind = "group"
+id = "traffic"
+label_key = "sup.settings.group_traffic"
+storage_key = "traffic_on"
+default = false
+
+[[contributes.settings_pages.items]]
+kind = "number"
+id = "traffic_up_kbps"
+label_key = "sup.settings.traffic_up"
+storage_key = "traffic_up_kbps"
+default = 0.0
+min = 0.0
+max = 1250000.0
+suffix_key = "sup.settings.traffic_suffix"
+group = "traffic"
+
+[[contributes.settings_pages.items]]
+kind = "number"
+id = "traffic_down_kbps"
+label_key = "sup.settings.traffic_down"
+storage_key = "traffic_down_kbps"
+default = 0.0
+min = 0.0
+max = 1250000.0
+suffix_key = "sup.settings.traffic_suffix"
+group = "traffic"
+
 # 작업 그래프(`tasty agent task`)의 `agent_session.tell` 노드가 **그 턴이 끝날 때까지** 기다리게 한다 —
 # claude plugin 의 `tell-wait` 와 같은 자리다. `tell` 은 답을 2분까지만 기다리고 돌아오므로, 더 긴 턴은
 # 이 폴링이 끝을 잡는다. `status` 의 최상위 `turn` 칸이 `idle` 이면 끝이다.
@@ -365,6 +401,7 @@ subcommands = [
     { name = "role-scan", ipc_method = "agent_session.role_scan", args = "role_scan_args", description = "Register every subfolder that holds a CLAUDE.md as a role named after the folder.", description_i18n_key = "sup.cli.sub.role-scan.description" },
     { name = "role-remove", ipc_method = "agent_session.role_remove", args = "role_args", description = "Remove a role from the list. The folder itself is not touched.", description_i18n_key = "sup.cli.sub.role-remove.description" },
     { name = "link-list", ipc_method = "agent_session.links", args = "no_args", description = "Every surface-to-session pair currently tied, plus how many surfaces could not be read.", description_i18n_key = "sup.cli.sub.link-list.description" },
+    { name = "traffic", ipc_method = "agent_session.traffic", args = "no_args", description = "API traffic shaping: whether it is on, the upload and download limits (KB/s), bytes relayed, open and failed tunnels, and the local proxies with their upstream.", description_i18n_key = "sup.cli.sub.traffic.description" },
 ]
 
 [contributes.cli.arg_groups.no_args]

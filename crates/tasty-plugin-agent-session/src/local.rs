@@ -646,6 +646,15 @@ fn launch(
         cmd.env(crate::roles::CLAUDE_ADD_DIR_GUIDE_ENV, "1");
     }
     cmd.envs(&profile.env);
+    // API 트래픽 조절 — 켜져 있으면 이 프로세스의 loopback 프록시를 거치게 한다. 원래 받을 프록시는 그 뒤로
+    // 잇는다. pi 는 `HTTPS_PROXY` 를 따르는지 확인되지 않아 claude 만 건다.
+    if profile.kind == "claude"
+        && let Some(url) = crate::traffic::global()
+            .proxy_url(crate::traffic::inherited_proxy(&profile.env).as_deref())
+    {
+        cmd.env("HTTPS_PROXY", &url);
+        cmd.env("https_proxy", &url);
+    }
     let cwd = inner
         .rec
         .cwd

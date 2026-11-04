@@ -109,6 +109,7 @@ pi 프로필은 `model` · `env` · `cwd` · `args` 와 `add_dirs` 만 쓴다(`p
 | 현행화 문구 | 없음 | `sync_prompt`(읽기 전용) · `compact_prompt`(읽기 전용) |
 | 유휴 세션 프로세스 회수 | `idle_reclaim`(켬) | 없음 |
 | 프롬프트 캐시 재작성 알림 | `cache_watch`(켬) | 없음 |
+| API 트래픽 조절 | `traffic_on`(끔) | `traffic_up_kbps`(0) · `traffic_down_kbps`(0), KB/s, 0–1,250,000 |
 
 - `memory_turns`: 탭 메모리에 남길 턴 수. 0 이면 전부라 끄는 스위치가 따로 없다.
 - `disk_swap`: 넘친 턴을 버리지 않고 디스크로 옮긴다.
@@ -117,8 +118,21 @@ pi 프로필은 `model` · `env` · `cwd` · `args` 와 `add_dirs` 만 쓴다(`p
 - `sync_threshold_on` · `sync_threshold_tokens`: 켜져 있으면 작업 중인 세션의 턴 끝 컨텍스트가 이 토큰 수를 넘을 때 현행화 → compact 를 연다. 기준은 창의 90% 를 넘지 않게 끌어내린다. 끄는 것은 스위치뿐이고, 기준 칸의 1 미만 값은 기본값으로 읽는다.
 - `idle_sync_on` · `idle_sync_tokens`: 켜져 있으면 쉬는 세션이 이 토큰 수 이상일 때 캐시 시계의 유휴 기한(캐시 수명 − 1분: 240초 · 3,540초)에 현행화 → compact 를 연다. 끄는 것은 스위치뿐이고, 기준 칸의 1 미만 값은 기본값으로 읽는다.
 - `idle_reclaim`: 휴식 시계의 유휴 기한에 세션의 claude 를 내린다. 유휴 현행화가 꺼졌거나 기준 미만이면 바로 내린다. 유휴 현행화를 꺼도 이 스위치가 숨지 않게 그 묶음 밖에 둔다. 다음 입력이 `--resume` 으로 다시 띄운다.
+- `traffic_on` · `traffic_up_kbps` · `traffic_down_kbps`: 켜져 있으면 claude 프로필 세션의 API 연결을 loopback 프록시로 흘려 올림 · 내림을 각 한도(KB/s, 1 KB = 1,000 바이트) 아래로 맞춘다. 한도 칸의 0 은 그 방향 무제한이다. 아래 "API 트래픽 조절" 을 본다.
 - 문구 칸 `gate_prompt` · `gate_sentinel`(게이트 문구 · 완료 표지) · `sync_prompt` · `compact_prompt`(현행화 · compact 문구)는 읽기 전용 글이라 설정 창에서 고칠 수 없다. 저장값이 없으면(공백뿐인 값 포함) 코드 기본값을 쓰고 화면도 그 기본 문구(활성 언어)를 보인다. 현행화 문구는 작업 중 · 유휴 현행화가 함께 쓰므로 두 스위치 묶음 밖의 묶음에 둔다.
-- 바꾼 값은 최대 10초 뒤에 현행화 판정에 반영된다(설정 변경을 plugin 에 알리는 길이 없어 짧은 캐시로 다시 읽는다).
+- 바꾼 값은 최대 10초 뒤에 현행화 판정 · 트래픽 한도에 반영된다(설정 변경을 plugin 에 알리는 길이 없어 짧은 캐시로 다시 읽는다).
+
+### API 트래픽 조절
+
+턴마다 대화 전체가 요청 본문으로 올라간다(프롬프트 캐시는 계산만 줄이고 바이트는 줄이지 않는다). 단말기 링크가 상단 네트워크 장비의 policing · shaping 한도보다 빠르면 그 순간의 버스트가 버려지고, 연결이 끊기면 claude 가 요청을 처음부터 다시 보낸다. 보내는 쪽에서 한도 아래로 흘리면 버려질 것이 없다.
+
+- 길: `traffic_on` 이 켜져 있으면 claude 프로필 세션을 띄울 때 자식 환경의 `HTTPS_PROXY` · `https_proxy` 를 plugin 프로세스의 loopback 프록시(`http://127.0.0.1:<동적 포트>`)로 바꾼다. 프록시는 `CONNECT` 만 받고(그 밖은 `405`) TLS 를 풀지 않고 바이트를 중계한다.
+- 한도: 올림(자식 → 서버)과 내림이 각자 토큰 버킷 하나를 plugin 프로세스 전체가 나눠 쓴다 — 상단 장비의 한도는 단말기(포트) 단위라서다. 버스트는 한도의 1/8초 분량이고, 한 번에 읽는 양도 한도가 낮을수록 줄인다. 한도는 이미 열린 터널에도 바로 걸리고, 끄면 프록시를 쓰던 세션은 한도 없이 통과한다.
+- 적용 시점: 환경 변수는 띄울 때만 넣을 수 있어 켜는 것은 새로 뜨거나 재개되는(회수 뒤 다음 입력 포함) 세션부터다.
+- 기존 프록시: 자식이 원래 받을 `HTTPS_PROXY`(프로필 `env` → plugin 환경 순)가 `http://[user:pass@]host[:port]` 이면 그 뒤로 이어 보낸다 — upstream 에 `CONNECT` 를 한 번 더 보내고 자격이 있으면 `Proxy-Authorization: Basic` 을 싣는다. upstream 의 거절 상태 줄(예: `407`)은 자식에게 그대로 돌려준다. upstream 마다 리스너가 따로지만 버킷은 같다. `NO_PROXY` 에 든 호스트는 claude 가 프록시를 안 거쳐 조절 밖이다.
+- 이어 보낼 수 없는 upstream(`https://` · `socks5://` 등)이면 연결을 깨지 않으려고 그 세션은 조절 없이 띄우고 경고를 남긴다.
+- pi 프로필에는 걸지 않는다 — pi 가 `HTTPS_PROXY` 를 따르는지 확인되지 않았다.
+- 관측: `tasty agent-session traffic`(IPC `agent_session.traffic`)이 켜짐 · 한도 · 중계한 올림 · 내림 바이트 · 열린 · 누적 · 실패 터널 수 · 리스너 포트와 upstream 을 낸다.
 
 ## IPC·CLI
 
@@ -127,6 +141,7 @@ pi 프로필은 `model` · `env` · `cwd` · `args` 와 `add_dirs` 만 쓴다(`p
 - 세션: `start` · `tell` · `abort` · `sleep` · `status` · `output` · `watch` · `broadcast` · `delete` · `list` · `clear` · `add-dir` · `remove-dir`
 - 탭 연결: `link-add` · `link-of` · `link-remove` · `link-siblings` · `link-list` · `sync`
 - 대화 탭: `sync-compact` · `gate`
+- 트래픽 조절: `traffic`
 - 프로필: `profile-list` · `profile-show --name` · `profile-set --name --json` · `profile-remove --name`
 - 역할: `role-list` · `role-add --name --path` · `role-scan --path` · `role-remove --name`
 
@@ -159,6 +174,9 @@ kind 는 헤드리스에서도 등록된다(webview kind 공통 규칙, [작업 
 - Given 프로필 `cache_ttl` 이 `1h` 인 탭 When `/clear` 뒤 4분을 쉰다 Then 회수하지 않고, 59분을 쉬면 내린다.
 - Given 기준 미만의 5분 캐시 탭이 턴을 끝냈다 When 200초에 `add-dir` 을 한다 Then 240초에는 내리지 않고 440초에 내린다.
 - Given 기준 이상의 5분 캐시 탭이 턴을 끝냈다 When 200초에 `add-dir` 을 한다 Then 240초에 `idle` 현행화를 열고, 회수는 440초가 지난 뒤에 한다.
+- Given `traffic_on` 이 켜졌고 올림 한도가 200 KB/s 다 When 프록시를 거쳐 400 KB 를 올린다 Then 1.7초 이상 걸리고, 한도 0 이면 바로 끝난다. 내림 한도도 같은 방식으로 따로 걸린다.
+- Given 프로필 `env` 에 `HTTPS_PROXY=http://user:pass@corp:3128` 이 있고 `traffic_on` 이 켜졌다 When claude 세션이 뜬다 Then 자식의 `HTTPS_PROXY` 는 loopback 프록시이고, 프록시는 `corp:3128` 에 `Proxy-Authorization` 을 실은 `CONNECT` 로 잇는다.
+- Given `traffic_on` 이 꺼졌다 When 세션이 뜬다 Then 자식 환경의 `HTTPS_PROXY` 는 그대로다.
 
 ## 화면
 

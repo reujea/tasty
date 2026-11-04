@@ -355,6 +355,9 @@ help = "プロファイル全体を JSON オブジェクトで。例: '{\"model\
 [sup.cli.sub.link-list]
 description = "今結ばれている surface とセッションの組すべてと、読めなかった surface の数。"
 
+[sup.cli.sub.traffic]
+description = "API トラフィック制御の状態: 有効か、送信・受信上限(KB/s)、中継したバイト数、開いている・失敗したトンネル数、ローカルプロキシとその upstream。"
+
 [sup.cli.arg.link_args.surface_id]
 help = "結ぶ surface（省略時は呼び出し元の TASTY_SURFACE_ID）"
 
@@ -430,6 +433,10 @@ outro = "tasty CLI でウィンドウ・タブ・surface を扱える。`tasty l
 agent_session = "エージェントセッション"
 
 [sup.settings]
+group_traffic = "API トラフィック制御"
+traffic_up = "送信上限 (0 = 無制限)"
+traffic_down = "受信上限 (0 = 無制限)"
+traffic_suffix = "KB/s"
 group_history = "会話履歴の保管"
 memory_turns = "メモリに保つターン数 (0 = 全部)"
 memory_turns_suffix = "ターン"

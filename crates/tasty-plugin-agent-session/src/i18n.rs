@@ -246,6 +246,7 @@ mod tests {
         ("sync_compact.rs", include_str!("sync_compact.rs")),
         ("sys_note.rs", include_str!("sys_note.rs")),
         ("tell.rs", include_str!("tell.rs")),
+        ("traffic.rs", include_str!("traffic.rs")),
         ("turn_archive.rs", include_str!("turn_archive.rs")),
         ("turn_time.rs", include_str!("turn_time.rs")),
         ("usage.rs", include_str!("usage.rs")),

@@ -73,6 +73,7 @@ mod surface_link;
 mod sync_compact;
 mod sys_note;
 mod tell;
+mod traffic;
 mod turn_archive;
 mod turn_time;
 mod usage;
@@ -472,6 +473,9 @@ impl SupervisorPlugin {
         let Some(host) = self.host.clone() else {
             return;
         };
+        // 설정을 짧은 캐시로 다시 읽는다 — 트래픽 한도가 이 자리에서 조절기에 걸린다(`KnobCache::get`).
+        // 쌓인 말을 보내기 전이라, 그 전송이 세션을 다시 띄우면 그 자식은 지금 설정으로 뜬다.
+        self.knobs.get(&SdkHost(&host), std::time::Instant::now());
         let ready: Vec<(u32, String)> = self
             .convos
             .iter_mut()
@@ -1159,6 +1163,8 @@ impl Plugin for SupervisorPlugin {
             "agent_session.unlink" => handle_unlink(&host, &params),
             "agent_session.siblings" => handle_siblings(&host, &params),
             "agent_session.links" => handle_links(&host),
+            // API 트래픽 조절의 한도 · 바이트 · 터널 수.
+            "agent_session.traffic" => Ok(traffic::global().report()),
             "agent_session.status" => handle_status(&host, &sup, &params),
             "agent_session.sleep" => handle_sleep(&host, &sup, &params),
             "agent_session.tell" => match deferred {

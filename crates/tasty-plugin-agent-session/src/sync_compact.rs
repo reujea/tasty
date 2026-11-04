@@ -315,6 +315,8 @@ pub struct Knobs {
     pub reclaim: bool,
     /// 프로필별 `cache_ttl` — 탭이 캐시 종류를 아직 못 봤을 때 [`idle_wait`] 가 쓴다.
     pub cache_ttl: std::collections::BTreeMap<String, crate::agents::CacheTtl>,
+    /// API 트래픽 조절(`traffic`) — 다시 읽을 때마다 조절기에 건다([`KnobCache::get`]).
+    pub traffic: crate::traffic::Limits,
     pub prompt: String,
     pub compact: String,
 }
@@ -381,6 +383,26 @@ pub fn read_knobs<H: HostCall>(host: &H) -> Knobs {
         prompt: text_or(host, PROMPT_KEY, &default_sync_prompt()),
         compact: text_or(host, COMPACT_KEY, &default_compact_prompt()),
         cache_ttl: profile_cache_ttl(),
+        traffic: read_traffic(host),
+    }
+}
+
+/// 트래픽 조절 세 칸 — 한도 칸의 0 · 빈 값은 그 방향 무제한이다.
+fn read_traffic<H: HostCall>(host: &H) -> crate::traffic::Limits {
+    use crate::traffic::{DEFAULT_KBPS, DEFAULT_ON, DOWN_KEY, MAX_KBPS, ON_KEY, UP_KEY};
+    let kbps = |key: &str| {
+        setting(host, key)
+            .and_then(|v| v.as_f64())
+            .filter(|n| n.is_finite())
+            .unwrap_or(DEFAULT_KBPS)
+            .clamp(0.0, MAX_KBPS)
+    };
+    crate::traffic::Limits {
+        on: setting(host, ON_KEY)
+            .and_then(|v| v.as_bool())
+            .unwrap_or(DEFAULT_ON),
+        up_kbps: kbps(UP_KEY),
+        down_kbps: kbps(DOWN_KEY),
     }
 }
 
@@ -426,6 +448,8 @@ impl KnobCache {
             return k.clone();
         }
         let k = read_knobs(host);
+        // 트래픽 한도는 이미 열린 터널에도 바로 걸린다 — 설정을 다시 읽는 이 자리가 곧 반영 시점이다.
+        crate::traffic::global().apply(k.traffic);
         self.held = Some((now, k.clone()));
         k
     }
@@ -1671,6 +1695,7 @@ mod tests {
             prompt: String::new(),
             compact: String::new(),
             cache_ttl: Default::default(),
+            traffic: Default::default(),
         };
         let off = Knobs {
             reclaim: false,
@@ -1859,6 +1884,7 @@ mod tests {
             prompt: String::new(),
             compact: String::new(),
             cache_ttl: Default::default(),
+            traffic: Default::default(),
         }
     }
 
@@ -2265,6 +2291,38 @@ mod tests {
         }
     }
 
+    /// 트래픽 조절 칸의 기본값 · 범위가 코드와 같다.
+    #[test]
+    fn traffic_manifest_defaults_match_the_code() {
+        let num = |k: &str, f: &str| manifest_field(k, f).parse::<f64>().expect("number");
+        use crate::traffic::{DEFAULT_KBPS, DEFAULT_ON, DOWN_KEY, MAX_KBPS, ON_KEY, UP_KEY};
+        assert_eq!(manifest_field(ON_KEY, "kind"), "group");
+        assert_eq!(manifest_field(ON_KEY, "default"), DEFAULT_ON.to_string());
+        let group = manifest_field(ON_KEY, "id");
+        for key in [UP_KEY, DOWN_KEY] {
+            assert_eq!(manifest_field(key, "group"), group);
+            assert_eq!(num(key, "default"), DEFAULT_KBPS);
+            assert_eq!(num(key, "min"), 0.0);
+            assert_eq!(num(key, "max"), MAX_KBPS);
+        }
+    }
+
+    /// 트래픽 칸은 꺼짐이 기본이고, 한도는 0 미만 · 위 끝 초과를 잘라 읽는다.
+    #[test]
+    fn traffic_settings_read_with_their_defaults_and_bounds() {
+        use crate::traffic::{DOWN_KEY, MAX_KBPS, ON_KEY, UP_KEY};
+        let k = read_knobs(&Settings(vec![]));
+        assert!(!k.traffic.on);
+        assert_eq!((k.traffic.up_kbps, k.traffic.down_kbps), (0.0, 0.0));
+        let k = read_knobs(&Settings(vec![
+            (ON_KEY, json!(true)),
+            (UP_KEY, json!(-5.0)),
+            (DOWN_KEY, json!(9.0e9)),
+        ]));
+        assert!(k.traffic.on);
+        assert_eq!((k.traffic.up_kbps, k.traffic.down_kbps), (0.0, MAX_KBPS));
+    }
+
     /// 기준 칸의 0 은 끔이 아니다 — 스위치가 켜져 있으면 기본값으로 읽어 기능이 그대로 돈다.
     #[test]
     fn a_zero_threshold_reads_as_the_default_not_off() {
@@ -2317,7 +2375,7 @@ mod tests {
                 let n = val.trim_matches('"').chars().count();
                 assert!(n <= 80, "{lang} {key}: {n}자 — 값 칸이 창 밖으로 밀린다");
             }
-            assert_eq!(seen, 16, "{lang}: 라벨 수가 칸 수와 다르다");
+            assert_eq!(seen, 19, "{lang}: 라벨 수가 칸 수와 다르다");
         }
     }
 

@@ -355,6 +355,9 @@ help = "프로필 전체를 JSON 객체로. 예: '{\"model\":\"opus\",\"env\":{\
 [sup.cli.sub.link-list]
 description = "지금 묶여 있는 surface-세션 짝 전부와, 읽지 못한 surface 가 몇인지."
 
+[sup.cli.sub.traffic]
+description = "API 트래픽 조절의 상태: 켜짐 여부, 올림·내림 한도(KB/s), 중계한 바이트, 열린·실패한 터널 수, 로컬 프록시와 그 upstream."
+
 [sup.cli.arg.link_args.surface_id]
 help = "묶을 surface (생략하면 호출자의 TASTY_SURFACE_ID)"
 
@@ -430,6 +433,10 @@ outro = "tasty CLI 로 윈도우·탭·surface 를 다룰 수 있다. `tasty lis
 agent_session = "에이전트 세션"
 
 [sup.settings]
+group_traffic = "API 트래픽 조절"
+traffic_up = "올림 한도 (0 = 무제한)"
+traffic_down = "내림 한도 (0 = 무제한)"
+traffic_suffix = "KB/s"
 group_history = "대화 기록 보관"
 memory_turns = "메모리 유지 턴 수 (0 = 전부)"
 memory_turns_suffix = "턴"

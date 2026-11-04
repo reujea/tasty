@@ -357,6 +357,9 @@ help = "The whole profile as a JSON object, e.g. '{\"model\":\"opus\",\"env\":{\
 [sup.cli.sub.link-list]
 description = "Every surface-to-session pair currently tied, plus how many surfaces could not be read."
 
+[sup.cli.sub.traffic]
+description = "API traffic shaping: whether it is on, the upload and download limits (KB/s), bytes relayed, open and failed tunnels, and the local proxies with their upstream."
+
 [sup.cli.arg.link_args.surface_id]
 help = "Surface to tie (defaults to the caller's TASTY_SURFACE_ID)"
 
@@ -432,6 +435,10 @@ outro = "You can work with windows, tabs and surfaces through the tasty CLI. Run
 agent_session = "Agent Session"
 
 [sup.settings]
+group_traffic = "API traffic shaping"
+traffic_up = "Upload limit (0 = unlimited)"
+traffic_down = "Download limit (0 = unlimited)"
+traffic_suffix = "KB/s"
 group_history = "Conversation history"
 memory_turns = "Turns kept in memory (0 = all)"
 memory_turns_suffix = "turns"
