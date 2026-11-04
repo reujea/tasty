@@ -245,8 +245,8 @@ fold = "Fold the status line"
 unfold = "Unfold the status line"
 
 [sup.status]
-cache_clock_hint = "Cache clock: time until the prompt cache expires, counted from the end of the last turn that called the API. After it, the next message rewrites the whole conversation into the cache"
-rest_clock_hint = "Rest clock: time until idle reclaim, counted from your last touch (message, tab action, command). Any touch rewinds it"
+cache_clock_hint = "Cache clock: when the prompt cache is due to expire, counted from the end of the last turn that called the API. After it, the next message rewrites the whole conversation into the cache"
+rest_clock_hint = "Rest clock: when idle reclaim is due, counted from your last touch (message, tab action, command). Any touch rewinds it"
 cache_expired = "expired"
 rest_due = "reclaim due"
 minute_hint = "Requests sent in the last minute by every session of this agent profile, including other tabs, terminals and subagents · input plus cache-write tokens, which count toward the input tokens per minute limit · output tokens. Estimated from the transcripts"

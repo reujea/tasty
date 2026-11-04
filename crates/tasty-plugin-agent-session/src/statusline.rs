@@ -5,13 +5,14 @@
 //! ```text
 //! ▾ >> ~/reujea/…/src  @dev(me@example.com)(이름)  PID:6571  mem:1.1G  cc:v2.1.304
 //!   opus-5-5  style:default  ↑704k/↓133  sess:c8e27346-…
-//!   71% ■■■■░░ [710k/1.0M]  lat:2.6s(API 2.1s)  up:5h16m  cache:3m12s  rest:2m12s
+//!   71% ■■■■░░ [710k/1.0M]  lat:2.6s(API 2.1s)  up:5h16m  cache:14:32:05  rest:14:31:05
 //!   5h:25%(6:50 PM) 7d:8%(10-28 09:00)  Cost:$47.964
 //!   ⏵⏵ bypassPermissions · plugin:<supervisor id> · turns:3 · last reply ok
 //! ```
 //!
 //! 값을 아직 모르는 토큰은 빼고, 빈 줄은 안 그린다. 접으면 한 줄만 남는다 —
-//! `~/reujea/…/src  dev(me@example.com)  claude(c8e27346-…)`(작업 폴더 · 프로필(계정) · 종류(대화 id)). 접힘은 탭(`Convo::status_folded`)이 쥔다 — 문서를 다시 실어도 풀리지 않는다.
+//! `~/reujea/…/src  dev(me@example.com)  claude(c8e27346-…)  cache:14:32:05  rest:14:31:05`(작업 폴더 ·
+//! 프로필(계정) · 종류(대화 id) · 캐시 만료 · 회수 예정 시각). 접힘은 탭(`Convo::status_folded`)이 쥔다 — 문서를 다시 실어도 풀리지 않는다.
 //!
 //! # 갱신
 //!
@@ -147,7 +148,7 @@ pub fn render(convo: &Convo, busy: bool) -> Value {
         ("▾", "sup.line.fold")
     };
     let lines = if folded {
-        vec![folded_line(convo)]
+        vec![folded_line(convo, busy)]
     } else {
         full_lines(convo, busy)
     };
@@ -160,8 +161,9 @@ pub fn render(convo: &Convo, busy: bool) -> Value {
     })
 }
 
-fn folded_line(convo: &Convo) -> Vec<Value> {
-    // `{작업 폴더} {프로필}({계정}) {종류}({대화 id})` — 어느 자리에서 누가 무엇으로 도는지만.
+fn folded_line(convo: &Convo, busy: bool) -> Vec<Value> {
+    // `{작업 폴더} {프로필}({계정}) {종류}({대화 id}) cache:{만료 시각} rest:{회수 시각}` — 어느 자리에서 누가
+    // 무엇으로 돌고, 언제 캐시가 식고 회수되는지만.
     let mut l = Vec::new();
     if let Some(c) = cwd_link(convo) {
         l.push(c);
@@ -184,6 +186,12 @@ fn folded_line(convo: &Convo) -> Vec<Value> {
         }
         (None, None) => {}
     }
+    l.extend(crate::idle_clock::tokens(
+        convo,
+        busy,
+        std::time::Instant::now(),
+        crate::budget::now(),
+    ));
     l
 }
 
@@ -821,7 +829,22 @@ mod tests {
                 .find(w)
                 .unwrap_or_else(|| panic!("{w} 이 없거나 순서가 다르다: {h}"));
         }
-        // 접힌 줄에는 그 넷만 — 모델 · 컨텍스트 · 세션 이름은 편 줄에 있다.
+        // 시계를 알면 끝에 두 만료 시각이 붙는다.
+        c.sync.last_result = Some(std::time::Instant::now());
+        c.sync.clock.reclaim = true;
+        let with_clocks = render_html(&c, false);
+        let sess = with_clocks.find(">conv-1<").expect("대화 id");
+        let cache = with_clocks
+            .find("data-until")
+            .expect("접은 줄에 시계가 없다");
+        assert!(sess < cache, "{with_clocks}");
+        assert_eq!(
+            with_clocks.matches("data-until").count(),
+            2,
+            "{with_clocks}"
+        );
+        c.sync.last_result = None;
+        // 접힌 줄에는 그 넷과 시계만 — 모델 · 컨텍스트 · 세션 이름은 편 줄에 있다.
         assert!(
             !h.contains("claude-haiku-5-5") && !h.contains("13%") && !h.contains("named"),
             "{h}"

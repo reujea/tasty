@@ -144,16 +144,12 @@
   function copyLink(mark) {
     return function (e) { e.preventDefault(); location.hash = mark + '=' + Date.now(); };
   }
-  // 유휴 시계 — 서버는 기한만 싣고 남은 시간은 여기서 센다(idle_clock.rs).
-  function left(s) {
-    if (s >= 3600) return Math.floor(s / 3600) + 'h' + p2(Math.floor(s / 60) % 60) + 'm';
-    if (s >= 60) return Math.floor(s / 60) + 'm' + p2(s % 60) + 's';
-    return s + 's';
-  }
+  // 유휴 시계 — 만료 예정 시각을 현지 시각으로 그린다. 색(60초 전 · 지난 뒤)만 시간이 흐르며 바뀐다(idle_clock.rs).
+  function hms(at) { var d = new Date(at * 1000); return p2(d.getHours()) + ':' + p2(d.getMinutes()) + ':' + p2(d.getSeconds()); }
   function Clock(props) {
-    var k = props.k, s = Math.round(k.ts - Date.now() / 1000);
+    var k = props.k, s = k.ts - now();
     var cls = s <= 0 ? k.over : (s <= 60 ? 'wait' : undefined);
-    return html`<span title=${k.title}><span class="k">${k.label}:</span><b class=${cls}><time data-until=${String(k.ts)}>${s > 0 ? left(s) : k.done}</time></b></span>`;
+    return html`<span title=${k.title}><span class="k">${k.label}:</span><b class=${cls}><time data-until=${String(k.ts)}>${hms(k.ts)}${s <= 0 ? '(' + k.done + ')' : ''}</time></b></span>`;
   }
   function hasClock() {
     return status.lines.some(function (l) { return l.some(function (k) { return k.t === 'clock'; }); });
