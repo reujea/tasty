@@ -33,6 +33,7 @@
 //! 살아 있는 자식은 plugin 과 함께 내려간다.
 
 mod background;
+mod child_env;
 mod pi;
 mod turns;
 
@@ -68,14 +69,6 @@ pub const PERMISSION_MODES: &[&str] = &[
     "dontAsk",
     "plan",
 ];
-
-/// 자식에 넘기지 않는 환경 — 넘기면 자식의 hook 이 tasty 를 부모로 안다.
-fn stripped_env(key: &str) -> bool {
-    key.starts_with("TASTY_")
-        || key.starts_with("CLAUDE_CODE_")
-        || key == "CLAUDE_PID"
-        || key == "CLAUDECODE"
-}
 
 fn now_unix() -> u64 {
     SystemTime::now()
@@ -637,24 +630,7 @@ fn launch(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    for (k, _) in std::env::vars_os() {
-        if k.to_str().is_some_and(stripped_env) {
-            cmd.env_remove(&k);
-        }
-    }
-    if profile.kind == "claude" && !roles.is_empty() {
-        cmd.env(crate::roles::CLAUDE_ADD_DIR_GUIDE_ENV, "1");
-    }
-    cmd.envs(&profile.env);
-    // API 트래픽 조절 — 켜져 있으면 이 프로세스의 loopback 프록시를 거치게 한다. 원래 받을 프록시는 그 뒤로
-    // 잇는다. pi 는 `HTTPS_PROXY` 를 따르는지 확인되지 않아 claude 만 건다.
-    if profile.kind == "claude"
-        && let Some(url) = crate::traffic::global()
-            .proxy_url(crate::traffic::inherited_proxy(&profile.env).as_deref())
-    {
-        cmd.env("HTTPS_PROXY", &url);
-        cmd.env("https_proxy", &url);
-    }
+    child_env::apply(&mut cmd, &profile, !roles.is_empty());
     let cwd = inner
         .rec
         .cwd
@@ -1497,10 +1473,10 @@ mod tests {
             "CLAUDE_PID",
             "CLAUDECODE",
         ] {
-            assert!(stripped_env(k), "{k}");
+            assert!(child_env::stripped_env(k), "{k}");
         }
         for k in ["HOME", "CLAUDE_CONFIG_DIR", "PATH"] {
-            assert!(!stripped_env(k), "{k}");
+            assert!(!child_env::stripped_env(k), "{k}");
         }
     }
 
