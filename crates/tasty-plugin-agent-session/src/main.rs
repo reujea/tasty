@@ -233,6 +233,10 @@ impl SupervisorPlugin {
             && statusline::copy_cwd(&SdkHost(host), sid, c, url)
         {
             // 상태줄의 작업 폴더 — 전체 경로를 복사했다.
+        } else if let Some(c) = self.convos.get(&sid)
+            && statusline::copy_session(&SdkHost(host), sid, c, url)
+        {
+            // 상태줄의 대화 id — 전체 id 를 복사했다.
         } else if statusline::copy_surface(&SdkHost(host), sid, url) {
             // 상태줄의 surface id — 그 값을 복사했다.
         } else if statusline::parse_toggle(url)

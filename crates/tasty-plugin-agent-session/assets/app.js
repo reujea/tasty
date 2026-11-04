@@ -144,6 +144,7 @@
       case 'perm': return html`<span class="k">⏵⏵</span> <${Tok} k=${k.tok} />`;
       case 'cwd': return html`<a class="cwd" href="#" title=${k.title} onClick=${copyLink(k.mark)}><b>${k.val}</b></a>${note}`;
       case 'sid': return html`<a class="sid" href="#" title=${k.title} onClick=${copyLink(k.mark)}><span class="k">${k.label}:</span><b>${k.val}</b></a>${note}`;
+      case 'sess': return html`${k.pre || ''}<a class="sess" href="#" title=${k.title} onClick=${copyLink(k.mark)}>${k.label ? html`<span class="k">${k.label}:</span>` : null}<b>${k.val}</b></a>${k.post || ''}${note}`;
       case 'limit': return html`<span title=${k.title}><span class="k">${k.label}:</span><b class=${k.cls}>${k.pct}%</b>(<time data-ts=${String(k.ts)}>${resetTime(k.ts)}</time>)</span>`;
       case 'plain': return html`<span class=${k.cls}>${k.text}</span>`;
     }

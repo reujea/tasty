@@ -35,6 +35,9 @@ pub const COPY_CWD_MARK: &str = "agent-copy-cwd";
 /// surface id 를 눌렀다 — 값은 누를 때마다 바뀐다.
 pub const COPY_SURFACE_MARK: &str = "agent-copy-surface";
 
+/// 대화 id 를 눌렀다 — 값은 누를 때마다 바뀐다.
+pub const COPY_SESSION_MARK: &str = "agent-copy-session";
+
 /// 컨텍스트 막대의 칸 수.
 const BAR_CELLS: usize = 6;
 
@@ -59,6 +62,16 @@ pub fn copy_surface<H: crate::surface_link::HostCall>(host: &H, sid: u32, url: &
         "sid",
         Some(&sid.to_string()),
     )
+}
+
+/// 대화 id 를 눌렀으면 그 탭의 **전체** 대화 id 를 호스트 클립보드에 넣는다 — 우리 표식이면 `true`.
+pub fn copy_session<H: crate::surface_link::HostCall>(
+    host: &H,
+    sid: u32,
+    convo: &Convo,
+    url: &str,
+) -> bool {
+    copy_marked(host, sid, url, COPY_SESSION_MARK, "sess", session_of(convo))
 }
 
 /// 표식이 맞으면 `text` 를 복사하고 그 칸(`.status .<cls>`) 옆에 잠깐 "복사했다" 를 띄운다.
@@ -157,13 +170,33 @@ fn folded_line(convo: &Convo) -> Vec<Value> {
         l.push(tok(None, &w, "", None));
     }
     let kind = convo.agent_kind.as_deref();
-    match (kind, session_of(convo)) {
-        (Some(k), Some(s)) => l.push(tok(None, &format!("{k}({s})"), "", None)),
+    match (kind, session_link(convo, None)) {
+        (Some(k), Some(mut s)) => {
+            s["pre"] = json!(format!("{k}("));
+            s["post"] = json!(")");
+            l.push(s);
+        }
         (Some(k), None) => l.push(tok(None, k, "", None)),
-        (None, Some(s)) => l.push(tok(None, &format!("({s})"), "", None)),
+        (None, Some(mut s)) => {
+            s["pre"] = json!("(");
+            s["post"] = json!(")");
+            l.push(s);
+        }
         (None, None) => {}
     }
     l
+}
+
+/// 대화 id — 누르면 전체 id 를 복사한다(`copy_session`). 접은 줄은 앞뒤에 `종류(` · `)` 를 붙인다.
+fn session_link(convo: &Convo, label: Option<&'static str>) -> Option<Value> {
+    let s = session_of(convo)?;
+    Some(json!({
+        "t": "sess",
+        "label": label.map(crate::i18n::t),
+        "val": s,
+        "title": crate::i18n::t("sup.line.copy_session"),
+        "mark": COPY_SESSION_MARK,
+    }))
 }
 
 /// 작업 폴더 — 줄여 보이되, 누르면 전체 경로를 복사한다(`copy_cwd`). 툴팁이 전체 경로다.
@@ -250,8 +283,8 @@ fn full_lines(convo: &Convo, busy: bool) -> Vec<Vec<Value>> {
             Some("sup.status.tokens_hint"),
         ));
     }
-    if let Some(s) = session_of(convo) {
-        l.push(tok(Some("sup.line.sess"), s, "", None));
+    if let Some(s) = session_link(convo, Some("sup.line.sess")) {
+        l.push(s);
     }
     out.push(l);
 
@@ -556,8 +589,8 @@ pub fn style_html() -> &'static str {
  .status{display:flex;gap:8px;align-items:flex-start;padding:6px 16px;border-top:1px solid #2a2e37;
          background:#14161b;color:#6b7280;font-size:11px;line-height:1.6;flex-shrink:0}
  .status .fold{color:#525a68;text-decoration:none;user-select:none}
- .status .cwd,.status .sid{text-decoration:none;cursor:pointer}
- .status .cwd:hover b,.status .sid:hover b{color:#c8ccd4;text-decoration:underline}
+ .status .cwd,.status .sid,.status .sess{text-decoration:none;cursor:pointer}
+ .status .cwd:hover b,.status .sid:hover b,.status .sess:hover b{color:#c8ccd4;text-decoration:underline}
  .status .lines{min-width:0;flex:1}
  .status .ln{white-space:pre-wrap;word-break:break-all}
  .status b{color:#8b93a1;font-weight:400;user-select:text}
@@ -609,6 +642,17 @@ pub(crate) fn html_of(v: &Value) -> String {
                 s(&k["title"]),
                 s(&k["label"]),
                 s(&k["val"])
+            ),
+            "sess" => format!(
+                r##"{}<a class="sess" href="#" title="{}">{}<b>{}</b></a>{}"##,
+                s(&k["pre"]),
+                s(&k["title"]),
+                k["label"]
+                    .as_str()
+                    .map(|l| format!(r#"<span class="k">{}:</span>"#, escape(l)))
+                    .unwrap_or_default(),
+                s(&k["val"]),
+                s(&k["post"])
             ),
             "limit" => format!(
                 r#"<span title="{}"><span class="k">{}:</span><b class="{}">{}%</b>(<time data-ts="{}"></time>)</span>"#,
@@ -758,7 +802,8 @@ mod tests {
             r#"class="cwd""#,
             ">/w/proj<",
             ">dev(me@example.com)<",
-            ">claude(conv-1)<",
+            r#"claude(<a class="sess""#,
+            ">conv-1<",
         ] {
             at += h[at..]
                 .find(w)
@@ -776,7 +821,10 @@ mod tests {
         c.account_email = None;
         c.agent_session_id = None;
         let h = render_html(&c, false);
-        assert!(h.contains(">dev<") && h.contains(">claude(sup-1)<"), "{h}");
+        assert!(
+            h.contains(">dev<") && h.contains("<b>sup-1</b></a>)"),
+            "{h}"
+        );
     }
 
     /// 편 줄도 프로필 옆에 계정이 붙는다 — 세션 이름은 그 뒤다.
@@ -946,6 +994,72 @@ mod tests {
             .and_then(|s| s.split("\n    fn ").next())
             .unwrap();
         assert!(body.contains("statusline::copy_surface("));
+    }
+
+    /// 대화 id 를 누르면 **전체** id 가 복사된다 — 펼친 줄(`sess:`)과 접은 줄(`종류(id)`) 모두 누를 수
+    /// 있고, 대화 id 가 없으면 이 탭의 supervisor id 를 복사한다.
+    #[test]
+    fn clicking_the_session_id_copies_the_full_id() {
+        #[derive(Default)]
+        struct Clip(std::cell::RefCell<Vec<String>>);
+        impl crate::surface_link::HostCall for Clip {
+            fn call(
+                &self,
+                method: &str,
+                p: serde_json::Value,
+            ) -> Result<serde_json::Value, String> {
+                if method == "clipboard.set_text" {
+                    self.0
+                        .borrow_mut()
+                        .push(p["text"].as_str().unwrap_or_default().into());
+                }
+                Ok(serde_json::Value::Null)
+            }
+        }
+        let full = "c8e27346-1f2e-4b6a-9d0c-0123456789ab";
+        let mut c = convo(&[]);
+        c.agent_session_id = Some(full.into());
+        let h = render_html(&c, false);
+        assert!(
+            h.contains(r##"<a class="sess" href="#" title=""##)
+                && h.contains(&format!(r#"<span class="k">sess:</span><b>{full}</b></a>"#)),
+            "{h}"
+        );
+        c.status_folded = true;
+        c.agent_kind = Some("claude".into());
+        let h = render_html(&c, false);
+        assert!(
+            h.contains(r#"claude(<a class="sess""#) && h.contains(&format!("<b>{full}</b></a>)")),
+            "{h}"
+        );
+        let clip = Clip::default();
+        assert!(copy_session(
+            &clip,
+            7,
+            &c,
+            "about:blank#agent-copy-session=1792570000000"
+        ));
+        assert_eq!(*clip.0.borrow(), vec![full.to_string()]);
+        assert!(!copy_session(&clip, 7, &c, "about:blank#agent-copy-cwd=1"));
+        assert_eq!(clip.0.borrow().len(), 1);
+        c.agent_session_id = None;
+        assert!(copy_session(
+            &clip,
+            7,
+            &c,
+            "about:blank#agent-copy-session=2"
+        ));
+        assert_eq!(clip.0.borrow().last().map(String::as_str), Some("sup-1"));
+        // 이 탭의 조작 갈래가 여기로 보낸다 · 페이지 앱이 같은 모양을 그린다.
+        let main = include_str!("main.rs");
+        let body = main
+            .split("fn tab_control")
+            .nth(1)
+            .and_then(|s| s.split("\n    fn ").next())
+            .unwrap();
+        assert!(body.contains("statusline::copy_session("));
+        let app = include_str!("../assets/app.js");
+        assert!(app.contains(r#"case 'sess': return html`${k.pre || ''}<a class="sess""#));
     }
 
     #[test]
