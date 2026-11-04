@@ -660,9 +660,11 @@ impl SupervisorPlugin {
             Vec::new()
         };
         let convo = session_surface::Convo {
+            // 메모리 절약은 지금 설정으로 시작한다 — 꺼짐으로 그린 첫 문서에 켜짐 메시지(`view.save`)가 처리기보다
+            // 먼저 닿으면 사라져, 그 문서는 쓰던 글을 끝내 안 보낸다(VM 실측 2026-11-04).
             view: view_state::ViewState {
                 draft: view_state::restore(session.as_deref()),
-                save: false,
+                save: self.knobs.get(&h, std::time::Instant::now()).memory_saver,
             },
             surface_id,
             usage,

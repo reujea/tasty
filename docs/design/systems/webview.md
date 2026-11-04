@@ -62,6 +62,7 @@ lazy kind 의 소유 plugin 설정에서 `release_hidden_webview`(bool)가 켜�
 - 없애는 단계는 동기화에서 생성보다 먼저 돈다. 없앤 surface 는 적재 URL · 적용 설정 · 생성 시도 · 이동 증명 기록도 함께 지워 다음 생성이 처음 만드는 것과 같다(연결을 잃은 WebView 정리와 같은 함수).
 - 다시 보이면 위 생성 경로가 새로 만들고 `surface.webview_created` 를 보낸다. plugin 은 문서 전체를 다시 싣고, 페이지에만 있던 상태 중 되살릴 것은 미리 받아 두어야 한다.
 - 가려지는 기준은 이 창의 활성 surface 목록이다. overlay 가 열려 WebView 를 잠깐 숨기는 경우는 활성 목록에서 빠지지 않으므로 없애지 않는다.
+- macOS 에서 렌더링 프로세스는 WebView 마다 하나이고(같은 문서 모양의 대화 탭끼리도 나눠 쓰지 않는다), 없앤 WebView 의 프로세스는 몇 초 안에 내려간다. 다만 보이는 WebView 가 하나도 남지 않으면 WebKit 이 마지막 프로세스 하나를 다음 WebView 가 생길 때까지 남겨 둔다. 그래서 메모리는 보이는 WebView 수(없으면 1)만큼의 프로세스로 묶인다.
 
 ## 생성 — 부모 handle 과 실패 분류
 

@@ -221,6 +221,8 @@ mod tests {
         assert!(body.contains("self.note_view_saver(&host, knobs.memory_saver);"));
         assert!(src.contains("view_state::remove_for(&id)"));
         assert!(src.contains("view_state::restore("));
+        // 첫 문서가 지금 설정으로 그려진다 — 메시지에만 기대면 처리기보다 먼저 닿은 메시지가 사라진다.
+        assert!(src.contains("save: self.knobs.get(&h, std::time::Instant::now()).memory_saver,"));
     }
 
     /// 보내기는 쓰던 글을 비우고, 쓰던 글 표식만 거둔다(다른 표식은 다음 처리기로 간다).
