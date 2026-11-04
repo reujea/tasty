@@ -16,13 +16,23 @@
 //!   [`AUTO_URGENT_OVER`] 넘게 넘으면 다음 판정에서 바로 시작한다. 가드는 [`judge`] 에 모았다 —
 //!   넘을 때 1회 · 쿨다운 · compact 뒤에도 넘으면 해제(바닥값: 시스템 프롬프트와 도구 정의는
 //!   compact 로 안 준다) · 실패 뒤 재시도 안 함 · 내려가면 다시 장전.
-//! - **유휴**: 설정 묶음 스위치 `idle_sync_on` 이 켜져 있고 `idle_sync_tokens` 가 0 이 아니고, 탭이 [`idle_wait`](캐시 수명 − 1분) 동안 쉬었고 점유가
-//!   그 토큰 수 이상일 때 — 그 세션의 프롬프트 캐시가 식기 전에 정리한다. 쉼 하나에 한 번이고,
-//!   사람이 다음 말을 보내야 다시 열린다([`ready_for_idle`]).
-//! - **유휴 회수**: 설정 `idle_reclaim`(기본 켬)이면 같은 시각에 세션의 claude 를 내린다 — 기준 이상이면
-//!   위 현행화 → compact 가 끝난 뒤, 미만이거나 유휴 현행화가 꺼졌으면 바로([`idle_step`] · `idle_reclaim`).
-//!   다음 입력이 `--resume` 으로 다시 띄운다. 회수와 현행화가 한 시계를 본다(ADR-0390 의 예고 모드를 데몬
-//!   없이 옮긴 것).
+//! - **유휴**: 설정 묶음 스위치 `idle_sync_on` 이 켜져 있고 `idle_sync_tokens` 가 0 이 아니고, **캐시 시계**가 [`idle_wait`](캐시 수명 − 1분)를
+//!   넘었고 점유가 그 토큰 수 이상일 때 — 그 세션의 프롬프트 캐시가 식기 전에 정리한다. 쉼 하나에 한
+//!   번이고, 사람이 다음 말을 보내야 다시 열린다([`ready_for_idle`]).
+//! - **유휴 회수**: 설정 `idle_reclaim`(기본 켬)이면 **휴식 시계**가 같은 기한을 넘었을 때 세션의 claude 를
+//!   내린다 — 기준 이상이면 위 현행화 → compact 가 끝난 뒤, 미만이거나 유휴 현행화가 꺼졌으면 바로([`idle_step`] ·
+//!   `idle_reclaim`). 다음 입력이 `--resume` 으로 다시 띄운다(ADR-0390 의 예고 모드를 데몬 없이 옮긴 것).
+//!
+//! # 두 시계
+//!
+//! | 시계 | 칸 | 미는 것 | 보는 판정 |
+//! |---|---|---|---|
+//! | 캐시 | `last_result` | API 를 부른 턴의 끝(현행화 턴 포함) | 유휴 현행화 |
+//! | 휴식 | `last_activity` | 사람이 연 턴의 시작·끝, 탭 조작, 세션을 겨눈 명령 | 유휴 회수 |
+//!
+//! 서버 캐시는 API 호출만 늘린다 — `/clear` · 폴더 추가 같은 로컬 명령으로 현행화 기한을 밀면 현행화가
+//! 식은 캐시에 대화 전체를 다시 쓴다. 회수는 사람이 쉬는지만 보면 되므로 명령도 민다.
+//! 캐시 수명은 관측값(턴의 캐시 쓰기) → 프로필 `cache_ttl` → 5분 순으로 고른다([`idle_wait`]).
 //!
 //! 판정이 끝나는 곳은 `flush_queues` 의 끝([`crate::SupervisorPlugin::run_pending_syncs`])이다 —
 //! 턴 끝 · 원문 구독 · 2초 폴링이 모두 거기를 지나므로, 2분을 넘긴 현행화 턴(구독으로 끝이
@@ -91,14 +101,34 @@ pub const CACHE_TTL_5M: Duration = Duration::from_secs(300);
 pub const CACHE_TTL_1H: Duration = Duration::from_secs(3600);
 
 /// 쉬는 탭이 이만큼 쉬면 회수 · 캐시 만료 전에 현행화한다 — 그 세션의 캐시 수명에서 [`IDLE_LEAD`]
-/// 를 뺀 값(5분 캐시 → 4분, 1시간 캐시 → 59분). 캐시 종류를 모르면 5분으로 본다(ADR-0377).
-pub fn idle_wait(u: &Usage) -> Duration {
-    let ttl = if u.cache_1h == Some(true) {
-        CACHE_TTL_1H
-    } else {
-        CACHE_TTL_5M
-    };
+/// 를 뺀 값(5분 캐시 → 4분, 1시간 캐시 → 59분).
+///
+/// 수명은 턴에서 관측한 값이 먼저다 — 프로필이 1시간이라 해도 인증 변수가 빠진 재기동은 5분으로 내려간다
+/// (`cache_watch` 의 강등). 관측이 없을 때(비우기 직후 · plugin 재기동 직후)만 프로필 `cache_ttl` 을 쓰고,
+/// 그것도 없으면 5분으로 본다(ADR-0377).
+pub fn idle_wait(u: &Usage, profile: Option<crate::agents::CacheTtl>) -> Duration {
+    let one_hour = u
+        .cache_1h
+        .unwrap_or_else(|| profile.is_some_and(crate::agents::CacheTtl::is_1h));
+    let ttl = if one_hour { CACHE_TTL_1H } else { CACHE_TTL_5M };
     ttl.saturating_sub(IDLE_LEAD)
+}
+
+/// 휴식 시계를 미는 IPC 메서드 — surface 를 겨눠 세션에 무언가를 시키는 명령. 읽기(`status` ·
+/// `output` · `watch`)와 재우기(`sleep`)는 뺀다.
+pub const TOUCHING_METHODS: &[&str] = &[
+    "agent_session.tell",
+    "agent_session.clear",
+    "agent_session.sync_compact",
+    "agent_session.gate",
+    "agent_session.add_dir",
+    "agent_session.remove_dir",
+    "agent_session.abort",
+];
+
+/// 탭이 낸 조작인가 — 조작은 `#` 꼬리표가 붙은 이동으로 온다.
+pub fn is_tab_action(url: &str) -> bool {
+    url.split_once('#').is_some_and(|(_, tag)| !tag.is_empty())
 }
 
 /// 같은 세션의 자동 수행 사이 최소 간격.
@@ -207,9 +237,14 @@ pub struct SyncState {
     pub failed: Option<String>,
     /// 턴 끝 줄(`result`)을 원문 구독이 방금 반영했다 — 다음 [`crate::SupervisorPlugin::run_pending_syncs`] 가 판정하고 거둔다.
     pub result_seen: bool,
-    /// 마지막 턴 끝(`result`)을 본 시각 — 쉰 시간을 여기서 잰다. plugin 이 다시 뜨면 비어 있어 다음
-    /// 턴 끝까지는 유휴 현행화를 안 한다.
+    /// 캐시 시계 — 마지막 턴 끝(`result`)을 본 시각. API 를 부른 턴만 민다. plugin 이 다시 뜨면 비어
+    /// 있어 다음 턴 끝까지는 유휴 현행화를 안 한다.
     pub last_result: Option<Instant>,
+    /// 휴식 시계 — 사람이 마지막으로 이 세션에 손댄 시각(턴 · 탭 조작 · 세션을 겨눈 명령). 자동 현행화
+    /// 턴은 밀지 않는다. 비었으면 캐시 시계를 쓴다([`rest_since`]).
+    pub last_activity: Option<Instant>,
+    /// 이번 쉼에서 회수를 이미 시도했다 — 실패한 회수를 2초마다 되풀이하지 않는다. 휴식 시계가 밀리면 풀린다.
+    pub release_spent: bool,
     /// 이번 쉼에서 유휴 현행화를 이미 시작했다 — 사용자가 다음 말을 보내야(`begin_turn`) 풀린다.
     /// compact 뒤에도 기준을 넘는 바닥값 세션이 4분마다 되풀이하지 않게 한다.
     pub idle_spent: bool,
@@ -239,6 +274,8 @@ impl Default for SyncState {
             failed: None,
             result_seen: false,
             last_result: None,
+            last_activity: None,
+            release_spent: false,
             idle_spent: false,
             urgent: false,
             reclaimed: false,
@@ -259,6 +296,12 @@ impl SyncState {
     pub fn running(&self) -> bool {
         self.phase != Phase::Idle
     }
+
+    /// 휴식 시계를 민다 — 사람이 세션에 손댔다. 새 쉼이므로 회수 시도도 다시 연다.
+    pub fn touch(&mut self, now: Instant) {
+        self.last_activity = Some(now);
+        self.release_spent = false;
+    }
 }
 
 /// 설정 묶음 — 사용자가 안 건드린 칸(호스트가 `null`)·빈 칸은 기본값이다.
@@ -270,6 +313,8 @@ pub struct Knobs {
     pub idle_tokens: f64,
     /// 쉰 세션의 claude 를 내린다(유휴 회수).
     pub reclaim: bool,
+    /// 프로필별 `cache_ttl` — 탭이 캐시 종류를 아직 못 봤을 때 [`idle_wait`] 가 쓴다.
+    pub cache_ttl: std::collections::BTreeMap<String, crate::agents::CacheTtl>,
     pub prompt: String,
     pub compact: String,
 }
@@ -335,6 +380,25 @@ pub fn read_knobs<H: HostCall>(host: &H) -> Knobs {
             .unwrap_or(DEFAULT_RECLAIM),
         prompt: text_or(host, PROMPT_KEY, &default_sync_prompt()),
         compact: text_or(host, COMPACT_KEY, &default_compact_prompt()),
+        cache_ttl: profile_cache_ttl(),
+    }
+}
+
+/// 프로필 폴더에서 `cache_ttl` 을 밝힌 프로필만 모은다 — 설정과 같은 수명([`KNOBS_TTL`])으로 다시 읽는다.
+fn profile_cache_ttl() -> std::collections::BTreeMap<String, crate::agents::CacheTtl> {
+    let dir = crate::agents::default_dir();
+    crate::agents::load(dir.as_deref())
+        .into_iter()
+        .filter_map(|p| p.cache_ttl.map(|t| (p.name, t)))
+        .collect()
+}
+
+impl Knobs {
+    /// 탭의 프로필이 밝힌 캐시 수명.
+    pub fn ttl_of(&self, c: &Convo) -> Option<crate::agents::CacheTtl> {
+        self.cache_ttl
+            .get(crate::rate_block::profile_of(c))
+            .copied()
     }
 }
 
@@ -528,26 +592,52 @@ pub fn ready_for_auto(c: &Convo, busy: bool, now: Instant) -> bool {
         && c.session_id.is_some()
 }
 
-/// 쉬는 탭을 회수 전에 현행화할 때인가 — 한가하고, [`idle_wait`] 만큼 쉬었고, 이번 쉼에 아직 안
-/// 했고, 컨텍스트가 기준(`min_tokens`, 0 = 끔) 이상일 때. 기준은 넘는 순간이 아니라 **지금 값**으로
+/// 쉬는 탭을 회수 전에 현행화할 때인가 — 한가하고, 캐시 시계가 [`idle_wait`] 를 넘었고, 이번 쉼에 아직
+/// 안 했고, 컨텍스트가 기준(`min_tokens`, 0 = 끔) 이상일 때. 기준은 넘는 순간이 아니라 **지금 값**으로
 /// 본다 — 쉬는 동안에는 점유가 안 바뀐다. 비율이 아니라 토큰 수인 것은 분당 입력 한도(429)가 절대
 /// 토큰으로 걸리기 때문이다(ADR-0377).
-pub fn ready_for_idle(c: &Convo, busy: bool, now: Instant, min_tokens: f64) -> bool {
+pub fn ready_for_idle(
+    c: &Convo,
+    busy: bool,
+    now: Instant,
+    min_tokens: f64,
+    ttl: Option<crate::agents::CacheTtl>,
+) -> bool {
     min_tokens > 0.0
-        && rested(c, busy, now)
+        && !c.sync.idle_spent
+        && settled(c, busy)
+        && elapsed(c.sync.last_result, now, idle_wait(&c.usage, ttl))
         && c.usage.context_used.is_some_and(|n| n as f64 >= min_tokens)
 }
 
-/// 한가하고 [`idle_wait`] 만큼 쉬었고 이번 쉼에 아직 손대지 않았다 — 크기는 안 본다.
-fn rested(c: &Convo, busy: bool, now: Instant) -> bool {
-    !c.sync.idle_spent && settled(c, busy) && waited(c, now)
+/// 휴식 시계의 기점 — 사람이 손댄 시각, 없으면(plugin 재기동 뒤 첫 턴 끝 전) 캐시 시계.
+pub fn rest_since(c: &Convo) -> Option<Instant> {
+    c.sync.last_activity.or(c.sync.last_result)
 }
 
-/// 쉰 시간이 [`idle_wait`] 를 넘었다.
-fn waited(c: &Convo, now: Instant) -> bool {
-    c.sync
-        .last_result
-        .is_some_and(|t| now.saturating_duration_since(t) >= idle_wait(&c.usage))
+/// 회수할 때인가 — 한가하고, 휴식 시계가 [`idle_wait`] 를 넘었고, 이번 쉼에 아직 시도하지 않았다.
+pub fn ready_for_release(
+    c: &Convo,
+    busy: bool,
+    now: Instant,
+    ttl: Option<crate::agents::CacheTtl>,
+) -> bool {
+    !c.sync.release_spent
+        && settled(c, busy)
+        && elapsed(rest_since(c), now, idle_wait(&c.usage, ttl))
+}
+
+/// 기점에서 `wait` 이상 지났다 — 기점이 없으면 아니다.
+fn elapsed(since: Option<Instant>, now: Instant, wait: Duration) -> bool {
+    since.is_some_and(|t| now.saturating_duration_since(t) >= wait)
+}
+
+/// 판정 후보인가 — 설정을 읽기 전에 거른다. 프로필 수명을 안 보므로 [`idle_wait`] 의 아래 끝(관측값
+/// 또는 5분)으로 본다 — 프로필은 기한을 늘리기만 한다.
+fn candidate(c: &Convo, now: Instant) -> bool {
+    let floor = idle_wait(&c.usage, None);
+    (!c.sync.idle_spent && elapsed(c.sync.last_result, now, floor))
+        || (!c.sync.release_spent && elapsed(rest_since(c), now, floor))
 }
 
 /// 손댈 것이 없다 — 턴 · 현행화 · 비우기 · 대기열 · 물음이 없고 아직 회수되지 않았다. 회수 직전에도
@@ -572,15 +662,25 @@ pub enum IdleStep {
     Release,
 }
 
-/// 쉰 탭 하나의 할 일 — 현행화는 회수와 무관하게 기준으로 열고, 회수는 설정이 켜졌을 때만 한다.
+/// 쉰 탭 하나의 할 일 — 현행화는 회수와 무관하게 캐시 시계로 열고, 회수는 설정이 켜졌을 때 휴식
+/// 시계로 한다. 휴식 시계는 캐시 시계보다 늦거나 같으므로 회수할 때는 현행화 판정이 이미 났다.
 pub fn idle_step(c: &Convo, busy: bool, now: Instant, k: &Knobs) -> IdleStep {
-    if ready_for_idle(c, busy, now, k.idle_tokens) {
+    let ttl = k.ttl_of(c);
+    if ready_for_idle(c, busy, now, k.idle_tokens, ttl) {
         IdleStep::Sync
-    } else if k.reclaim && rested(c, busy, now) {
+    } else if k.reclaim && !sync_owed(c, k.idle_tokens) && ready_for_release(c, busy, now, ttl) {
         IdleStep::Release
     } else {
         IdleStep::Nothing
     }
+}
+
+/// 이번 쉼에 아직 안 한 유휴 현행화가 남았다 — 그 전에는 내리지 않는다(캐시 시계가 아직이거나 429 로
+/// 미뤄진 경우).
+fn sync_owed(c: &Convo, min_tokens: f64) -> bool {
+    min_tokens > 0.0
+        && !c.sync.idle_spent
+        && c.usage.context_used.is_some_and(|n| n as f64 >= min_tokens)
 }
 
 /// 지금 이 탭에서 할 다음 일.
@@ -733,6 +833,10 @@ impl crate::SupervisorPlugin {
             c.cache.skip_next = true;
         }
         c.sync.last_result = Some(now);
+        // 자동 현행화 · compact 턴은 사람이 쉬는 동안 돈 것이다 — 휴식 시계는 그대로 둔다.
+        if !c.sync.running() {
+            c.sync.touch(now);
+        }
         let on = if knobs.turn_tokens > 0.0 { 100.0 } else { 0.0 };
         judge(
             &mut c.sync,
@@ -848,11 +952,7 @@ impl crate::SupervisorPlugin {
     /// 자리라서).
     fn run_idle_syncs(&mut self, host: &HostHandle) {
         let now = Instant::now();
-        if !self
-            .convos
-            .values()
-            .any(|c| !c.sync.idle_spent && waited(c, now))
-        {
+        if !self.convos.values().any(|c| candidate(c, now)) {
             return;
         }
         let knobs = self.knobs.get(&SdkHost(host), Instant::now());
@@ -880,7 +980,11 @@ impl crate::SupervisorPlugin {
             }
             // 시작이 거절돼도 이번 쉼에는 다시 안 쏜다 — 2초마다 같은 거절을 되풀이하지 않게.
             if let Some(c) = self.convos.get_mut(&sid) {
-                c.sync.idle_spent = true;
+                if step == IdleStep::Sync {
+                    c.sync.idle_spent = true;
+                } else {
+                    c.sync.release_spent = true;
+                }
             }
             if step == IdleStep::Sync {
                 match self.start_sync(host, sid, Mode::Idle) {
@@ -896,7 +1000,12 @@ impl crate::SupervisorPlugin {
                     }
                 }
             }
-            if knobs.reclaim {
+            // 현행화를 못 열었으면 회수는 휴식 시계를 따로 본다 — 사람이 방금 손댄 세션은 아직 두고, 그때가
+            // 되면 다음 판정이 회수로 고른다(현행화는 이번 쉼에 썼다).
+            if knobs.reclaim && self.release_due(sid, &knobs, now) {
+                if let Some(c) = self.convos.get_mut(&sid) {
+                    c.sync.release_spent = true;
+                }
                 self.idle_reclaim(host, sid);
             }
         }
@@ -908,7 +1017,14 @@ impl crate::SupervisorPlugin {
     /// 단 그 프로필이 429 로 막혀 있으면 내리지 않는다. 내린 세션은 다음 입력에 컨텍스트 전체를 다시 써서
     /// 차단이 풀리자마자 큰 요청을 낸다.
     fn after_idle_sync(&mut self, host: &HostHandle, sid: u32, mode: Option<Mode>) {
-        if mode != Some(Mode::Idle) || !self.knobs.get(&SdkHost(host), Instant::now()).reclaim {
+        let now = Instant::now();
+        let knobs = self.knobs.get(&SdkHost(host), now);
+        if mode != Some(Mode::Idle) || !knobs.reclaim {
+            return;
+        }
+        // 현행화는 캐시 시계로 열렸다 — 그새 사람이 손댔으면(휴식 시계) 지금은 안 내리고 다음 판정에 맡긴다.
+        if !self.release_due(sid, &knobs, now) {
+            tracing::info!("[agent_session] surface={sid}: 최근 조작이 있어 회수를 미룬다");
             return;
         }
         let profile = self.profile_of(sid).unwrap_or_default();
@@ -919,6 +1035,13 @@ impl crate::SupervisorPlugin {
             return;
         }
         self.idle_reclaim(host, sid);
+    }
+
+    /// 휴식 시계로 회수할 때인가 — 현행화 판정과 무관하게 본다.
+    fn release_due(&self, sid: u32, knobs: &Knobs, now: Instant) -> bool {
+        self.convos
+            .get(&sid)
+            .is_some_and(|c| ready_for_release(c, self.activity.is_busy(c), now, knobs.ttl_of(c)))
     }
 
     /// 탭의 agent 프로필 이름 — 탭이 없으면 `None`.
@@ -1234,7 +1357,7 @@ mod tests {
     fn a_reclaimed_session_gets_no_idle_sync() {
         let mut c = idle_tab(400_000);
         c.sync.reclaimed = true;
-        assert!(!ready_for_idle(&c, false, at(3600), BAR));
+        assert!(!ready_for_idle(&c, false, at(3600), BAR, None));
     }
 
     #[test]
@@ -1509,30 +1632,36 @@ mod tests {
         let after = 240; // 5분 캐시 − 1분
         let c = idle_tab(300_000);
         // 기준 이상 · 4분 쉼 → 연다. 기준은 포함이다(토큰 수, 창 크기와 무관).
-        assert!(ready_for_idle(&c, false, at(after), BAR));
+        assert!(ready_for_idle(&c, false, at(after), BAR, None));
         // 아직 덜 쉬었다.
-        assert!(!ready_for_idle(&c, false, at(after - 1), BAR));
+        assert!(!ready_for_idle(&c, false, at(after - 1), BAR, None));
         // 기준 아래.
-        assert!(!ready_for_idle(&idle_tab(299_999), false, at(after), BAR));
+        assert!(!ready_for_idle(
+            &idle_tab(299_999),
+            false,
+            at(after),
+            BAR,
+            None
+        ));
         // 끔 · 바쁨.
-        assert!(!ready_for_idle(&c, false, at(after), 0.0));
-        assert!(!ready_for_idle(&c, true, at(after), BAR));
+        assert!(!ready_for_idle(&c, false, at(after), 0.0, None));
+        assert!(!ready_for_idle(&c, true, at(after), BAR, None));
         // 이번 쉼에 이미 했다 — 바닥값 세션이 되풀이하지 않는다.
         let mut spent = idle_tab(900_000);
         spent.sync.idle_spent = true;
-        assert!(!ready_for_idle(&spent, false, at(after * 3), BAR));
+        assert!(!ready_for_idle(&spent, false, at(after * 3), BAR, None));
         // 턴 끝을 본 적이 없다(plugin 이 막 다시 떴다).
         let mut fresh = idle_tab(900_000);
         fresh.sync.last_result = None;
-        assert!(!ready_for_idle(&fresh, false, at(after * 3), BAR));
+        assert!(!ready_for_idle(&fresh, false, at(after * 3), BAR, None));
         // 현행화가 이미 도는 중.
         let mut running = idle_tab(900_000);
         running.sync.phase = Phase::Compacting { mode: Mode::Idle };
-        assert!(!ready_for_idle(&running, false, at(after), BAR));
+        assert!(!ready_for_idle(&running, false, at(after), BAR, None));
     }
 
     /// 쉰 탭은 기준 이상이면 현행화(회수는 그 뒤), 미만이면 회수가 켜졌을 때만 바로 내린다. 덜 쉬었거나
-    /// 할 일이 남은 탭 · 이미 손댄 탭 · 이미 회수된 탭은 건드리지 않는다.
+    /// 할 일이 남은 탭 · 회수를 이미 시도한 탭 · 이미 회수된 탭은 건드리지 않는다.
     #[test]
     fn a_rested_tab_is_synced_over_the_bar_and_released_under_it() {
         let after = 240;
@@ -1542,6 +1671,7 @@ mod tests {
             reclaim: true,
             prompt: String::new(),
             compact: String::new(),
+            cache_ttl: Default::default(),
         };
         let off = Knobs {
             reclaim: false,
@@ -1583,8 +1713,12 @@ mod tests {
         asking.queued.push("next".into());
         assert_eq!(idle_step(&asking, false, at(after), &on), IdleStep::Nothing);
         let mut spent = idle_tab(10);
-        spent.sync.idle_spent = true;
+        spent.sync.release_spent = true;
         assert_eq!(idle_step(&spent, false, at(after), &on), IdleStep::Nothing);
+        // 현행화를 쓴 쉼도 회수는 따로 한다 — 회수 표지는 `release_spent` 다.
+        let mut synced = idle_tab(300_000);
+        synced.sync.idle_spent = true;
+        assert_eq!(idle_step(&synced, false, at(after), &on), IdleStep::Release);
         let mut gone = idle_tab(10);
         gone.sync.reclaimed = true;
         assert_eq!(idle_step(&gone, false, at(after), &on), IdleStep::Nothing);
@@ -1670,18 +1804,141 @@ mod tests {
     fn a_one_hour_cache_waits_until_a_minute_before_it_expires() {
         let mut c = idle_tab(400_000);
         c.usage.cache_1h = Some(true);
-        assert_eq!(idle_wait(&c.usage), Duration::from_secs(3540));
-        assert!(!ready_for_idle(&c, false, at(240), BAR));
-        assert!(!ready_for_idle(&c, false, at(3539), BAR));
-        assert!(ready_for_idle(&c, false, at(3540), BAR));
+        assert_eq!(idle_wait(&c.usage, None), Duration::from_secs(3540));
+        assert!(!ready_for_idle(&c, false, at(240), BAR, None));
+        assert!(!ready_for_idle(&c, false, at(3539), BAR, None));
+        assert!(ready_for_idle(&c, false, at(3540), BAR, None));
         c.usage.cache_1h = Some(false);
-        assert_eq!(idle_wait(&c.usage), Duration::from_secs(240));
+        assert_eq!(idle_wait(&c.usage, None), Duration::from_secs(240));
         c.usage.cache_1h = None;
         assert_eq!(
-            idle_wait(&c.usage),
+            idle_wait(&c.usage, None),
             Duration::from_secs(240),
             "모르면 5분으로 본다"
         );
+    }
+
+    /// 관측이 없을 때만 프로필 수명을 쓴다 — 관측한 5분(강등)은 프로필 1시간보다 앞선다.
+    #[test]
+    fn the_profile_ttl_fills_in_only_when_the_tab_has_not_seen_the_cache() {
+        use crate::agents::CacheTtl;
+        let mut c = idle_tab(10);
+        c.usage.cache_1h = None;
+        assert_eq!(
+            idle_wait(&c.usage, Some(CacheTtl::OneHour)),
+            Duration::from_secs(3540)
+        );
+        assert_eq!(
+            idle_wait(&c.usage, Some(CacheTtl::FiveMin)),
+            Duration::from_secs(240)
+        );
+        c.usage.cache_1h = Some(false);
+        assert_eq!(
+            idle_wait(&c.usage, Some(CacheTtl::OneHour)),
+            Duration::from_secs(240),
+            "관측한 강등을 프로필이 덮었다"
+        );
+        c.usage.cache_1h = Some(true);
+        assert_eq!(
+            idle_wait(&c.usage, Some(CacheTtl::FiveMin)),
+            Duration::from_secs(3540)
+        );
+        // 판정도 탭의 프로필 이름으로 수명을 찾는다.
+        let mut k = read_knobs_for_test();
+        c.usage.cache_1h = None;
+        c.agent_name = Some("dev".into());
+        k.cache_ttl.insert("dev".into(), CacheTtl::OneHour);
+        assert_eq!(idle_step(&c, false, at(240), &k), IdleStep::Nothing);
+        assert_eq!(idle_step(&c, false, at(3540), &k), IdleStep::Release);
+    }
+
+    fn read_knobs_for_test() -> Knobs {
+        Knobs {
+            turn_tokens: 0.0,
+            idle_tokens: BAR,
+            reclaim: true,
+            prompt: String::new(),
+            compact: String::new(),
+            cache_ttl: Default::default(),
+        }
+    }
+
+    /// 명령은 휴식 시계만 민다 — 현행화는 캐시 시계대로 열리고, 회수는 마지막 조작에서 다시 잰다.
+    #[test]
+    fn a_command_delays_the_release_but_not_the_cache_sync() {
+        let k = read_knobs_for_test();
+        // 기준 이상: 캐시 시계(0초) 기준 240초에 현행화가 열린다 — 200초의 조작과 무관하다.
+        let mut big = idle_tab(300_000);
+        big.sync.touch(at(200));
+        assert_eq!(idle_step(&big, false, at(240), &k), IdleStep::Sync);
+        // 현행화를 썼다 — 회수는 휴식 시계(200초 + 240초)가 차야 한다.
+        big.sync.idle_spent = true;
+        assert_eq!(idle_step(&big, false, at(300), &k), IdleStep::Nothing);
+        assert_eq!(idle_step(&big, false, at(440), &k), IdleStep::Release);
+        // 기준 미만: 회수만 — 역시 휴식 시계를 본다.
+        let mut small = idle_tab(10);
+        small.sync.touch(at(200));
+        assert_eq!(idle_step(&small, false, at(240), &k), IdleStep::Nothing);
+        assert_eq!(idle_step(&small, false, at(440), &k), IdleStep::Release);
+        // 시도한 회수는 되풀이하지 않고, 다음 조작이 다시 연다.
+        small.sync.release_spent = true;
+        assert_eq!(idle_step(&small, false, at(900), &k), IdleStep::Nothing);
+        small.sync.touch(at(900));
+        assert!(!small.sync.release_spent);
+        assert_eq!(idle_step(&small, false, at(1140), &k), IdleStep::Release);
+    }
+
+    /// 현행화가 남은 세션은 회수보다 현행화가 먼저다 — 429 로 미뤄진 동안 내리면 정리 없이 내린다.
+    #[test]
+    fn an_owed_sync_holds_the_release() {
+        let k = read_knobs_for_test();
+        let c = idle_tab(300_000);
+        assert!(sync_owed(&c, k.idle_tokens));
+        assert_eq!(idle_step(&c, false, at(240), &k), IdleStep::Sync);
+        assert!(!sync_owed(&c, 0.0));
+    }
+
+    /// 턴 끝은 사람이 연 턴만 휴식 시계를 민다 — 자동 현행화 턴은 캐시 시계만 민다.
+    #[test]
+    fn only_a_person_turn_end_moves_the_rest_clock() {
+        let body = |name: &str| {
+            let src = include_str!("sync_compact.rs");
+            let at = src.find(name).expect("함수가 없다");
+            src[at..]
+                .split("\n    }\n")
+                .next()
+                .unwrap_or("")
+                .to_string()
+        };
+        let judge = body("fn judge_after_result(");
+        assert!(judge.contains("if !c.sync.running() {"));
+        assert!(judge.contains("c.sync.touch(now);"));
+        assert!(
+            judge.find("c.sync.last_result = Some(now);") < judge.find("c.sync.touch(now);"),
+            "캐시 시계를 안 민다"
+        );
+    }
+
+    /// 비우기는 판정을 처음부터 다시 하되 휴식 시계는 민다 — 캐시 시계는 비어 유휴 현행화가 안 열린다.
+    #[test]
+    fn a_clear_restarts_the_judgement_and_moves_only_the_rest_clock() {
+        let mut c = idle_tab(300_000);
+        c.sync.idle_spent = true;
+        crate::clear::reset(&mut c);
+        assert!(c.sync.last_result.is_none());
+        assert!(c.sync.last_activity.is_some());
+        assert!(!c.sync.idle_spent);
+        assert!(!c.sync.release_spent);
+    }
+
+    #[test]
+    fn tab_actions_are_tagged_navigations() {
+        assert!(is_tab_action("about:blank#agent-send=1&t=hi"));
+        assert!(is_tab_action("about:blank#agent-copy-cwd=1"));
+        assert!(!is_tab_action("about:blank"));
+        assert!(!is_tab_action("about:blank#"));
+        assert!(TOUCHING_METHODS.contains(&"agent_session.add_dir"));
+        assert!(!TOUCHING_METHODS.contains(&"agent_session.sleep"));
     }
 
     /// 사람이 다음 말을 보내면 새 쉼이다 — 다시 열린다. 현행화 턴 자신은 풀지 않는다.
@@ -1890,13 +2147,15 @@ mod tests {
             &idle_tab(900_000),
             false,
             at(240),
-            on(true, false).idle_tokens
+            on(true, false).idle_tokens,
+            None
         ));
         assert!(ready_for_idle(
             &idle_tab(900_000),
             false,
             at(240),
-            on(true, true).idle_tokens
+            on(true, true).idle_tokens,
+            None
         ));
     }
 

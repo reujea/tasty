@@ -860,6 +860,13 @@ impl Plugin for SupervisorPlugin {
         let Some(host) = self.host.clone() else {
             return;
         };
+        // 탭 조작(보내기 · 중지 · 비우기 · 폴더 · 응답 …)은 `#` 꼬리표로 온다 — 사람이 손댄 것이니 휴식
+        // 시계를 민다. 우리가 부른 적재는 꼬리표가 없다.
+        if sync_compact::is_tab_action(&ctx.url)
+            && let Some(c) = self.convos.get_mut(&sid)
+        {
+            c.sync.touch(std::time::Instant::now());
+        }
 
         // **다시 싣기를 여기서 가르지 않는다**(0.1.54 · 0.1.50 되돌림).
         //
@@ -1127,6 +1134,13 @@ impl Plugin for SupervisorPlugin {
         let sup = supervisor::LocalSupervisor::new();
         // 호스트도 **경계 하나로** 본다 — 여기서 한 번만 감싼다.
         let host = SdkHost(&host);
+        // 세션을 겨눈 명령은 휴식 시계를 민다 — 회수 기한만 늦추고 캐시 시계는 안 건드린다.
+        if sync_compact::TOUCHING_METHODS.contains(&method.as_str())
+            && let Ok(sid) = require_surface(&params)
+            && let Some(c) = self.convos.get_mut(&sid)
+        {
+            c.sync.touch(std::time::Instant::now());
+        }
         match method.as_str() {
             "agent_session.list" => handle_list(&sup),
             "agent_session.link" => {

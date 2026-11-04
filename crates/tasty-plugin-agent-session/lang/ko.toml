@@ -338,7 +338,7 @@ description = "agent 프로필 목록. 프로필 하나는 plugin 프로필 폴�
 description = "agent 프로필 하나를 JSON 으로 보인다."
 
 [sup.cli.sub.profile-set]
-description = "agent 프로필을 만들거나 통째로 바꾼다. 칸: agent_type(claude · pi) · command · cwd · env · model · permission_mode · settings · add_dirs · args. 이미 도는 세션은 시작할 때의 프로필을 그대로 쓴다."
+description = "agent 프로필을 만들거나 통째로 바꾼다. 칸: agent_type(claude · pi) · command · cwd · env · model · permission_mode · settings · add_dirs · args · cache_ttl(5m · 1h). 이미 도는 세션은 시작할 때의 프로필을 그대로 쓴다."
 
 [sup.cli.sub.profile-remove]
 description = "agent 프로필 파일을 지운다. 그 프로필로 띄운 세션은 계속 돌지만, 같은 이름의 프로필이 다시 생기기 전에는 재개할 수 없다."
@@ -504,6 +504,7 @@ bad_json = "프로필 본문이 JSON이 아닙니다: {}"
 not_object = "프로필 {}은(는) JSON 객체여야 합니다"
 bad_name = "이름이 올바르지 않습니다: {} (영문 · 숫자 · - _ . 만 쓸 수 있습니다)"
 remove_failed = "{} 에이전트를 삭제하지 못했습니다: {}"
+bad_cache_ttl = "캐시 수명은 5m 또는 1h 입니다: {}"
 
 [sup.prompt]
 denied = "사용자가 거절했다"

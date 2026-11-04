@@ -78,6 +78,8 @@ pub fn reset(c: &mut Convo) {
     c.subs.forget();
     // 대화가 새로 시작됐다 — 현행화 판정도 처음부터(진행 중이던 것은 비우기가 끊었다).
     c.sync = Default::default();
+    // 비우기도 사람이 한 조작이다 — 휴식 시계만 민다. 캐시 시계는 비어 다음 턴 끝까지 유휴 현행화를 안 한다.
+    c.sync.touch(std::time::Instant::now());
 }
 
 /// 비우기 단추 — 입력 폼의 중지 단추 옆에 둔다.

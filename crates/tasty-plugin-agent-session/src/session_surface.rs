@@ -1181,6 +1181,7 @@ pub fn begin_turn(convo: &mut Convo, text: &str) -> usize {
     // 자신은 진행 중(`running`)이라 풀지 않는다.
     if !convo.sync.running() {
         convo.sync.idle_spent = false;
+        convo.sync.touch(std::time::Instant::now());
     }
     // 새 말이 나간다 — 429 재전송 예약은 버린다(사람이 직접 다시 보냈을 수 있다). 재전송 자신은
     // 예약을 꺼낸 뒤 여기 오므로 상관없다.

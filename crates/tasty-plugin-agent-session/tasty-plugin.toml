@@ -1,7 +1,7 @@
 manifest_version = 1
 id = "com.tasty.agent-session"
 name = "Agent Session"
-version = "0.1.17"
+version = "0.1.18"
 description = "Chat tabs that run Claude Code (stream-json) or pi (rpc) sessions, started from agent profiles and role folders"
 api_version = "1"
 
@@ -355,7 +355,7 @@ subcommands = [
     { name = "sync", ipc_method = "agent_session.sync", args = "no_args", description = "Bring every linked tab's attention highlight in line with what its session is actually doing.", description_i18n_key = "sup.cli.sub.sync.description" },
     { name = "profile-list", ipc_method = "agent_session.profile_list", args = "no_args", description = "List agent profiles. Each profile is one JSON file in the plugin's profiles folder; with no files, a built-in profile named claude is offered.", description_i18n_key = "sup.cli.sub.profile-list.description" },
     { name = "profile-show", ipc_method = "agent_session.profile_show", args = "profile_args", description = "Show one agent profile as JSON.", description_i18n_key = "sup.cli.sub.profile-show.description" },
-    { name = "profile-set", ipc_method = "agent_session.profile_set", args = "profile_set_args", description = "Create or replace an agent profile. Fields: agent_type (claude or pi), command, cwd, env, model, permission_mode, settings, add_dirs, args. Sessions already running keep the profile they started with.", description_i18n_key = "sup.cli.sub.profile-set.description" },
+    { name = "profile-set", ipc_method = "agent_session.profile_set", args = "profile_set_args", description = "Create or replace an agent profile. Fields: agent_type (claude or pi), command, cwd, env, model, permission_mode, settings, add_dirs, args, cache_ttl (5m or 1h). Sessions already running keep the profile they started with.", description_i18n_key = "sup.cli.sub.profile-set.description" },
     { name = "profile-remove", ipc_method = "agent_session.profile_remove", args = "profile_args", description = "Delete an agent profile file. Sessions started from it keep running, but cannot resume until a profile of that name exists again.", description_i18n_key = "sup.cli.sub.profile-remove.description" },
     { name = "role-list", ipc_method = "agent_session.role_list", args = "no_args", description = "List role folders. A role is a folder with a CLAUDE.md; pick several when starting a session and their guidance is added (claude: --add-dir, pi: system prompt).", description_i18n_key = "sup.cli.sub.role-list.description" },
     { name = "role-add", ipc_method = "agent_session.role_add", args = "role_add_args", description = "Register a role folder under a name, or point an existing name at another folder.", description_i18n_key = "sup.cli.sub.role-add.description" },

@@ -6425,7 +6425,7 @@ dependencies = [
 
 [[package]]
 name = "tasty-plugin-agent-session"
-version = "0.1.17"
+version = "0.1.18"
 dependencies = [
  "serde_json",
  "tasty-plugin-agent-common",

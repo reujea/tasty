@@ -13,13 +13,17 @@
 //!   "permission_mode": "acceptEdits",
 //!   "settings": { "includeCoAuthoredBy": false },
 //!   "add_dirs": ["/shared"],
-//!   "args": []
+//!   "args": [],
+//!   "cache_ttl": "1h"
 //! }
 //! ```
 //!
 //! `agent_type` 은 [`AGENT_TYPES`] 중 하나다(`claude` · `pi`). 옛 파일의 `kind` 도 같은 칸으로 읽는다.
 //! `command` 를 비우면 종류 이름(`claude` · `pi`)을 띄운다. pi 프로필은 보통 `env` 에
 //! `PI_CODING_AGENT_DIR`(pi 설정 폴더)를 둔다. `permission_mode` · `settings` · `add_dirs` 는 claude 만 쓴다.
+//!
+//! `cache_ttl`(`5m` · `1h`)은 그 프로필 세션의 프롬프트 캐시 수명이다. 탭이 턴에서 캐시 종류를 아직
+//! 못 본 때(비우기 직후 · plugin 재기동 직후) 유휴 판정이 이 값을 쓴다 — 관측한 값이 늘 먼저다.
 //!
 //! 폴더가 비었으면 [`DEFAULT_NAME`] 하나를 낸다 — 설정 없이도 `claude` 를 띄울 수 있어야 한다.
 //! 목록은 이름 순이다.
@@ -57,6 +61,36 @@ pub struct AgentProfile {
     pub add_dirs: Vec<String>,
     /// 맨 뒤에 붙일 인자.
     pub args: Vec<String>,
+    /// 프롬프트 캐시 수명 — 탭이 아직 관측하지 못한 때 유휴 판정이 쓴다.
+    pub cache_ttl: Option<CacheTtl>,
+}
+
+/// 프로필이 밝힌 프롬프트 캐시 수명.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CacheTtl {
+    FiveMin,
+    OneHour,
+}
+
+impl CacheTtl {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "5m" => Some(Self::FiveMin),
+            "1h" => Some(Self::OneHour),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FiveMin => "5m",
+            Self::OneHour => "1h",
+        }
+    }
+
+    pub fn is_1h(self) -> bool {
+        self == Self::OneHour
+    }
 }
 
 impl AgentProfile {
@@ -96,6 +130,13 @@ impl AgentProfile {
                     .collect()
             })
             .unwrap_or_default();
+        let cache_ttl = match s("cache_ttl") {
+            None => None,
+            Some(t) => Some(
+                CacheTtl::parse(&t)
+                    .ok_or_else(|| crate::i18n::t1("sup.profile.bad_cache_ttl", &t))?,
+            ),
+        };
         let kind = s("agent_type")
             .or_else(|| s("kind"))
             .unwrap_or_else(|| "claude".into());
@@ -112,6 +153,7 @@ impl AgentProfile {
             settings: obj.get("settings").filter(|v| !v.is_null()).cloned(),
             add_dirs: list("add_dirs"),
             args: list("args"),
+            cache_ttl,
         })
     }
 
@@ -139,6 +181,9 @@ impl AgentProfile {
         }
         if !self.args.is_empty() {
             o.insert("args".into(), json!(self.args));
+        }
+        if let Some(t) = self.cache_ttl {
+            o.insert("cache_ttl".into(), json!(t.as_str()));
         }
         v
     }
@@ -248,6 +293,23 @@ mod tests {
         ));
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn the_cache_ttl_round_trips_and_rejects_other_values() {
+        let got = AgentProfile::from_json("dev", &json!({ "cache_ttl": "1h" })).unwrap();
+        assert_eq!(got.cache_ttl, Some(CacheTtl::OneHour));
+        assert_eq!(got.to_json()["cache_ttl"], "1h");
+        let none = AgentProfile::from_json("dev", &json!({})).unwrap();
+        assert_eq!(none.cache_ttl, None);
+        assert!(none.to_json().get("cache_ttl").is_none());
+        assert!(AgentProfile::from_json("dev", &json!({ "cache_ttl": "2h" })).is_err());
+        // 저장한 파일을 다시 읽어도 같다.
+        let dir = tmp("ttl");
+        save(&dir, &got).unwrap();
+        let back = load(Some(&dir));
+        assert_eq!(back[0].cache_ttl, Some(CacheTtl::OneHour));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

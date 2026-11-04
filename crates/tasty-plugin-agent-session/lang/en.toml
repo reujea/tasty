@@ -340,7 +340,7 @@ description = "List agent profiles. Each profile is one JSON file in the plugin'
 description = "Show one agent profile as JSON."
 
 [sup.cli.sub.profile-set]
-description = "Create or replace an agent profile. Fields: agent_type (claude or pi), command, cwd, env, model, permission_mode, settings, add_dirs, args. Sessions already running keep the profile they started with."
+description = "Create or replace an agent profile. Fields: agent_type (claude or pi), command, cwd, env, model, permission_mode, settings, add_dirs, args, cache_ttl (5m or 1h). Sessions already running keep the profile they started with."
 
 [sup.cli.sub.profile-remove]
 description = "Delete an agent profile file. Sessions started from it keep running, but cannot resume until a profile of that name exists again."
@@ -506,6 +506,7 @@ bad_json = "The profile body is not valid JSON: {}"
 not_object = "Profile {} must be a JSON object"
 bad_name = "Invalid profile name: {} (letters, digits, - _ . only)"
 remove_failed = "Could not remove profile {}: {}"
+bad_cache_ttl = "cache_ttl must be 5m or 1h: {}"
 
 [sup.prompt]
 denied = "The user denied this"

@@ -338,7 +338,7 @@ description = "エージェントプロファイルの一覧。プロファイ�
 description = "エージェントプロファイル 1 つを JSON で表示する。"
 
 [sup.cli.sub.profile-set]
-description = "エージェントプロファイルを作成または置き換える。項目: agent_type(claude・pi)・command・cwd・env・model・permission_mode・settings・add_dirs・args。実行中のセッションは開始時のプロファイルのまま。"
+description = "エージェントプロファイルを作成または置き換える。項目: agent_type(claude・pi)・command・cwd・env・model・permission_mode・settings・add_dirs・args・cache_ttl(5m・1h)。実行中のセッションは開始時のプロファイルのまま。"
 
 [sup.cli.sub.profile-remove]
 description = "エージェントプロファイルのファイルを削除する。そのプロファイルで起動したセッションは動き続けるが、同名のプロファイルが再び存在するまで再開できない。"
@@ -504,6 +504,7 @@ bad_json = "プロファイル本文が JSON ではありません: {}"
 not_object = "プロファイル {} は JSON オブジェクトである必要があります"
 bad_name = "プロファイル名が不正です: {} (英数字と - _ . のみ)"
 remove_failed = "プロファイル {} を削除できません: {}"
+bad_cache_ttl = "cache_ttl は 5m か 1h です: {}"
 
 [sup.prompt]
 denied = "ユーザーが拒否しました"
