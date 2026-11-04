@@ -272,6 +272,8 @@ pub struct Convo {
     pub last_stall: Option<std::time::Instant>,
     /// 현행화 → compact 진행 · 자동 수행 판정(`sync_compact`). 저장하지 않는다.
     pub sync: crate::sync_compact::SyncState,
+    /// 메모리 절약 — 다시 실을 때 되살릴 화면 상태(`view_state`).
+    pub view: crate::view_state::ViewState,
     /// 분당 한도(429)로 막힌 턴의 재전송 예약(`retry_429`). 저장하지 않는다.
     pub retry: crate::retry_429::State,
     /// 프롬프트 캐시 재작성 감지(`cache_watch`, ADR-0380). 저장하지 않는다.
@@ -797,7 +799,7 @@ pub fn render(convo: &Convo, busy: bool) -> String {
     h.push_str(&format!(
         r##"<form id="f" method="get" action="#">
  <span class="bar">&#x2503;</span><span class="caret">&gt;</span>
- <textarea name="t" id="t" rows="1" autofocus autocomplete="off" placeholder="{ph}"></textarea>
+ <textarea name="t" id="t" rows="1" autofocus autocomplete="off" placeholder="{ph}">{draft}</textarea>
  <input type="hidden" name="{MARK}" value="{nonce}">
  <button type="submit" id="send" title="{send_hint}">{send}</button>{stop_button}{clear_button}
 </form>
@@ -839,7 +841,23 @@ var n = {nonce};
    커서가 **첫 줄**일 때만 ↑ 를, **마지막 줄**일 때만 ↓ 를 가로챈다 — 여러 줄 글 안에서는
    화살표가 줄을 옮겨야 한다. 끝을 지나 내려오면 쓰던 글(`draft`)로 돌아간다. */
 var hist = {hist}, hi = hist.length, draft = '';
-function recall(v){{ t.value=v; autosize(); t.selectionStart=t.selectionEnd=v.length; }}
+function recall(v){{ t.value=v; autosize(); t.selectionStart=t.selectionEnd=v.length; keepView(); }}
+
+/* **메모리 절약**(`view_state`) — 켜져 있으면 가려진 탭의 WebView 가 내려가 입력칸이 사라진다. 쓰던 글을
+   300ms 묶어 plugin 에 보내 두면 다시 실은 문서가 그 글로 입력칸을 채운다. 켜고 끄기는 `view.save`
+   메시지가 이 값을 바꾼다. 보낼 때 비운 칸은 plugin 이 보내기 표식을 보고 비운다. */
+window.__asSaveView = {save};
+var vn = 0, vt = null, kept = t.value;
+function keepView(){{
+  if(!window.__asSaveView)return;
+  clearTimeout(vt);
+  vt = setTimeout(function(){{
+    if(t.value===kept)return;
+    kept = t.value; vn = vn + 1;
+    location.hash='{VIEW}='+vn+'&d='+encodeURIComponent(kept);
+  }}, 300);
+}}
+t.addEventListener('input',keepView);
 t.addEventListener('keydown',function(e){{
   if(e.key!=='ArrowUp'&&e.key!=='ArrowDown')return;
   if(e.shiftKey||e.altKey||e.metaKey||e.ctrlKey)return;
@@ -958,6 +976,7 @@ f.addEventListener('submit',function(e){{
      있다 — 그 말은 plugin 이 쌓았다가 턴이 끝나면 함께 보낸다(`send_queue`). */
   if(hist[hist.length-1]!==v)hist.push(v);
   hi = hist.length; draft = '';
+  clearTimeout(vt); kept = '';
   n = n + 1;
   stage(v, n);
   location.hash='{MARK}='+n+'&t='+encodeURIComponent(v)+(lp?'&{LOOP}':'');
@@ -971,6 +990,9 @@ if(log)log.scrollTop=log.scrollHeight;
         MARK = FRAG_MARK,
         STOP = STOP_MARK,
         nonce = convo.nonce,
+        draft = escape(&convo.view.draft),
+        save = convo.view.save,
+        VIEW = crate::view_state::VIEW_MARK,
         hist = input_history(convo),
         ph = crate::i18n::t("sup.chat.input_placeholder"),
         LOOP = crate::gate::LOOP_FIELD,

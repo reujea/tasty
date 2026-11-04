@@ -16,6 +16,7 @@ const SCRIPT: &str = r#"<script>(function(){
 function byId(i){return document.getElementById(i);}
 var H={
 'activity.show':function(m){var a=byId('act');if(a)a.hidden=!m.show;},
+'view.save':function(m){window.__asSaveView=!!m.on;},
 'note.set':function(m){var n=byId('clearnote');if(!n)return;n.textContent=m.text==null?'':m.text;n.hidden=m.text==null;},
 'queue.settle':function(m){
 var q=byId('queue');
@@ -34,7 +35,7 @@ window.addEventListener('tasty:message',function(e){var m=e.detail;if(!m)return;
 
 /// 이 처리기 표가 받는 메시지 종류 — 대화 로그의 메시지는 페이지 앱(`client`)이 먼저 받는다.
 #[cfg(test)]
-pub const TYPES: &[&str] = &["activity.show", "note.set", "queue.settle"];
+pub const TYPES: &[&str] = &["activity.show", "view.save", "note.set", "queue.settle"];
 
 /// 페이지 앱이 받는 메시지 종류. `queue.settle` 은 둘이 나눠 맡는다(로그 쪽은 앱, 대기열 칸은 처리기).
 #[cfg(test)]

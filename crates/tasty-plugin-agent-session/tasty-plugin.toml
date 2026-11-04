@@ -200,6 +200,16 @@ storage_key = "disk_swap"
 default = false
 group = "history"
 
+# 메모리 절약(`view_state`) — 켜면 호스트가 가려진 대화 탭의 WebView 를 없애고 다시 보일 때 만든다. 저장 키는
+# 호스트가 읽는 이름(`release_hidden_webview`)이다. 기본 끔(`view_state::tests::the_manifest_toggle_matches_the_code`).
+[[contributes.settings_pages.items]]
+kind = "toggle"
+id = "memory_saver"
+label_key = "sup.settings.memory_saver"
+storage_key = "release_hidden_webview"
+default = false
+group = "history"
+
 # 체크리스트 게이트(`gate`, ADR-0371) — 켜고 끄기는 보낼 때 고르므로(Alt+Enter) 스위치가 없다.
 # 터미널 claude 의 continue-checklist 와 같은 상한(`gate::tests::manifest_defaults_match_the_code`).
 [[contributes.settings_pages.items]]

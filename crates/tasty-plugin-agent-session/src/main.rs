@@ -78,6 +78,7 @@ mod traffic;
 mod turn_archive;
 mod turn_time;
 mod usage;
+mod view_state;
 
 /// 자동 sync 주기. 회수 임계(기본 600초)보다 훨씬 촘촘하되, 호출 비용
 /// (~0.10초)이 묻힐 만큼은 길게.
@@ -479,6 +480,8 @@ impl SupervisorPlugin {
         let knobs = self.knobs.get(&SdkHost(&host), std::time::Instant::now());
         // 상태줄의 두 시계 — 휴식 시계는 탭 조작 · 명령으로도 밀리는데 그 자리는 상태줄을 안 그린다.
         self.note_clocks(&host, &knobs);
+        // 메모리 절약 — 열린 문서가 쓰던 글을 보낼지 정한다(`view_state`).
+        self.note_view_saver(&host, knobs.memory_saver);
         let ready: Vec<(u32, String)> = self
             .convos
             .iter_mut()
@@ -657,6 +660,10 @@ impl SupervisorPlugin {
             Vec::new()
         };
         let convo = session_surface::Convo {
+            view: view_state::ViewState {
+                draft: view_state::restore(session.as_deref()),
+                save: false,
+            },
             surface_id,
             usage,
             queued,
@@ -834,6 +841,7 @@ impl Plugin for SupervisorPlugin {
         // 이 탭이 디스크로 옮겨 둔 대화도 함께 거둔다 — 탭이 닫히면 메모리의 대화도 사라진다.
         turn_archive::remove_for(&id);
         send_queue::remove_for(&id);
+        view_state::remove_for(&id);
         match supervisor::LocalSupervisor::new().stop(&id) {
             Ok(()) => tracing::info!("[agent_session] 탭 닫힘 — 세션 {id} 를 재웠다"),
             Err(e) => tracing::warn!("[agent_session] 탭 닫힘 — 세션 {id} 를 못 재웠다: {e}"),
@@ -854,6 +862,10 @@ impl Plugin for SupervisorPlugin {
             if let Some(host) = self.host.clone() {
                 context_menu::open(&SdkHost(&host), ctx.surface_id, req);
             }
+            return;
+        }
+        // 쓰던 글(메모리 절약) — 아래 로그보다 먼저 거둔다. 치는 글이 300ms 마다 로그에 남으면 안 된다.
+        if self.take_view_nav(ctx.surface_id, &ctx.url) {
             return;
         }
         // 이 surface 가 낸 것이 아니면 무시한다 — 다른 링크까지 입력으로 읽으면

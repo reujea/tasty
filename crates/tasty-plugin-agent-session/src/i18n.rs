@@ -201,6 +201,7 @@ mod tests {
         ("hookless.rs", include_str!("hookless.rs")),
         ("i18n.rs", include_str!("i18n.rs")),
         ("idle_clock.rs", include_str!("idle_clock.rs")),
+        ("view_state.rs", include_str!("view_state.rs")),
         ("idle_reclaim.rs", include_str!("idle_reclaim.rs")),
         ("manage.rs", include_str!("manage.rs")),
         ("roles.rs", include_str!("roles.rs")),

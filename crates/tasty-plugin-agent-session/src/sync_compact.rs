@@ -324,6 +324,8 @@ pub struct Knobs {
     pub cache_ttl: std::collections::BTreeMap<String, crate::agents::CacheTtl>,
     /// API 트래픽 조절(`traffic`) — 다시 읽을 때마다 조절기에 건다([`KnobCache::get`]).
     pub traffic: crate::traffic::Limits,
+    /// 메모리 절약(`view_state`) — 가려진 탭의 WebView 를 호스트가 내린다.
+    pub memory_saver: bool,
     pub prompt: String,
     pub compact: String,
 }
@@ -391,6 +393,9 @@ pub fn read_knobs<H: HostCall>(host: &H) -> Knobs {
         compact: text_or(host, COMPACT_KEY, &default_compact_prompt()),
         cache_ttl: profile_cache_ttl(),
         traffic: read_traffic(host),
+        memory_saver: setting(host, crate::view_state::SAVER_KEY)
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
     }
 }
 
@@ -1703,6 +1708,7 @@ mod tests {
             compact: String::new(),
             cache_ttl: Default::default(),
             traffic: Default::default(),
+            memory_saver: false,
         };
         let off = Knobs {
             reclaim: false,
@@ -1891,6 +1897,7 @@ mod tests {
             prompt: String::new(),
             compact: String::new(),
             cache_ttl: Default::default(),
+            memory_saver: false,
             traffic: Default::default(),
         }
     }
@@ -2382,7 +2389,7 @@ mod tests {
                 let n = val.trim_matches('"').chars().count();
                 assert!(n <= 80, "{lang} {key}: {n}자 — 값 칸이 창 밖으로 밀린다");
             }
-            assert_eq!(seen, 19, "{lang}: 라벨 수가 칸 수와 다르다");
+            assert_eq!(seen, 20, "{lang}: 라벨 수가 칸 수와 다르다");
         }
     }
 
