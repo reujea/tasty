@@ -1,6 +1,6 @@
 //! agent-session 대화 탭의 GUI 시험(macOS). 번들 plugin 을 띄워야 해서 `gui_tests` 와 다른 바이너리다 — 번들 사용은
 //! 바이너리 단위로 정한다(`spawn_diag::SUITES_THAT_CALL_BUNDLED_PLUGINS`).
-//! 격리된 디스플레이에서 `cargo test --test agent_session_gui -- --ignored --test-threads=1 a_chat_tab a_surface_divider_drags a_right_click a_project_skill`
+//! 격리된 디스플레이에서 `cargo test --test agent_session_gui -- --ignored --test-threads=1 a_chat_tab a_surface_divider_drags a_right_click a_project_skill an_agent_log`
 //! 로 실행한다. 분할선 시험은 번들 markdown · mdedit 의 webview 옆에서 분할선을 실제로 끈다.
 //!
 //! agent-session 대화 탭(macOS) — 가짜 claude(stream-json)로 멀티턴, 입력칸 실입력, 권한 카드 실클릭을 돌린다.
@@ -34,6 +34,21 @@ turn() {
   printf '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls -la"}}}\n'
   IFS= read -r ans
   case "$ans" in *'"behavior":"allow"'*) out="allowed (turn $n)" ;; *) out="denied (turn $n)" ;; esac ;;
+*tool*)
+  # 에이전트 내역 — 대화 기록(경계 앞 단계 · 경계 · 성공 · 실패 단계)과 하위 에이전트 기록을 남기고, 같은 단계와
+  # 백그라운드 작업을 원문 줄로도 낸다.
+  d="$HOME/.claude/projects/p"; mkdir -p "$d/$sid/subagents"; f="$d/$sid.jsonl"
+  u='{"type":"assistant","timestamp":"2026-11-05T00:00:03Z","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"echo probe"}}]}}'
+  r='{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":false,"content":"probe"}]}}'
+  printf '%s\n' '{"type":"assistant","timestamp":"2026-11-05T00:00:00Z","message":{"content":[{"type":"tool_use","id":"t0","name":"Bash","input":{"command":"before compact"}}]}}' >> "$f"
+  printf '%s\n' '{"type":"system","subtype":"compact_boundary","timestamp":"2026-11-05T00:00:01Z"}' >> "$f"
+  printf '%s\n%s\n' "$u" "$r" >> "$f"
+  printf '%s\n' '{"type":"assistant","timestamp":"2026-11-05T00:00:04Z","message":{"content":[{"type":"tool_use","id":"t2","name":"Read","input":{"file_path":"/nope"}}]}}' '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","is_error":true,"content":"missing"}]}}' >> "$f"
+  printf '%s\n' '{"type":"user","timestamp":"2026-11-05T00:00:02Z","message":{"content":"look around"}}' > "$d/$sid/subagents/agent-probe.jsonl"
+  printf '%s' '{"description":"probe helper","agentType":"Explore","finished":true}' > "$d/$sid/subagents/agent-probe.meta.json"
+  printf '%s\n%s\n' "$u" "$r"
+  printf '%s\n' '{"type":"system","subtype":"task_started","task_id":"bg1","task_type":"local_bash","description":"probe server"}'
+  out="tools done (turn $n)" ;;
 *) out="echo: $text (turn $n)" ;;
   esac
   printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$out"
@@ -392,5 +407,83 @@ fn a_project_skill_is_offered_in_the_slash_menu() {
         answered(&inst, sid, "echo: /second-probe", Duration::from_secs(6)),
         "다시 훑은 목록에 새 스킬이 없다: {}",
         last_answer(&inst, sid)
+    );
+}
+
+/// 에이전트 내역 — 도구를 부른 턴 뒤 내역에 현재 에이전트(경계 뒤 단계만 · 성패) · 하위 에이전트 · 백그라운드 작업
+/// 카드가 있고, 새 하위 에이전트가 패널을 연다. 패널 값은 plugin 이 페이지에 싣는 것과 같다(`agent_session.agent_log`).
+#[test]
+#[ignore]
+fn an_agent_log_lists_main_steps_subagents_and_background_tasks() {
+    let inst = gui_common::GuiTestInstance::spawn();
+    install_fake_profile(&inst);
+    let pane = inst.first_pane_id();
+    let created = inst.call(
+        "tab.create",
+        json!({ "pane_id": pane, "type": "agent_session" }),
+    );
+    let sid = created["surface_id"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("대화 탭을 못 만들었다: {created}"));
+    inst.call("debug.switch_tab", json!({ "index": 1 }));
+    let started = inst.call(
+        "agent_session.start",
+        json!({ "surface_id": sid, "agent": "fake" }),
+    );
+    assert!(
+        started["session_id"].is_string(),
+        "세션을 못 열었다: {started}"
+    );
+    let out = inst.call(
+        "agent_session.tell",
+        json!({ "surface_id": sid, "text": "tool please" }),
+    );
+    assert!(
+        out.to_string().contains("tools done"),
+        "도구 턴이 안 끝났다: {out}"
+    );
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let log = loop {
+        let log = inst.call("agent_session.agent_log", json!({ "surface_id": sid }));
+        let n = log["panel"]["cards"].as_array().map_or(0, Vec::len);
+        if n >= 3 || std::time::Instant::now() > deadline {
+            break log;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    };
+    let panel = &log["panel"];
+    let title = panel["title"].as_str().unwrap_or_default();
+    assert!(
+        ["에이전트 내역", "Agent log", "エージェント履歴"].contains(&title),
+        "패널 제목이 에이전트 내역이 아니다: {log}"
+    );
+    assert_eq!(
+        panel["hidden"], false,
+        "새 하위 에이전트가 패널을 안 열었다: {log}"
+    );
+    let cards = panel["cards"].as_array().expect("카드");
+    let keys: Vec<&str> = cards.iter().filter_map(|c| c["k"].as_str()).collect();
+    assert_eq!(
+        keys,
+        ["main", "b:bg1", "s:agent-probe"],
+        "카드 종류 · 순서가 다르다: {log}"
+    );
+    let steps: Vec<(&str, &str, &str)> = cards[0]["steps"]
+        .as_array()
+        .expect("단계")
+        .iter()
+        .map(|s| {
+            (
+                s["tool"].as_str().unwrap_or_default(),
+                s["summary"].as_str().unwrap_or_default(),
+                s["cls"].as_str().unwrap_or_default(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        steps,
+        [("Bash", "echo probe", "ok"), ("Read", "/nope", "err")],
+        "경계 뒤 단계 · 성패가 아니다: {log}"
     );
 }

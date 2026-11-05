@@ -74,6 +74,8 @@ pub fn reset(c: &mut Convo) {
     c.transcript_name = None;
     c.usage = Default::default();
     c.needs_input = None;
+    // 에이전트 내역은 새 대화의 기록에서 다시 시작한다.
+    c.subs.forget();
     // 대화가 새로 시작됐다 — 현행화 판정도 처음부터(진행 중이던 것은 비우기가 끊었다).
     c.sync = Default::default();
 }

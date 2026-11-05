@@ -19,6 +19,7 @@
 
 ### Added
 
+- **에이전트 세션의 "하위 에이전트" 패널을 "에이전트 내역" 으로 넓혔다.** 마지막 `/clear` · `/compact` 이후 메인 에이전트의 도구 호출 단계(시각 · 성패 · 입력 요약) · 하위 에이전트(지시 · 답 · 단계) · 백그라운드 작업(종류 · 설명 · 상태)을 카드로 보인다. 카드마다 단계는 200개까지 두고 넘치면 "N개 생략" 으로 줄인다. 같은 값을 돌려주는 읽기 전용 IPC `agent_session.agent_log {surface_id}` 를 더했다. — [에이전트 세션](docs/surfaces/agent-session/index.md)
 - **에이전트 세션의 `/` 목록에 스킬을 더했다.** 고정 커맨드 여덟 개 뒤에 그 세션의 사용자 · 켜진 플러그인 · 프로젝트(작업 폴더와 상위 · 추가 폴더) 스킬이 설명과 "스킬" 꼬리표로 붙는다. 연결할 때 파일로 찾아 첫 말 전에도 보이고, `/reload-skills` · `/reload-plugins` · `/add-dir` 뒤에는 입력 중인 글을 지우지 않고 다시 찾는다. 내장 커맨드와 내장 스킬, pi 세션은 그대로다. — [에이전트 세션](docs/surfaces/agent-session/index.md)
 
 - **plugin 설정 페이지에 읽기 전용 글 항목을 둘 수 있다.** 매니페스트 `[[contributes.settings_pages.items]]` 에 `kind = "text"`(`id` · `label_key` · 선택 `storage_key` · `default` · 선택 `default_key` · 선택 `group`)가 생겼다. 설정 창은 고칠 수 없는 글(선택 · 복사는 된다)로 그리며, 저장된 문자열(앞뒤 공백 제외)이 있으면 그것을, 없으면 `default_key` 번역을, 그것도 없으면 `default` 를 보인다. 호스트는 이 칸에 쓰지 않는다. `default` · `default_key` 가 모두 없으면 매니페스트 검증에서 거절한다.

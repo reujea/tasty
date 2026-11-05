@@ -167,8 +167,9 @@ impl Streams {
             // hook 없는 신호 — 물음 · 턴 오류 · 대화 id(`hookless`).
             if let Some(line) = raw {
                 crate::hookless::on_raw(host, sid, convo, format, line);
-                // 서브에이전트를 띄웠거나 그 줄이 흐른다 — 패널을 다시 읽게 표시만 한다(읽기는 묶어서, `subagents`).
-                convo.subs.dirty |= crate::subagents::signals(format, line);
+                // 도구 호출 · 서브에이전트 · 경계 줄이면 패널을 다시 읽게 표시만 한다(읽기는 묶어서, `subagents`).
+                // 백그라운드 작업 줄은 기록에 없어 그 자리에서 반영한다.
+                convo.subs.on_raw(format, line);
             }
             if raw.is_some_and(|line| crate::usage::is_result(format, line)) {
                 record_turn_metrics(host, sid, &convo.usage);

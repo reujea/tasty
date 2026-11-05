@@ -26,6 +26,7 @@
 /// 소켓·프레이밍이 이 안에 있고, 계약은 `supervisor::Supervisor` 가 낸다.
 mod activity;
 mod add_dir;
+mod agent_log;
 mod agents;
 mod budget;
 mod cache_watch;
@@ -1346,6 +1347,12 @@ impl Plugin for SupervisorPlugin {
             "agent_session.role_remove" => handle_role_remove(&params),
             "agent_session.watch" => handle_watch(&host, &sup, &params),
             "agent_session.output" => handle_output(&host, &sup, &params),
+            // 에이전트 내역(읽기 전용) — 패널과 같은 값을 돌려준다(`subagents::by_ipc`).
+            "agent_session.agent_log" => {
+                let sid = require_surface(&params)?;
+                subagents::by_ipc(&host, &sup, &mut self.convos, sid)
+                    .ok_or_else(|| IpcMethodError::new(i18n::t("sup.err.tab_has_no_session")))
+            }
             // 탭을 다시 그린다 — 자동 sync 와 사용자 호출 둘 다 쓴다.
             "agent_session.repaint" => {
                 let sid = require_surface(&params)?;

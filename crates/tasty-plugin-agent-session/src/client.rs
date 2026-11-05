@@ -178,10 +178,37 @@ mod tests {
             last_tool: Some("Grep".into()),
             started: Some(100),
             updated: Some(130),
+            ..Default::default()
         };
-        c.subs.view =
-            crate::subagents::View::Loaded(vec![thread("done one", true), thread("<run>", false)]);
+        let mut run = thread("<run>", false);
+        run.id = "agent-run".into();
+        let step = |id: &str, name: &str, input: Value| {
+            json!({"type":"assistant","timestamp":"2026-11-04T01:02:03Z","message":{"content":[
+                {"type":"tool_use","id":id,"name":name,"input":input}]}})
+        };
+        run.steps
+            .apply(&step("r1", "Grep", json!({"pattern":"<fn>"})));
+        run.steps.apply(&json!({"type":"user","message":{"content":[
+            {"type":"tool_result","tool_use_id":"r1","is_error":true}]}}));
+        c.subs.view = crate::subagents::View::Loaded(vec![thread("done one", true), run]);
         c.subs.open = true;
+        let main_log = format!("{path}.main.jsonl");
+        std::fs::write(
+            &main_log,
+            format!(
+                "{}\n{}\n",
+                step("m1", "Bash", json!({"command":"ls -la"})),
+                json!({"type":"user","message":{"content":[
+                    {"type":"tool_result","tool_use_id":"m1","is_error":false}]}})
+            ),
+        )
+        .expect("메인 기록 쓰기");
+        c.subs.main = Some(
+            crate::agent_log::MainLog::open(std::path::Path::new(&main_log)).expect("메인 기록"),
+        );
+        c.subs
+            .bg
+            .seed(&[json!({"id":"b1","type":"local_bash","description":"dev server"})]);
         std::fs::write(
             format!("{path}.subs.html"),
             crate::subagents::html(&c) + &crate::subagents::panel_html(&c),

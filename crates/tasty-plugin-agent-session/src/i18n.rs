@@ -184,6 +184,7 @@ mod tests {
     const SOURCES: &[(&str, &str)] = &[
         ("activity.rs", include_str!("activity.rs")),
         ("add_dir.rs", include_str!("add_dir.rs")),
+        ("agent_log.rs", include_str!("agent_log.rs")),
         ("agents.rs", include_str!("agents.rs")),
         ("budget.rs", include_str!("budget.rs")),
         ("cache_watch.rs", include_str!("cache_watch.rs")),

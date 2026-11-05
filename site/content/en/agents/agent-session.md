@@ -1,4 +1,4 @@
-<!-- source-hash: c9d1759bc3d8 -->
+<!-- source-hash: 6a8e27e2adad -->
 # Agent session tab
 
 An agent session tab opens a Claude Code or pi session as a chat view instead of a terminal. Right-click an empty spot on the tab strip and choose **New Agent Session** to open the start screen.
@@ -12,3 +12,14 @@ Type `/` in the input box to get a list to pick from. Use ↑ and ↓ to move, T
 - The list is built when the tab connects to the session, so it shows before you send the first message. After adding or changing a skill, send `/reload-skills` and the list updates without clearing what you are typing.
 - Claude Code's built-in commands (such as `/init`) and built-in skills are not listed. You can still type them in the input box and send them.
 - A pi session lists only `/add-dir`, `/clear` and `/compact`.
+
+## Agent log
+
+Click the **Agent log** line at the top of the conversation to open a panel on the right of the tab. It shows what the agent has done since the last `/clear` or `/compact`. The panel is read-only: click the line again or ✕ to close it, and ↻ to read it again right away.
+
+- The **Current agent** card at the top lists the tools this conversation's agent called, in order. Each line shows the time, success (✔) or failure (✖), the tool name and a short summary of its input (the command it ran, the file it opened, the pattern it searched for and so on).
+- Below it come **subagent** cards (the task given, the answer returned and the steps) and **background task** cards (kind, description and running, done, failed or stopped), running ones first and newest first. Finished tasks stay until the next `/clear` or `/compact`.
+- Click a card to expand its steps. When the log updates, expanded cards and the scroll position stay as they are.
+- The panel opens by itself when a new subagent starts. If you close it, it stays closed until the next new subagent.
+- Each card shows its latest 200 steps; older ones are folded into an "N earlier steps omitted" line.
+- Work handed to another tab shows in that tab's log. The log is not available for pi sessions.

@@ -56,15 +56,36 @@ pub struct Loaded {
 /// 한 줄을 `buf` 에 읽는다 — [`MAX_LINE`] 을 넘으면 나머지는 버리며 읽어 넘기고 `Some(false)`.
 /// 파일 끝이면 `None`.
 fn next_line(r: &mut impl BufRead, buf: &mut Vec<u8>) -> std::io::Result<Option<bool>> {
+    Ok(read_capped(r, buf)?.map(|l| l.fits))
+}
+
+/// [`read_capped`] 가 읽은 줄 하나.
+pub(crate) struct CappedLine {
+    /// [`MAX_LINE`] 안이라 `buf` 에 실렸다.
+    pub fits: bool,
+    /// 개행으로 끝났다 — 아니면 쓰는 도중의 반쪽 줄이다.
+    pub ended: bool,
+    /// 개행까지 포함해 읽어 넘긴 바이트 수 — 이어 읽을 자리를 센다.
+    pub bytes: u64,
+}
+
+/// 한 줄을 `buf` 에 읽는다 — [`next_line`] 과 같되 읽은 바이트와 개행 여부도 낸다. 파일 끝이면 `None`.
+pub(crate) fn read_capped(
+    r: &mut impl BufRead,
+    buf: &mut Vec<u8>,
+) -> std::io::Result<Option<CappedLine>> {
     buf.clear();
     let mut fits = true;
-    let mut read_any = false;
+    let mut bytes = 0u64;
     loop {
         let chunk = r.fill_buf()?;
         if chunk.is_empty() {
-            return Ok(read_any.then_some(fits));
+            return Ok((bytes > 0).then_some(CappedLine {
+                fits,
+                ended: false,
+                bytes,
+            }));
         }
-        read_any = true;
         let (part, done) = match chunk.iter().position(|&b| b == b'\n') {
             Some(i) => (&chunk[..i], Some(i + 1)),
             None => (chunk, None),
@@ -77,8 +98,13 @@ fn next_line(r: &mut impl BufRead, buf: &mut Vec<u8>) -> std::io::Result<Option<
         }
         let used = done.unwrap_or(chunk.len());
         r.consume(used);
+        bytes += used as u64;
         if done.is_some() {
-            return Ok(Some(fits));
+            return Ok(Some(CappedLine {
+                fits,
+                ended: true,
+                bytes,
+            }));
         }
     }
 }
