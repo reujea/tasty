@@ -61,6 +61,7 @@ mod session_log;
 mod session_resolve;
 mod session_surface;
 mod shell_path;
+mod skills;
 mod start;
 mod statusline;
 mod stream;
@@ -739,6 +740,27 @@ impl Plugin for SupervisorPlugin {
     fn on_start(&mut self, host: HostHandle, _bus: tasty_plugin_sdk::BusHandle) {
         self.host = Some(host.clone());
         self.activity.spawn_poller(host.clone());
+        let skills_host = host.clone();
+        skills::start(move |job| {
+            let started = std::time::Instant::now();
+            let Some(found) =
+                skills::for_session(&supervisor::LocalSupervisor::new(), &job.session)
+            else {
+                return;
+            };
+            tracing::info!(
+                "[agent_session] surface={} 스킬 훑기 {}ms",
+                job.surface_id,
+                started.elapsed().as_millis()
+            );
+            let items = commands::menu_items(job.agent_kind.as_deref(), &found);
+            skills::store(&job.session, found);
+            session_surface::patch(
+                &SdkHost(&skills_host),
+                job.surface_id,
+                &json!({ "type": "commands", "items": items }),
+            );
+        });
         self.meters.start();
         if std::thread::Builder::new()
             .name("agent-session-autosync".to_string())
@@ -789,6 +811,7 @@ impl Plugin for SupervisorPlugin {
     /// 겪는다(지금 이 결함이 그 모양이었다).
     fn destroy_surface(&mut self, surface_id: u32) {
         self.tells.drop_surface(surface_id);
+        skills::forget(surface_id);
         self.clears.drop_surface(surface_id);
         // 이 탭이 쥐고 있던 세션 — 없으면(대시보드 등) 할 일이 없다.
         let Some(id) = self
@@ -1201,6 +1224,14 @@ impl Plugin for SupervisorPlugin {
                     .get(&sid)
                     .and_then(|c| c.turns.get(at))
                     .map(|t| t.sent.clone());
+                // 스킬 · 플러그인을 다시 읽은 턴이면 `/` 목록도 다시 훑는다(`skills`).
+                if ok
+                    && sent.as_deref().is_some_and(skills::reloads)
+                    && let Some(c) = self.convos.get(&sid)
+                    && let Some(session) = c.session_id.as_deref()
+                {
+                    skills::rescan(sid, session, c.agent_kind.as_deref());
+                }
                 let got = if ok {
                     Ok(commands::shown_answer(
                         sent.as_deref().unwrap_or_default(),

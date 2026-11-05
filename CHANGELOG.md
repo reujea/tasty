@@ -19,6 +19,8 @@
 
 ### Added
 
+- **에이전트 세션의 `/` 목록에 스킬을 더했다.** 고정 커맨드 여덟 개 뒤에 그 세션의 사용자 · 켜진 플러그인 · 프로젝트(작업 폴더와 상위 · 추가 폴더) 스킬이 설명과 "스킬" 꼬리표로 붙는다. 연결할 때 파일로 찾아 첫 말 전에도 보이고, `/reload-skills` · `/reload-plugins` · `/add-dir` 뒤에는 입력 중인 글을 지우지 않고 다시 찾는다. 내장 커맨드와 내장 스킬, pi 세션은 그대로다. — [에이전트 세션](docs/surfaces/agent-session/index.md)
+
 - **plugin 설정 페이지에 읽기 전용 글 항목을 둘 수 있다.** 매니페스트 `[[contributes.settings_pages.items]]` 에 `kind = "text"`(`id` · `label_key` · 선택 `storage_key` · `default` · 선택 `default_key` · 선택 `group`)가 생겼다. 설정 창은 고칠 수 없는 글(선택 · 복사는 된다)로 그리며, 저장된 문자열(앞뒤 공백 제외)이 있으면 그것을, 없으면 `default_key` 번역을, 그것도 없으면 `default` 를 보인다. 호스트는 이 칸에 쓰지 않는다. `default` · `default_key` 가 모두 없으면 매니페스트 검증에서 거절한다.
 - **plugin 설정 페이지를 기능별 묶음으로 나눈다.** 매니페스트 `[[contributes.settings_pages.items]]` 에 `kind = "group"`(`id` · `label_key` · 선택 `storage_key` · `default`, 기본 켬)이 생겼고, `toggle`·`select`·`number` 항목은 `group = "<묶음 id>"` 로 그 묶음에 든다. 설정 창은 묶음 머리(위 구분선 · 진한 라벨)를 그리고 항목을 그 아래에 모은다. `storage_key` 가 있으면 머리에 스위치를 두어 `plugin_settings.<plugin_id>.<storage_key>` 에 bool 로 저장하고, 끄면 묶음 항목을 숨긴다. 없는 묶음을 가리키는 항목 · 항목 없는 스위치 없는 묶음 · 다른 항목과 겹치는 스위치 저장 키는 매니페스트 검증에서 거절한다. 묶음이 없는 페이지는 전과 같다.
 - **에이전트 세션 상태줄의 대화 id 를 누르면 전체 id 를 복사한다.** 펼친 줄의 `sess:` 값과 접은 줄의 `종류(id)` 의 id 가 작업 폴더 · surface id 처럼 복사 링크다. claude 의 대화 id 가 없으면 그 탭의 supervisor id 를 복사하고, 누른 칸 옆에 잠깐 "복사함" 이 보인다.

@@ -289,6 +289,9 @@ pub(crate) mod fake {
         pub rows: RefCell<Vec<Value>>,
         /// agent `dev` 프로필의 환경 — 대화 기록을 찾는 설정 폴더(`CLAUDE_CONFIG_DIR`)를 넣는다.
         pub dev_env: RefCell<std::collections::BTreeMap<String, String>>,
+        /// agent `dev` 프로필의 작업 폴더 · 추가 폴더.
+        pub dev_cwd: RefCell<Option<String>>,
+        pub dev_add_dirs: RefCell<Vec<String>>,
         /// `spawn` 응답에 `reused: true` 를 싣는다 — 데몬이 끊긴 기존 기록을 되살린 경우(protocol 9).
         pub spawn_reused: std::cell::Cell<bool>,
         /// `status` 가 실을 대화 id — 있으면 agent `dev` 로 그 대화를 붙든 세션이다.
@@ -368,7 +371,8 @@ pub(crate) mod fake {
                 crate::agents::AgentProfile {
                     name: "dev".into(),
                     kind: "claude".into(),
-                    cwd: None,
+                    cwd: self.dev_cwd.borrow().clone(),
+                    add_dirs: self.dev_add_dirs.borrow().clone(),
                     env: self.dev_env.borrow().clone(),
                     ..Default::default()
                 },

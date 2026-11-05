@@ -191,6 +191,7 @@ mod tests {
         ("clear.rs", include_str!("clear.rs")),
         ("client.rs", include_str!("client.rs")),
         ("commands.rs", include_str!("commands.rs")),
+        ("skills.rs", include_str!("skills.rs")),
         ("context_menu.rs", include_str!("context_menu.rs")),
         ("copy_from.rs", include_str!("copy_from.rs")),
         ("folder_pick.rs", include_str!("folder_pick.rs")),

@@ -69,6 +69,7 @@ cost = "Show usage and limits for this account"
 model = "Switch the model for this session — /model <name>"
 reload_plugins = "Reload plugins (hooks, agents, MCP config)"
 reload_skills = "Reload skills"
+kind_skill = "skill"
 add_dir = "Give the session another working directory — /add-dir <absolute path>"
 compacted = "Compacted the conversation into a summary to free context."
 

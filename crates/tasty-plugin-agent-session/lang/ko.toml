@@ -69,6 +69,7 @@ cost = "이 계정의 사용량과 한도를 본다"
 model = "이 세션의 모델을 바꾼다 — /model <이름>"
 reload_plugins = "plugin 을 다시 읽는다(hook · agent · MCP 설정)"
 reload_skills = "skill 을 다시 읽는다"
+kind_skill = "스킬"
 add_dir = "세션에 작업 폴더를 더한다 — /add-dir <절대 경로>"
 compacted = "대화를 요약해 컨텍스트를 줄였다."
 

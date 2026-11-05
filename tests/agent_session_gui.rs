@@ -1,6 +1,6 @@
 //! agent-session 대화 탭의 GUI 시험(macOS). 번들 plugin 을 띄워야 해서 `gui_tests` 와 다른 바이너리다 — 번들 사용은
 //! 바이너리 단위로 정한다(`spawn_diag::SUITES_THAT_CALL_BUNDLED_PLUGINS`).
-//! 격리된 디스플레이에서 `cargo test --test agent_session_gui -- --ignored --test-threads=1 a_chat_tab a_surface_divider_drags a_right_click`
+//! 격리된 디스플레이에서 `cargo test --test agent_session_gui -- --ignored --test-threads=1 a_chat_tab a_surface_divider_drags a_right_click a_project_skill`
 //! 로 실행한다. 분할선 시험은 번들 markdown · mdedit 의 webview 옆에서 분할선을 실제로 끈다.
 //!
 //! agent-session 대화 탭(macOS) — 가짜 claude(stream-json)로 멀티턴, 입력칸 실입력, 권한 카드 실클릭을 돌린다.
@@ -311,4 +311,86 @@ fn a_right_click_on_the_page_opens_the_host_menu() {
         std::thread::sleep(Duration::from_millis(200));
     }
     assert_eq!(got, want, "고른 뒤 클립보드에 surface id 가 없다");
+}
+
+/// 프로젝트 스킬이 `/` 목록에 있다 — 작업 폴더의 `.claude/skills` 를 연결할 때 훑는다(첫 말 전). `/probe` 를 치고
+/// Tab 으로 채워 보내면 가짜 claude 가 받은 글을 되돌린다. 목록에 없으면 Tab 이 채우지 않아 `/probe` 만 간다.
+#[test]
+#[ignore]
+fn a_project_skill_is_offered_in_the_slash_menu() {
+    let mut inst = gui_common::GuiTestInstance::spawn();
+    install_fake_profile(&inst);
+    let skill = inst.home().join(".claude/skills/probe-skill");
+    std::fs::create_dir_all(&skill).expect("스킬 폴더");
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: probe-skill\ndescription: probe\n---\nSay probe.\n",
+    )
+    .expect("SKILL.md");
+    let pane = inst.first_pane_id();
+    let created = inst.call(
+        "tab.create",
+        json!({ "pane_id": pane, "type": "agent_session" }),
+    );
+    let sid = created["surface_id"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("대화 탭을 못 만들었다: {created}"));
+    inst.call("debug.switch_tab", json!({ "index": 1 }));
+    let started = inst.call(
+        "agent_session.start",
+        json!({ "surface_id": sid, "agent": "fake" }),
+    );
+    assert!(
+        started["session_id"].is_string(),
+        "세션을 못 열었다: {started}"
+    );
+    std::thread::sleep(Duration::from_secs(3));
+    let mut input_y = None;
+    for up in (2..=24).map(|k| f64::from(k) * 10.0) {
+        let (x, y) = surface_point(&inst, sid, (INPUT_X, up));
+        inst.click_screen_points(x, y);
+        inst.type_text("/probe");
+        inst.press_key(Key::Tab);
+        inst.press_key(Key::Return);
+        if answered(&inst, sid, "echo: /probe", Duration::from_secs(4)) {
+            input_y = Some(up);
+            break;
+        }
+    }
+    let input_y =
+        input_y.unwrap_or_else(|| panic!("입력칸에서 보낸 턴이 없다: {}", last_answer(&inst, sid)));
+    let got = last_answer(&inst, sid);
+    assert!(
+        got.contains("echo: /probe-skill"),
+        "Tab 이 스킬 이름으로 채우지 않았다 — 목록에 스킬이 없다: {got}"
+    );
+
+    // 연결된 채로 스킬을 더하고 `/reload-skills` 를 보내면 문서를 다시 싣지 않고 목록이 바뀐다(작업 스레드 →
+    // `{type:"commands"}` 메시지). 새 이름은 앞 스킬과 접두가 달라 Tab 이 그것만 채운다.
+    let second = inst.home().join(".claude/skills/second-probe");
+    std::fs::create_dir_all(&second).expect("스킬 폴더");
+    std::fs::write(
+        second.join("SKILL.md"),
+        "---\nname: second-probe\ndescription: added later\n---\nSay second.\n",
+    )
+    .expect("SKILL.md");
+    let (x, y) = surface_point(&inst, sid, (INPUT_X, input_y));
+    inst.click_screen_points(x, y);
+    inst.type_text("/reload-skills");
+    inst.press_key(Key::Return);
+    assert!(
+        answered(&inst, sid, "echo: /reload-skills", Duration::from_secs(6)),
+        "/reload-skills 턴이 없다: {}",
+        last_answer(&inst, sid)
+    );
+    std::thread::sleep(Duration::from_secs(1));
+    inst.click_screen_points(x, y);
+    inst.type_text("/second");
+    inst.press_key(Key::Tab);
+    inst.press_key(Key::Return);
+    assert!(
+        answered(&inst, sid, "echo: /second-probe", Duration::from_secs(6)),
+        "다시 훑은 목록에 새 스킬이 없다: {}",
+        last_answer(&inst, sid)
+    );
 }

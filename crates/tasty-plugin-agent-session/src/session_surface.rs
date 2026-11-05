@@ -987,7 +987,15 @@ if(log)log.scrollTop=log.scrollHeight;
     h.push_str(&crate::prompts::script_html());
     h.push_str(&crate::clear::script_html());
     h.push_str(&crate::md_table::script_html());
-    h.push_str(&crate::commands::script_html(convo.agent_kind.as_deref()));
+    let skills = convo
+        .session_id
+        .as_deref()
+        .map(crate::skills::cached)
+        .unwrap_or_default();
+    h.push_str(&crate::commands::script_html(
+        convo.agent_kind.as_deref(),
+        &skills,
+    ));
     h.push_str(crate::statusline::style_html());
     h.push_str(crate::turn_time::style_html());
     h.push_str(&crate::client::script_html(convo, busy));
@@ -1082,6 +1090,14 @@ fn bump_doc_generation(surface_id: u32) {
 /// 이 surface 의 지금 대화를 webview 에 싣는다.
 pub fn push<H: HostCall>(host: &H, surface_id: u32, convo: &Convo, busy: bool) {
     bump_doc_generation(surface_id);
+    if let Some(session) = convo.session_id.as_deref() {
+        crate::skills::on_document(
+            &crate::supervisor::LocalSupervisor::new(),
+            surface_id,
+            session,
+            convo.agent_kind.as_deref(),
+        );
+    }
     // 우클릭 처리기는 모든 화면(시작 · 대화)에 붙인다. 문서 끝에 둬 첫 `<script>` 를 재는 시험과 겹치지 않는다.
     let doc = render(convo, busy) + &crate::context_menu::script();
     if let Err(e) = host.call(
