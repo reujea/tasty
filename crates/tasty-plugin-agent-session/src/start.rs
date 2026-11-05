@@ -3,8 +3,9 @@
 //! plugin 상태(대화 · 활동)를 함께 만지므로 plugin 의 메서드로 둔다. `main.rs` 가 파일 크기 게이트에
 //! 닿아 이 덩어리를 옮겼다.
 use serde_json::{Value, json};
-use tasty_plugin_sdk::{HostHandle, IpcMethodError};
+use tasty_plugin_sdk::IpcMethodError;
 
+use crate::surface_link::SendHost;
 use crate::*;
 
 impl SupervisorPlugin {
@@ -156,7 +157,7 @@ impl SupervisorPlugin {
     /// 화면의 제자리에 붙는다. 맥락의 답은 화면에 안 낸다 — 안내가 답을 요구하지 않는다.
     pub(crate) fn begin_started(
         &mut self,
-        host: &HostHandle,
+        host: &impl SendHost,
         sid: u32,
         brief: String,
         prompt: Option<String>,
@@ -194,7 +195,7 @@ impl SupervisorPlugin {
             c.own_turns.closed(std::time::Instant::now());
         }
         if let Some(c) = self.convos.get(&sid) {
-            session_surface::push(&SdkHost(host), &self.sup, sid, c, false);
+            session_surface::push(host, &self.sup, sid, c, false);
         }
         self.flush_queues();
     }
@@ -202,11 +203,11 @@ impl SupervisorPlugin {
     /// 시작 폼이 온 경우 — 세션을 띄워 이 탭에 잇고 대화창으로 바꾼다.
     pub(crate) fn start_from_form(
         &mut self,
-        host: &HostHandle,
+        host: &impl SendHost,
         sid: u32,
         form: &session_surface::StartForm,
     ) {
-        let h = SdkHost(host);
+        let h = host;
         let sup = self.sup;
         // `start_session_for` 가 `cwd`·`model`·`name` 을 여기서 읽는다 —
         // 탭 만들기 경로와 **같은 함수**를 쓴다(같은 값을 두 길로 넣으면
@@ -277,8 +278,8 @@ impl SupervisorPlugin {
         }
     }
 
-    pub(crate) fn attach_from_form(&mut self, host: &HostHandle, sid: u32, session_id: &str) {
-        let h = SdkHost(host);
+    pub(crate) fn attach_from_form(&mut self, host: &impl SendHost, sid: u32, session_id: &str) {
+        let h = host;
         if let Err(e) = surface_link::link(&h, sid, session_id) {
             tracing::warn!("agent_session surface {sid}: 못 이었다: {e}");
             // 폼을 다시 그린다 — 빈 화면으로 두면 무엇이 잘못됐는지 모른다.

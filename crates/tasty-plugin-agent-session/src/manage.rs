@@ -28,7 +28,8 @@ use crate::agents::{self, AgentProfile};
 use crate::i18n::t1;
 use crate::roles;
 use crate::session_surface::{has_mark, percent_decode, query_of};
-use crate::{SdkHost, SupervisorPlugin, session_surface};
+use crate::surface_link::SendHost;
+use crate::{SupervisorPlugin, session_surface};
 
 pub use view::{FORM_SCRIPT, render_agents, render_roles, role_picker};
 
@@ -231,12 +232,7 @@ pub fn apply(action: &Action, profiles_dir: &Path, roles_file: &Path) -> Result<
 
 impl SupervisorPlugin {
     /// 관리 요청을 반영하고 시작 화면을 다시 그린다 — 결과 한 줄을 그 탭 위에 남긴다.
-    pub(crate) fn apply_manage(
-        &mut self,
-        host: &tasty_plugin_sdk::HostHandle,
-        sid: u32,
-        action: &Action,
-    ) {
+    pub(crate) fn apply_manage(&mut self, host: &impl SendHost, sid: u32, action: &Action) {
         let (Some(dir), Some(file)) = (agents::default_dir(), roles::default_file()) else {
             tracing::warn!(
                 "[agent_session] surface={sid}: plugin 데이터 폴더가 없어 관리 요청을 버린다"
@@ -262,7 +258,7 @@ impl SupervisorPlugin {
         c.profiles = agents::load(Some(&dir));
         c.roles = roles::load(Some(&file));
         c.manage_note = Some(note);
-        session_surface::push(&SdkHost(host), &self.sup, sid, c, false);
+        session_surface::push(host, &self.sup, sid, c, false);
     }
 }
 

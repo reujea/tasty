@@ -19,6 +19,7 @@
 use serde_json::{Value, json};
 
 use crate::session_surface::{Convo, Convos, Turn};
+use crate::surface_link::SendHost;
 use crate::turn_archive::Limits;
 
 /// 워커가 기록을 다 읽고 되던지는 자기 호출.
@@ -53,7 +54,7 @@ pub fn merge_tail(tab: &mut Vec<Turn>, hist: &[Turn]) -> bool {
 
 /// 기록 꼬리를 뒤에서 읽는다 — 결과는 [`METHOD`] 로 온다.
 pub fn spawn<S: crate::supervisor::Supervisor + Send + 'static>(
-    host: tasty_plugin_sdk::HostHandle,
+    host: impl SendHost,
     sup: S,
     surface_id: u32,
     session: String,
@@ -114,7 +115,7 @@ pub fn apply(convos: &mut Convos, params: &Value) -> Option<u32> {
 /// 탭 쪽 처리 — 대화 · 활동 · 구독을 함께 만지므로 plugin 의 메서드로 둔다.
 impl crate::SupervisorPlugin {
     /// 기록 꼬리를 다 읽었다 — 빠진 답을 채웠으면 다시 그린다.
-    pub(crate) fn caught_up(&mut self, host: &crate::SdkHost<'_>, params: &Value) {
+    pub(crate) fn caught_up(&mut self, host: &impl SendHost, params: &Value) {
         if let Some(sid) = apply(&mut self.convos, params)
             && let Some(c) = self.convos.get(&sid)
         {
@@ -123,7 +124,7 @@ impl crate::SupervisorPlugin {
     }
 
     /// 구독 이벤트를 반영한다.
-    pub(crate) fn after_stream(&mut self, host: &crate::SdkHost<'_>, params: &Value) {
+    pub(crate) fn after_stream(&mut self, host: &impl SendHost, params: &Value) {
         for sid in self.streams.apply(host, &mut self.convos, params) {
             if let Some(c) = self.convos.get(&sid) {
                 self.activity.refresh_status(host, sid, c);
@@ -137,7 +138,7 @@ impl crate::SupervisorPlugin {
     /// 구독 이벤트로 재지 않는 이유: 구독은 다음 폴링에 다시 붙으므로, 교체 직후 끝난 턴은 구독이 못
     /// 본다(실측 2026-10-21 — 6초 턴 중 교체에서 끝 이벤트가 오지 않았다). 폴링은 턴이 끝난 뒤의
     /// 한가함을 늦게라도 반드시 본다.
-    pub(crate) fn catch_up_idle(&mut self, host: &crate::SdkHost<'_>) {
+    pub(crate) fn catch_up_idle(&mut self, host: &impl SendHost) {
         let Some(hh) = self.host.clone() else {
             return;
         };

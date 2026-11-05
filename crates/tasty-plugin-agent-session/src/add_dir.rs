@@ -9,12 +9,12 @@
 //! `agent_session.turn_done` 으로 되던진다. 그래서 진행 표시 · 대기열 · 중복 방지가 말과 같고, 결과가
 //! 대화에 한 턴으로 남는다(목록이 바뀌면 데몬이 자식을 다시 띄우므로 몇 초 걸린다).
 use serde_json::{Value, json};
-use tasty_plugin_sdk::{HostHandle, IpcMethodError};
+use tasty_plugin_sdk::IpcMethodError;
 
-use crate::SdkHost;
 use crate::ipc::session_for;
 use crate::session_surface;
 use crate::supervisor::Supervisor;
+use crate::surface_link::SendHost;
 use crate::tell::Reply;
 use crate::{i18n, send_queue};
 
@@ -77,7 +77,7 @@ pub fn summary(remove: bool, path: &str, v: &Value) -> String {
 /// 탭 쪽 처리 — 대화 · 대기열 · 활동을 함께 만지므로 plugin 의 메서드로 둔다.
 impl crate::SupervisorPlugin {
     /// 입력칸에 친 `/add-dir …` 면 처리하고 `true` — 보통 말과 같은 자리(진행 중 턴 → 워커 → `turn_done`)를 탄다.
-    pub(crate) fn add_dir_typed(&mut self, host: &HostHandle, sid: u32, url: &str) -> bool {
+    pub(crate) fn add_dir_typed(&mut self, host: &impl SendHost, sid: u32, url: &str) -> bool {
         let Some(text) = session_surface::parse_input(url) else {
             return false;
         };
@@ -95,13 +95,9 @@ impl crate::SupervisorPlugin {
         // 턴이 도는 동안은 보내지 않는다 — 데몬도 `invalid_state` 로 거절하지만, 그 전에 이 탭의 대기 칸을
         // 정리하고 사유를 보인다(도는 턴에 끼워 넣지 않는 것은 보통 말과 같다).
         if busy {
+            session_surface::patch(host, sid, &send_queue::settle_msg(staged, &c.queued, None));
             session_surface::patch(
-                &SdkHost(host),
-                sid,
-                &send_queue::settle_msg(staged, &c.queued, None),
-            );
-            session_surface::patch(
-                &SdkHost(host),
+                host,
                 sid,
                 &crate::clear::note_msg(Some(&i18n::t("sup.err.add_dir_busy"))),
             );
@@ -109,11 +105,11 @@ impl crate::SupervisorPlugin {
         }
         let at = session_surface::begin_turn(c, &text);
         session_surface::patch(
-            &SdkHost(host),
+            host,
             sid,
             &send_queue::settle_msg(staged, &c.queued, Some(&text)),
         );
-        self.activity.refresh_status(&SdkHost(host), sid, c);
+        self.activity.refresh_status(host, sid, c);
         let worker_host = host.clone();
         let sup = self.sup;
         let spawned = std::thread::Builder::new()
@@ -163,7 +159,7 @@ impl crate::SupervisorPlugin {
             reply(Err(IpcMethodError::new(i18n::t("sup.err.worker_spawn"))));
             return;
         };
-        let target = session_for(&SdkHost(&hh), params).and_then(|(sid, session)| {
+        let target = session_for(&hh, params).and_then(|(sid, session)| {
             let raw = params
                 .get("path")
                 .and_then(Value::as_str)

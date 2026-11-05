@@ -36,7 +36,35 @@ pub const SESSION_META_KEY: &str = "agent-session-id";
 /// 않으려고 여기 다시 선언한다(plugin 간 의존을 만들지 않는다).
 pub trait HostCall {
     fn call(&self, method: &str, params: Value) -> Result<Value, String>;
+
+    /// 이 plugin 에게 IPC 메서드를 되던진다 — 워커 스레드가 결과를 처리 스레드로 넘기는 길(SDK `self_invoke`).
+    ///
+    /// 실물(main.rs 의 `SdkHost`)은 덮어쓴다. 기본값은 거절이다 — 되던지기를 보지 않는 시험 가짜가 구현을
+    /// 생략할 수 있게 둔다. 되던진 것을 재는 시험은 가짜에서 덮어쓴다.
+    fn self_invoke(&self, method: &str, _params: Value) -> Result<(), String> {
+        Err(format!(
+            "self_invoke({method}) is not available on this host"
+        ))
+    }
 }
+
+/// 빌린 호스트도 호스트다 — `&H` 를 받는 함수가 다시 `&impl HostCall` 로 넘길 수 있게.
+impl<T: HostCall + ?Sized> HostCall for &T {
+    fn call(&self, method: &str, params: Value) -> Result<Value, String> {
+        (**self).call(method, params)
+    }
+
+    fn self_invoke(&self, method: &str, params: Value) -> Result<(), String> {
+        (**self).self_invoke(method, params)
+    }
+}
+
+/// 워커 스레드로 옮길 수 있는 호스트 — 복제해 스레드에 넘기고 거기서 되던진다(`self_invoke`).
+///
+/// 스레드를 띄우는 자리만 이것을 요구한다. 실물은 SDK 핸들을 소유한 `SdkHost` 다.
+pub trait SendHost: HostCall + Clone + Send + 'static {}
+
+impl<T: HostCall + Clone + Send + 'static> SendHost for T {}
 
 /// 호스트가 그 메서드를 모른다는 거절인가 — 이 plugin 은 호스트에 없을 수 있는 표시용
 /// 메서드(`surface.set_busy`)를 부르고, 없으면 그 표시 없이 돈다.
@@ -406,10 +434,61 @@ pub(crate) mod tests_support {
     //! 데몬 없이 재려면 호스트도 가짜여야 해서 여기로 올렸다.
 
     use std::cell::RefCell;
+    use std::sync::{Arc, Mutex};
 
     use serde_json::{Value, json};
 
     use super::HostCall;
+
+    /// 워커로 옮길 수 있는 가짜 호스트 — 부른 것과 되던진 것을 복제본끼리 함께 쓰는 기록에 남긴다.
+    ///
+    /// [`FakeHost`] 는 `RefCell` 이라 스레드로 못 넘긴다. plugin 의 껍데기 메서드는 워커를 띄울 수 있어
+    /// `SendHost` 를 받으므로 그 시험은 이것을 쓴다. 모든 호출에 `null` 로 답한다 — 설정은 기본값으로,
+    /// 표면 조회는 "없음" 으로 읽힌다.
+    #[derive(Clone, Default)]
+    pub struct SharedHost {
+        calls: Arc<Mutex<Vec<(String, Value)>>>,
+        invoked: Arc<Mutex<Vec<(String, Value)>>>,
+    }
+
+    impl SharedHost {
+        /// 부른 순서대로 `(메서드, 인자)`.
+        pub fn calls(&self) -> Vec<(String, Value)> {
+            self.calls.lock().unwrap().clone()
+        }
+
+        /// 이 surface 에 보낸 `webview.post_message` 의 `data` 들.
+        pub fn posted_to(&self, sid: u32) -> Vec<Value> {
+            self.calls()
+                .into_iter()
+                .filter(|(m, p)| m == "webview.post_message" && p["surface_id"] == sid)
+                .map(|(_, p)| p["data"].clone())
+                .collect()
+        }
+
+        /// 되던진(`self_invoke`) 순서대로 `(메서드, 인자)`.
+        pub fn invoked(&self) -> Vec<(String, Value)> {
+            self.invoked.lock().unwrap().clone()
+        }
+    }
+
+    impl HostCall for SharedHost {
+        fn call(&self, method: &str, params: Value) -> Result<Value, String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((method.to_string(), params));
+            Ok(Value::Null)
+        }
+
+        fn self_invoke(&self, method: &str, params: Value) -> Result<(), String> {
+            self.invoked
+                .lock()
+                .unwrap()
+                .push((method.to_string(), params));
+            Ok(())
+        }
+    }
 
     pub struct FakeHost {
         meta: RefCell<std::collections::HashMap<u32, String>>,

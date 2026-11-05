@@ -86,6 +86,7 @@ const AUTO_SYNC_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 use ipc::*;
 use serde_json::{Value, json};
 use supervisor::Supervisor;
+use surface_link::{HostCall, SendHost};
 use tasty_plugin_sdk::{
     HostHandle, IpcMethodCtx, IpcMethodError, Plugin, SurfaceCreateCtx, SurfaceResult,
 };
@@ -167,7 +168,7 @@ struct Started {
 #[derive(Default)]
 struct SupervisorPlugin {
     /// `on_start` 에서 받아 둔다 — `create_surface` 는 host 를 안 준다(SDK 계약).
-    host: Option<HostHandle>,
+    host: Option<SdkHost>,
     /// `agent_session` surface 별 대화 기록.
     convos: session_surface::Convos,
     /// `file_picker.trigger` 로 보낸 요청 id → 그 요청을 낸 surface.
@@ -213,7 +214,7 @@ fn resolve_pick(
 
 impl SupervisorPlugin {
     /// 대화 탭의 조작 링크(중지 · 비우기 · 이전 대화)면 처리하고 `true` — 아니면 `false`(다른 갈래가 본다).
-    fn tab_control(&mut self, host: &HostHandle, sid: u32, url: &str) -> bool {
+    fn tab_control(&mut self, host: &impl SendHost, sid: u32, url: &str) -> bool {
         if session_surface::parse_stop(url) {
             self.stop_from_tab(host, sid);
         } else if clear::parse_click(url) {
@@ -224,31 +225,31 @@ impl SupervisorPlugin {
             // 입력칸에 친 `/clear` — 말이 아니라 비우기다.
         } else if session_surface::parse_older(url) {
             if let Some(c) = self.convos.get_mut(&sid) {
-                turn_archive::expand_older(&SdkHost(host), &self.sup, sid, c);
+                turn_archive::expand_older(host, &self.sup, sid, c);
             }
         } else if let Some(what) = subagents::parse(url) {
             // "하위 에이전트" 줄 · 패널 머리 — 패널을 열고 닫거나 다시 읽는다.
             if let Some(c) = self.convos.get_mut(&sid) {
-                subagents::click(&SdkHost(host), &self.sup, sid, c, what);
+                subagents::click(host, &self.sup, sid, c, what);
             }
         } else if let Some(c) = self.convos.get(&sid)
-            && statusline::copy_cwd(&SdkHost(host), sid, c, url)
+            && statusline::copy_cwd(host, sid, c, url)
         {
             // 상태줄의 작업 폴더 — 전체 경로를 복사했다.
         } else if let Some(c) = self.convos.get(&sid)
-            && statusline::copy_session(&SdkHost(host), sid, c, url)
+            && statusline::copy_session(host, sid, c, url)
         {
             // 상태줄의 대화 id — 전체 id 를 복사했다.
-        } else if statusline::copy_surface(&SdkHost(host), sid, url) {
+        } else if statusline::copy_surface(host, sid, url) {
             // 상태줄의 surface id — 그 값을 복사했다.
         } else if statusline::parse_toggle(url)
             && let Some(c) = self.convos.get_mut(&sid)
         {
             // 상태줄 접기 · 펴기 — 탭이 쥐고 다시 그린다.
             c.status_folded = !c.status_folded;
-            self.activity.refresh_status(&SdkHost(host), sid, c);
+            self.activity.refresh_status(host, sid, c);
         } else if let Some(c) = self.convos.get_mut(&sid)
-            && prompts::handle_click(&SdkHost(host), &self.sup, sid, c, url)
+            && prompts::handle_click(host, &self.sup, sid, c, url)
         {
             // 물음(권한 확인 · 질문)의 답 단추 — 답을 보내고 카드를 거뒀다.
         } else {
@@ -259,12 +260,8 @@ impl SupervisorPlugin {
 
     /// 대화 탭의 중지(단추 · Esc) — 이 surface 세션의 도는 턴만 멈춘다. 보낸 것을 기억해,
     /// 곧 실패로 닫힐 그 턴을 실패가 아니라 멈춘 턴으로 그리게 한다(`finish_turn`).
-    fn stop_from_tab(&mut self, host: &HostHandle, sid: u32) {
-        let r = ipc::handle_abort(
-            &SdkHost(host),
-            &self.sup,
-            &serde_json::json!({ "surface_id": sid }),
-        );
+    fn stop_from_tab(&mut self, host: &impl SendHost, sid: u32) {
+        let r = ipc::handle_abort(host, &self.sup, &serde_json::json!({ "surface_id": sid }));
         match r {
             Ok(_) => {
                 if let Some(c) = self.convos.get_mut(&sid) {
@@ -286,10 +283,10 @@ impl SupervisorPlugin {
                 "[agent_session] surface={sid}: 중지 — 탭이 기다리던 턴 {closed:?} 을 닫았다"
             );
             for at in closed {
-                session_surface::patch(&SdkHost(host), sid, &session_surface::stopped_msg(at));
+                session_surface::patch(host, sid, &session_surface::stopped_msg(at));
             }
             if let Some(c) = self.convos.get(&sid) {
-                self.activity.refresh_status(&SdkHost(host), sid, c);
+                self.activity.refresh_status(host, sid, c);
             }
             self.flush_queues();
         } else {
@@ -306,7 +303,7 @@ impl SupervisorPlugin {
     ///
     /// `staged` 는 페이지가 대기 칸에 올려 둔 임시 항목 번호다 — 보낸 말을 그 자리에서
     /// 빼고 대화 끝에 진행 중 턴으로 옮긴다(`send_queue::settle_script`).
-    fn send_turn(&mut self, host: &HostHandle, sid: u32, text: &str, staged: Option<u64>) {
+    fn send_turn(&mut self, host: &impl SendHost, sid: u32, text: &str, staged: Option<u64>) {
         let text = text.to_string();
         let Some(session) = self.convos.get(&sid).and_then(|c| c.session_id.clone()) else {
             return;
@@ -319,11 +316,11 @@ impl SupervisorPlugin {
         self.tells.bind(sid, at);
         if let Some(c) = self.convos.get(&sid) {
             session_surface::patch(
-                &SdkHost(host),
+                host,
                 sid,
                 &send_queue::settle_msg(staged, &c.queued, Some(&text)),
             );
-            self.activity.refresh_status(&SdkHost(host), sid, c);
+            self.activity.refresh_status(host, sid, c);
         }
         //  **여기서 다시 싣지 않는다**(0.1.24). 보낸 말은 위 스크립트가 그 자리만
         // 그린다 — 문서를 갈아끼우면 (1) 깜빡이고 (2) 사용자가 그 사이 친 다음
@@ -362,7 +359,7 @@ impl SupervisorPlugin {
                 session_surface::finish_turn(c, at, Err(crate::i18n::t("sup.err.worker_spawn")));
             }
             if let Some(c) = self.convos.get(&sid) {
-                session_surface::push(&SdkHost(host), &self.sup, sid, c, false);
+                session_surface::push(host, &self.sup, sid, c, false);
             }
         }
     }
@@ -379,7 +376,7 @@ impl SupervisorPlugin {
         let linked = self
             .host
             .as_ref()
-            .and_then(|h| surface_link::session_of_surface(&SdkHost(h), surface_id).ok());
+            .and_then(|h| surface_link::session_of_surface(h, surface_id).ok());
         // 대화도 함께 싣는다(R4) — 데몬의 `output` 은 **답만** 들고 질문이
         // 없어 화면을 재구성하지 못한다(실측). 이 탭이 무엇을 보여 주고
         // 있었는지는 우리만 안다.
@@ -407,7 +404,7 @@ impl SupervisorPlugin {
             reply(Err(IpcMethodError::new(i18n::t("sup.err.worker_spawn"))));
             return;
         };
-        let target = session_for(&SdkHost(&hh), params)
+        let target = session_for(&hh, params)
             .and_then(|(sid, session)| Ok((sid, session, ipc::tell_text(params)?)));
         let (sid, session, text) = match target {
             Ok(t) => t,
@@ -426,11 +423,7 @@ impl SupervisorPlugin {
         if tell::waits_on_question(c) {
             send_queue::push(c, &text);
             reply(Ok(tell::queued_behind_question(sid, &session)));
-            session_surface::patch(
-                &SdkHost(&hh),
-                sid,
-                &send_queue::settle_msg(None, &c.queued, None),
-            );
+            session_surface::patch(&hh, sid, &send_queue::settle_msg(None, &c.queued, None));
             return;
         }
         self.tells.park(sid, session, reply, tell::BUDGET);
@@ -442,11 +435,7 @@ impl SupervisorPlugin {
                     "[agent_session] surface={sid}: 턴이 도는 중이라 tell 을 쌓았다 ({}건 대기)",
                     c.queued.len()
                 );
-                session_surface::patch(
-                    &SdkHost(&hh),
-                    sid,
-                    &send_queue::settle_msg(None, &c.queued, None),
-                )
+                session_surface::patch(&hh, sid, &send_queue::settle_msg(None, &c.queued, None))
             }
         }
     }
@@ -462,7 +451,7 @@ impl SupervisorPlugin {
         };
         // 설정을 짧은 캐시로 다시 읽는다 — 트래픽 한도가 이 자리에서 조절기에 걸린다(`KnobCache::get`).
         // 쌓인 말을 보내기 전이라, 그 전송이 세션을 다시 띄우면 그 자식은 지금 설정으로 뜬다.
-        let knobs = self.knobs.get(&SdkHost(&host), std::time::Instant::now());
+        let knobs = self.knobs.get(&host, std::time::Instant::now());
         // 상태줄의 두 시계 — 휴식 시계는 탭 조작 · 명령으로도 밀리는데 그 자리는 상태줄을 안 그린다.
         self.note_clocks(&host, &knobs);
         // 메모리 절약 — 열린 문서가 쓰던 글을 보낼지 정한다(`view_state`).
@@ -494,7 +483,7 @@ impl SupervisorPlugin {
         let Some(host) = self.host.clone() else {
             return;
         };
-        let h = SdkHost(&host);
+        let h = &host;
         // 대화 탭 복제(`copy_of`) — 원본 탭의 설정을 `agent` 갈래가 읽는 칸으로 바꿔 아래를 그대로 지난다.
         // 못 읽으면 시작 화면에 사유를 싣는다(원본이 그새 닫혔거나 세션이 끊긴 경우).
         let mut copy_error = None;
@@ -695,7 +684,7 @@ impl SupervisorPlugin {
         let Some(host) = self.host.clone() else {
             return;
         };
-        let (known, attachable) = session_resolve::form_choices(&SdkHost(&host), &self.sup);
+        let (known, attachable) = session_resolve::form_choices(&host, &self.sup);
         if let Some(c) = self.convos.get_mut(&surface_id) {
             c.known_agents = known;
             c.attachable = attachable;
@@ -731,6 +720,8 @@ impl Plugin for SupervisorPlugin {
     /// 비용은 호출당 **~0.10초**이고 **이어진 수와 무관하다**(실측 1건 대
     /// 6건이 같았다 — 대부분이 왕복 비용이다). 30초 주기면 부담이 없다.
     fn on_start(&mut self, host: HostHandle, _bus: tasty_plugin_sdk::BusHandle) {
+        // SDK 가 주는 핸들을 여기서 포트로 감싼다 — 아래와 모듈은 감싼 것만 본다.
+        let host = SdkHost(host);
         self.host = Some(host.clone());
         self.activity.spawn_poller(host.clone(), self.sup);
         let skills_host = host.clone();
@@ -748,7 +739,7 @@ impl Plugin for SupervisorPlugin {
             let items = commands::menu_items(job.agent_kind.as_deref(), &found);
             skills::store(&job.session, found);
             session_surface::patch(
-                &SdkHost(&skills_host),
+                &skills_host,
                 job.surface_id,
                 &json!({ "type": "commands", "items": items }),
             );
@@ -836,7 +827,7 @@ impl Plugin for SupervisorPlugin {
         // 우클릭 — 호스트 메뉴("터미널 ID 복사")를 연다. 매번 남기는 아래 기록에서 뺀다.
         if let Some(req) = context_menu::parse(&ctx.url) {
             if let Some(host) = self.host.clone() {
-                context_menu::open(&SdkHost(&host), ctx.surface_id, req);
+                context_menu::open(&host, ctx.surface_id, req);
             }
             return;
         }
@@ -936,7 +927,7 @@ impl Plugin for SupervisorPlugin {
                 convo.cwd_pick = c;
             }
             if let Some(convo) = self.convos.get(&sid) {
-                session_surface::push(&SdkHost(&host), &self.sup, sid, convo, false);
+                session_surface::push(&host, &self.sup, sid, convo, false);
             }
             return;
         }
@@ -954,7 +945,7 @@ impl Plugin for SupervisorPlugin {
         if session_surface::parse_refresh(&ctx.url) {
             self.refresh_attachable(sid);
             if let Some(c) = self.convos.get(&sid) {
-                session_surface::push(&SdkHost(&host), &self.sup, sid, c, false);
+                session_surface::push(&host, &self.sup, sid, c, false);
             }
             return;
         }
@@ -971,7 +962,7 @@ impl Plugin for SupervisorPlugin {
             // 그리면 방금 지운 세션이 **그대로 남는다**.
             self.refresh_attachable(sid);
             if let Some(c) = self.convos.get(&sid) {
-                session_surface::push(&SdkHost(&host), &self.sup, sid, c, false);
+                session_surface::push(&host, &self.sup, sid, c, false);
             }
             return;
         }
@@ -1009,7 +1000,7 @@ impl Plugin for SupervisorPlugin {
         if let Some(c) = self.convos.get_mut(&sid)
             && c.session_id.is_none()
         {
-            c.session_id = surface_link::session_of_surface(&SdkHost(&host), sid).ok();
+            c.session_id = surface_link::session_of_surface(&host, sid).ok();
         }
         //  **전송을 워커에 넘긴다**(0.1.23).
         //
@@ -1037,7 +1028,7 @@ impl Plugin for SupervisorPlugin {
                     c.queued.len()
                 );
                 session_surface::patch(
-                    &SdkHost(&host),
+                    &host,
                     sid,
                     &send_queue::settle_msg(staged, &c.queued, None),
                 );
@@ -1049,7 +1040,7 @@ impl Plugin for SupervisorPlugin {
     fn on_event(&mut self, ctx: tasty_plugin_sdk::EventDispatchCtx) {
         if ctx.envelope.key == context_menu::SELECTED_EVENT {
             if let Some(host) = self.host.clone() {
-                context_menu::on_selected(&SdkHost(&host), &ctx.envelope.payload, |sid| {
+                context_menu::on_selected(&host, &ctx.envelope.payload, |sid| {
                     self.convos.contains_key(&sid)
                 });
             }
@@ -1057,7 +1048,7 @@ impl Plugin for SupervisorPlugin {
         }
         if ctx.envelope.key == lazy_webview::WEBVIEW_CREATED_EVENT {
             if let Some(host) = self.host.clone() {
-                self.webview_created(&SdkHost(&host), &ctx.envelope.payload);
+                self.webview_created(&host, &ctx.envelope.payload);
             }
             return;
         }
@@ -1090,10 +1081,10 @@ impl Plugin for SupervisorPlugin {
         // 남겨 두면 다음에 다시 그릴 때마다 사용자가 고친 값을 덮는다.
         if c.pick_target == session_surface::PickField::Start {
             c.cwd_pick = dir;
-            session_surface::push(&SdkHost(&host), &self.sup, sid, c, false);
+            session_surface::push(&host, &self.sup, sid, c, false);
         } else {
             c.field_pick = Some((c.pick_target, dir));
-            session_surface::push(&SdkHost(&host), &self.sup, sid, c, false);
+            session_surface::push(&host, &self.sup, sid, c, false);
             c.field_pick = None;
         }
     }
@@ -1133,7 +1124,7 @@ impl Plugin for SupervisorPlugin {
         // `default_port_file()` 를 다시 불렀다(11군데).
         let sup = self.sup;
         // 호스트도 **경계 하나로** 본다 — 여기서 한 번만 감싼다.
-        let host = SdkHost(&host);
+        let host = SdkHost(host);
         // 세션을 겨눈 명령은 휴식 시계를 민다 — 회수 기한만 늦추고 캐시 시계는 안 건드린다.
         if sync_compact::TOUCHING_METHODS.contains(&method.as_str())
             && let Ok(sid) = require_surface(&params)
@@ -1386,11 +1377,21 @@ impl Plugin for SupervisorPlugin {
 // 어댑터를 두는 이유: `surface_link` 가 SDK 타입을 몰라야 시험이 호스트 없이
 // 그 논리를 잰다. SDK 를 직접 쓰면 그 모듈을 검사하려고 plugin 런타임이
 // 통째로 필요해진다(spec 의 "포트는 검증 가능성의 전제" 와 같은 축).
-struct SdkHost<'a>(&'a HostHandle);
+//
+// 핸들을 소유한다 — 복제가 싸고(`Arc` 몇 개) `Send` 라 워커 스레드에 그대로 넘긴다. 모듈은 이 타입을
+// 모르고 `HostCall`·`SendHost` 로만 받는다. 감싸는 것은 SDK 가 핸들을 주는 자리(`on_start`·IPC·이벤트)뿐이다.
+#[derive(Clone)]
+struct SdkHost(HostHandle);
 
-impl surface_link::HostCall for SdkHost<'_> {
+impl surface_link::HostCall for SdkHost {
     fn call(&self, method: &str, params: Value) -> Result<Value, String> {
         self.0.call(method, params).map_err(|e| e.to_string())
+    }
+
+    fn self_invoke(&self, method: &str, params: Value) -> Result<(), String> {
+        self.0
+            .self_invoke(method, params)
+            .map_err(|e| e.to_string())
     }
 }
 

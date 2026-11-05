@@ -14,6 +14,7 @@
 //! 없으므로 같은 길로 바쁨이 풀린다 — 중지 단추가 듣지 않던 상태가 사라진다.
 
 use crate::session_surface::{self, Convo};
+use crate::surface_link::SendHost;
 
 /// 이 주기의 판정을 반영하고, 닫을 때가 됐으면 `true`.
 ///
@@ -81,7 +82,7 @@ pub fn force_stop(convo: &mut Convo) -> Vec<usize> {
 
 impl crate::SupervisorPlugin {
     /// 활동 폴링마다 — 데몬은 끝났다는데 탭이 기다리는 overdue 턴을 닫는다.
-    pub(crate) fn close_stale_overdue(&mut self, host: &crate::SdkHost<'_>) {
+    pub(crate) fn close_stale_overdue(&mut self, host: &impl SendHost) {
         let mut closed = Vec::new();
         for (&sid, c) in self.convos.iter_mut() {
             let active = self.activity.daemon_active(c);

@@ -30,6 +30,7 @@ use serde_json::Value;
 
 use crate::session_surface::Turn;
 use crate::supervisor::Supervisor;
+use crate::surface_link::SendHost;
 use crate::turn_archive::{self, Limits};
 
 /// 이 길이를 넘는 줄은 풀지 않는다 — 도구 결과·내부 기록이다(실측 2026-10-20: 4.5MB 기록에서
@@ -348,7 +349,7 @@ pub const METHOD: &str = "agent_session.history_loaded";
 /// 호스트가 plugin 을 응답 없음으로 죽이는 60초에 닿는다.
 /// 그래서 워커가 읽고 [`METHOD`] 로 넘긴다 — 탭은 먼저 빈 채로 뜨고 조금 뒤 이전 턴이 채워진다.
 pub fn load_in_background<S: Supervisor + Send + 'static>(
-    host: tasty_plugin_sdk::HostHandle,
+    host: impl SendHost,
     sup: S,
     surface_id: u32,
     session: String,

@@ -46,8 +46,8 @@ const RULES: &[Rule] = &[
     Rule {
         needle: "HostHandle",
         allowed: &[MAIN],
-        modules: 14,
-        sites: 37,
+        modules: 0,
+        sites: 0,
         instead: "SDK 핸들 대신 `H: HostCall` 을 받고 main.rs 에서 `SdkHost` 로 감싸 넘긴다",
     },
     Rule {
@@ -60,8 +60,8 @@ const RULES: &[Rule] = &[
     Rule {
         needle: "SdkHost",
         allowed: &[MAIN],
-        modules: 15,
-        sites: 61,
+        modules: 0,
+        sites: 0,
         instead: "`&impl HostCall` 을 받아 호출자가 감싼 값을 그대로 넘긴다",
     },
     Rule {

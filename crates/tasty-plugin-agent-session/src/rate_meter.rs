@@ -294,7 +294,7 @@ impl crate::SupervisorPlugin {
         }
         for sid in changed {
             if let Some(c) = self.convos.get(&sid) {
-                self.activity.refresh_status(&crate::SdkHost(&host), sid, c);
+                self.activity.refresh_status(&host, sid, c);
             }
         }
     }

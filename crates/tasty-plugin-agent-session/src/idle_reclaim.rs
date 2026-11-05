@@ -7,12 +7,12 @@
 
 use crate::session_surface::Convo;
 use crate::supervisor::Supervisor;
-use crate::{SdkHost, surface_link};
-use tasty_plugin_sdk::HostHandle;
+use crate::surface_link;
+use crate::surface_link::SendHost;
 
 impl crate::SupervisorPlugin {
     /// 탭 하나의 세션을 내린다 — 그새 할 일이 생겼으면(`sync_compact::settled`) 그대로 둔다.
-    pub(crate) fn idle_reclaim(&mut self, host: &HostHandle, sid: u32) {
+    pub(crate) fn idle_reclaim(&mut self, host: &impl SendHost, sid: u32) {
         let Some(c) = self.convos.get_mut(&sid) else {
             return;
         };
@@ -33,9 +33,9 @@ impl crate::SupervisorPlugin {
 }
 
 /// 회수를 탭에 반영한다 — 표시를 못 켜도 회수는 되돌리지 않는다(`ipc::handle_sleep` 과 같은 판단).
-fn mark(host: &HostHandle, sid: u32, c: &mut Convo) {
+fn mark(host: &impl SendHost, sid: u32, c: &mut Convo) {
     c.sync.reclaimed = true;
-    if let Err(e) = surface_link::mark_reclaimed(&SdkHost(host), sid) {
+    if let Err(e) = surface_link::mark_reclaimed(host, sid) {
         tracing::debug!("[agent_session] surface={sid}: 회수 표시 실패: {e}");
     }
 }

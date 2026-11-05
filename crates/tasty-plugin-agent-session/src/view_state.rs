@@ -12,10 +12,9 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
-use tasty_plugin_sdk::HostHandle;
 
-use crate::SdkHost;
 use crate::session_surface::Convo;
+use crate::surface_link::SendHost;
 
 /// 설정 키 — 호스트도 같은 키를 읽어 WebView 를 내린다(`webview_kind::RELEASE_HIDDEN_KEY`).
 pub const SAVER_KEY: &str = "release_hidden_webview";
@@ -152,11 +151,11 @@ impl crate::SupervisorPlugin {
     }
 
     /// 설정을 탭마다 싣고, 바뀐 탭의 페이지에 알린다(`flush_queues`).
-    pub(crate) fn note_view_saver(&mut self, host: &HostHandle, on: bool) {
+    pub(crate) fn note_view_saver(&mut self, host: &impl SendHost, on: bool) {
         for (&sid, c) in self.convos.iter_mut() {
             if c.view.save != on {
                 c.view.save = on;
-                crate::session_surface::patch(&SdkHost(host), sid, &save_msg(on));
+                crate::session_surface::patch(host, sid, &save_msg(on));
             }
         }
     }

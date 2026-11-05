@@ -42,11 +42,11 @@
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use tasty_plugin_sdk::{HostHandle, IpcMethodError};
+use tasty_plugin_sdk::IpcMethodError;
 
-use crate::SdkHost;
 use crate::session_surface::{self, Convo};
 use crate::surface_link::HostCall;
+use crate::surface_link::SendHost;
 use crate::usage::Usage;
 use crate::{clear, i18n};
 
@@ -824,11 +824,11 @@ impl crate::SupervisorPlugin {
     /// 현행화를 시작한다 — 거절이면 그 사유. 보내는 길은 사용자 턴과 같다(`send_turn`).
     pub(crate) fn start_sync(
         &mut self,
-        host: &HostHandle,
+        host: &impl SendHost,
         sid: u32,
         mode: Mode,
     ) -> Result<(), String> {
-        let knobs = self.knobs.get(&SdkHost(host), Instant::now());
+        let knobs = self.knobs.get(host, Instant::now());
         let Some(c) = self.convos.get_mut(&sid) else {
             return Err(i18n::t("sup.sync.need_tab"));
         };
@@ -861,7 +861,7 @@ impl crate::SupervisorPlugin {
             Mode::Limit => "sync_compact_limit",
         };
         let before = c.usage.context_used.unwrap_or(0) as f64;
-        if let Err(e) = crate::surface_link::record_metric(&SdkHost(host), sid, metric, before) {
+        if let Err(e) = crate::surface_link::record_metric(host, sid, metric, before) {
             tracing::debug!("[agent_session] surface={sid}: 현행화 텔레메트리 실패: {e:?}");
         }
         tracing::info!("[agent_session] surface={sid}: 현행화를 보낸다({mode:?})");
@@ -870,10 +870,10 @@ impl crate::SupervisorPlugin {
     }
 
     /// IPC · CLI — 거절 사유는 탭의 알림 줄에도 보인다.
-    pub(crate) fn sync_from_tab(&mut self, host: &HostHandle, sid: u32) -> Result<(), String> {
+    pub(crate) fn sync_from_tab(&mut self, host: &impl SendHost, sid: u32) -> Result<(), String> {
         let got = self.start_sync(host, sid, Mode::Manual);
         let note = got.as_ref().err().map(String::as_str);
-        session_surface::patch(&SdkHost(host), sid, &clear::note_msg(note));
+        session_surface::patch(host, sid, &clear::note_msg(note));
         got
     }
 
@@ -883,7 +883,7 @@ impl crate::SupervisorPlugin {
             .host
             .clone()
             .ok_or_else(|| IpcMethodError::new(i18n::t("sup.err.worker_spawn")))?;
-        let (sid, _session) = crate::ipc::session_for(&SdkHost(&host), params)?;
+        let (sid, _session) = crate::ipc::session_for(&host, params)?;
         if !self.convos.contains_key(&sid) {
             return Err(IpcMethodError::new(i18n::t("sup.sync.need_tab")));
         }
@@ -893,8 +893,8 @@ impl crate::SupervisorPlugin {
     }
 
     /// 턴 끝에서 임계치를 다시 판정한다 — 설정은 이때 읽는다(턴당 한 번).
-    pub(crate) fn judge_after_result(&mut self, host: &HostHandle, sid: u32) {
-        let knobs = self.knobs.get(&SdkHost(host), Instant::now());
+    pub(crate) fn judge_after_result(&mut self, host: &impl SendHost, sid: u32) {
+        let knobs = self.knobs.get(host, Instant::now());
         let Some(c) = self.convos.get_mut(&sid) else {
             return;
         };
@@ -921,8 +921,8 @@ impl crate::SupervisorPlugin {
         // 실패 표지는 다음 현행화까지 남기지 않는다 — 오류 없이 끝난 턴이 오면 통신이 돌아온 것이다.
         if recovered(&c.sync, c.hookless.turn_error) {
             c.sync.failed = None;
-            session_surface::patch(&SdkHost(host), sid, &clear::note_msg(None));
-            self.activity.refresh_status(&SdkHost(host), sid, c);
+            session_surface::patch(host, sid, &clear::note_msg(None));
+            self.activity.refresh_status(host, sid, c);
         }
         self.watch_cache(host, sid, gap);
     }
@@ -984,9 +984,9 @@ impl crate::SupervisorPlugin {
     ///
     /// 한가한 탭만 연다(도는 턴 위에 얹지 않는다). 거절돼도 이 창에서는 다시 안 쏜다 — 2초마다 같은 거절을
     /// 되풀이하지 않게. 창이 풀려 시각이 바뀌면 다시 열 수 있다.
-    fn run_limit_syncs(&mut self, host: &HostHandle) {
+    fn run_limit_syncs(&mut self, host: &impl SendHost) {
         let now = Instant::now();
-        let bar = self.knobs.get(&SdkHost(host), now).limit_share;
+        let bar = self.knobs.get(host, now).limit_share;
         let mut opened: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         let due: Vec<(u32, i64, String)> = self
             .convos
@@ -1030,12 +1030,12 @@ impl crate::SupervisorPlugin {
 
     /// 쉬는 탭을 캐시가 식기 전에 현행화하거나 내린다 — 설정은 후보가 있을 때만 읽는다(2초마다 도는
     /// 자리라서).
-    fn run_idle_syncs(&mut self, host: &HostHandle) {
+    fn run_idle_syncs(&mut self, host: &impl SendHost) {
         let now = Instant::now();
         if !self.convos.values().any(|c| candidate(c, now)) {
             return;
         }
-        let knobs = self.knobs.get(&SdkHost(host), Instant::now());
+        let knobs = self.knobs.get(host, Instant::now());
         let due: Vec<(u32, IdleStep)> = self
             .convos
             .iter()
@@ -1095,9 +1095,9 @@ impl crate::SupervisorPlugin {
     ///
     /// 단 그 프로필이 429 로 막혀 있으면 내리지 않는다. 내린 세션은 다음 입력에 컨텍스트 전체를 다시 써서
     /// 차단이 풀리자마자 큰 요청을 낸다.
-    fn after_idle_sync(&mut self, host: &HostHandle, sid: u32, mode: Option<Mode>) {
+    fn after_idle_sync(&mut self, host: &impl SendHost, sid: u32, mode: Option<Mode>) {
         let now = Instant::now();
-        let knobs = self.knobs.get(&SdkHost(host), now);
+        let knobs = self.knobs.get(host, now);
         if mode != Some(Mode::Idle) || !knobs.reclaim {
             return;
         }
@@ -1130,27 +1130,27 @@ impl crate::SupervisorPlugin {
             .map(|c| crate::rate_block::profile_of(c).to_string())
     }
 
-    fn sync_failed(&mut self, host: &HostHandle, sid: u32, why: String) {
+    fn sync_failed(&mut self, host: &impl SendHost, sid: u32, why: String) {
         let Some(c) = self.convos.get_mut(&sid) else {
             return;
         };
         tracing::warn!("[agent_session] surface={sid}: 현행화를 멈춘다: {why}");
         let mode = phase_mode(&c.sync.phase);
         if let Some(mode) = mode {
-            crate::session_log::record(&SdkHost(host), sid, c, mode, Some(&why));
+            crate::session_log::record(host, sid, c, mode, Some(&why));
         }
         c.sync.phase = Phase::Idle;
         c.sync.armed = false;
         c.sync.pending_auto = false;
-        session_surface::patch(&SdkHost(host), sid, &clear::note_msg(Some(&why)));
+        session_surface::patch(host, sid, &clear::note_msg(Some(&why)));
         c.sync.failed = Some(why);
-        self.activity.refresh_status(&SdkHost(host), sid, c);
+        self.activity.refresh_status(host, sid, c);
         self.after_idle_sync(host, sid, mode);
     }
 
     /// compact 제어 턴 — 보내는 것은 워커가 하고 끝은 [`METHOD`] 로 온다(`clear::begin` 과 같은 길).
-    fn start_compact(&mut self, host: &HostHandle, sid: u32, mode: Mode) {
-        let knobs = self.knobs.get(&SdkHost(host), Instant::now());
+    fn start_compact(&mut self, host: &impl SendHost, sid: u32, mode: Mode) {
+        let knobs = self.knobs.get(host, Instant::now());
         let Some(c) = self.convos.get_mut(&sid) else {
             return;
         };
@@ -1161,7 +1161,7 @@ impl crate::SupervisorPlugin {
         // 제어 턴은 대화 턴으로 안 그린다 — 대신 어느 설정이 보냈는지 `[system]` 줄로 남긴다.
         let line = crate::sys_note::open(c, crate::sys_note::compact_text(mode));
         if let Some(js) = crate::sys_note::message(c, line) {
-            session_surface::patch(&SdkHost(host), sid, &js);
+            session_surface::patch(host, sid, &js);
         }
         // 이 탭이 연 턴이다 — 그 끝 줄이 "에이전트가 이어서" 로 붙지 않게(`own_turns`).
         c.own_turns.opened();
@@ -1192,7 +1192,7 @@ impl crate::SupervisorPlugin {
         }
         tracing::info!("[agent_session] surface={sid}: compact 를 보냈다");
         if let Some(c) = self.convos.get(&sid) {
-            self.activity.refresh_status(&SdkHost(host), sid, c);
+            self.activity.refresh_status(host, sid, c);
         }
     }
 
@@ -1210,22 +1210,22 @@ impl crate::SupervisorPlugin {
                 tracing::info!("[agent_session] surface={sid}: compact 끝");
                 let mode = phase_mode(&c.sync.phase);
                 if let Some(mode) = mode {
-                    crate::session_log::record(&SdkHost(&host), sid, c, mode, None);
+                    crate::session_log::record(&host, sid, c, mode, None);
                 }
                 c.sync.phase = Phase::Idle;
                 c.sync.verify = true;
                 let line = crate::sys_note::settle(c, crate::sys_note::State::Done);
                 if let Some(js) = line.and_then(|i| crate::sys_note::message(c, i)) {
-                    session_surface::patch(&SdkHost(&host), sid, &js);
+                    session_surface::patch(&host, sid, &js);
                 }
                 c.sync.failed = None;
-                self.activity.refresh_status(&SdkHost(&host), sid, c);
+                self.activity.refresh_status(&host, sid, c);
                 self.after_idle_sync(&host, sid, mode);
             }
             Err(why) => {
                 let line = crate::sys_note::settle(c, crate::sys_note::State::Failed(why.clone()));
                 if let Some(js) = line.and_then(|i| crate::sys_note::message(c, i)) {
-                    session_surface::patch(&SdkHost(&host), sid, &js);
+                    session_surface::patch(&host, sid, &js);
                 }
                 let why = i18n::t1("sup.sync.compact_failed", &why);
                 self.sync_failed(&host, sid, why);
@@ -2166,6 +2166,68 @@ mod tests {
         assert!(
             body("fn start_sync(").contains("knobs.idle_tokens"),
             "유휴 기준을 안 쓴다"
+        );
+    }
+
+    /// 껍데기 메서드를 가짜 호스트로 잰다 — 실패한 현행화는 멈추고, 사유를 탭에 띄우고, 실패 표지를 남긴다.
+    /// 유휴 현행화가 아니므로 회수(데몬 호출)로 가지 않는다.
+    #[test]
+    fn a_failed_sync_stops_and_shows_its_reason_through_the_host() {
+        let host = crate::surface_link::tests_support::SharedHost::default();
+        let mut plugin = crate::SupervisorPlugin::default();
+        let mut c = Convo {
+            session_id: Some("s1".into()),
+            ..Default::default()
+        };
+        c.sync.phase = Phase::Compacting { mode: Mode::Manual };
+        c.sync.armed = true;
+        c.sync.pending_auto = true;
+        plugin.convos.insert(7, c);
+
+        plugin.sync_failed(&host, 7, "boom".into());
+
+        let c = &plugin.convos[&7];
+        assert!(matches!(c.sync.phase, Phase::Idle), "현행화가 안 멈췄다");
+        assert!(!c.sync.armed && !c.sync.pending_auto, "자동 수행이 남았다");
+        assert_eq!(c.sync.failed.as_deref(), Some("boom"));
+        let posted = host.posted_to(7);
+        assert!(
+            posted.contains(&clear::note_msg(Some("boom"))),
+            "사유를 탭에 안 띄웠다: {posted:?}"
+        );
+        assert!(
+            posted.iter().any(|m| m["type"] == "status.set"),
+            "상태줄을 다시 안 그렸다: {posted:?}"
+        );
+        assert!(host.invoked().is_empty(), "워커를 띄울 자리가 아니다");
+    }
+
+    /// 실패 표지가 있던 탭에 오류 없는 턴이 끝나면 표지를 지우고 안내를 걷는다 — 같은 가짜 호스트로 잰다.
+    #[test]
+    fn a_clean_turn_after_a_failure_clears_the_note_through_the_host() {
+        let host = crate::surface_link::tests_support::SharedHost::default();
+        let mut plugin = crate::SupervisorPlugin::default();
+        let mut c = Convo {
+            session_id: Some("s1".into()),
+            ..Default::default()
+        };
+        c.sync.failed = Some("earlier".into());
+        plugin.convos.insert(7, c);
+
+        plugin.judge_after_result(&host, 7);
+
+        assert_eq!(plugin.convos[&7].sync.failed, None, "실패 표지가 남았다");
+        let posted = host.posted_to(7);
+        assert!(
+            posted.contains(&clear::note_msg(None)),
+            "안내를 안 걷었다: {posted:?}"
+        );
+        // 설정은 호스트에서 읽는다 — 가짜가 답한 null 은 기본값이 된다.
+        assert!(
+            host.calls()
+                .iter()
+                .any(|(m, _)| m == "settings.get_plugin_setting"),
+            "설정을 안 읽었다"
         );
     }
 

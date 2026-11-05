@@ -42,6 +42,7 @@ use serde_json::{Value, json};
 
 use crate::session_surface::{self, Convo, Convos, Turn};
 use crate::surface_link::HostCall;
+use crate::surface_link::SendHost;
 
 /// 워커가 되던지는 메서드 — plugin 만 부른다(`self_invoke`).
 pub const METHOD: &str = "agent_session.stream";
@@ -94,7 +95,7 @@ impl Streams {
     /// 다음 확인 때 물러나게 한다.
     pub fn sync<S: crate::supervisor::Supervisor + Copy + Send + 'static>(
         &mut self,
-        host: &tasty_plugin_sdk::HostHandle,
+        host: &impl SendHost,
         sup: S,
         convos: &Convos,
     ) {
@@ -294,7 +295,7 @@ fn note_email(convos: &mut Convos, session: &str, email: &str) -> Vec<u32> {
 /// 그 세션 프로필의 계정을 한 번 찾아 싣는다 — 프로필을 찾았으면(계정이 없어도) 다시 안 묻는다.
 /// `false` 면 plugin 이 내려가는 중이다.
 fn send_email(
-    host: &tasty_plugin_sdk::HostHandle,
+    host: &impl SendHost,
     sup: &impl crate::supervisor::Supervisor,
     id: &str,
 ) -> Option<bool> {
@@ -422,7 +423,7 @@ fn append_msg(turn: &Turn) -> Value {
 
 /// 세션 하나를 따라가는 워커 — 끊기면 다시 붙고, 표에서 빠지면 물러난다.
 fn spawn_worker<S: crate::supervisor::Supervisor + Send + 'static>(
-    host: tasty_plugin_sdk::HostHandle,
+    host: impl SendHost,
     sup: S,
     wanted: Wanted,
     id: String,
@@ -515,7 +516,7 @@ fn spawn_worker<S: crate::supervisor::Supervisor + Send + 'static>(
 /// 받기 상한(`IDLE_CHECK`)에 걸리는 것은 정상이다 — 그때 "아직 볼 것인가" 를 확인한다.
 fn follow(
     rx: &std::sync::mpsc::Receiver<Value>,
-    host: &tasty_plugin_sdk::HostHandle,
+    host: &impl SendHost,
     id: &str,
     still_wanted: &impl Fn() -> bool,
     tracker: &mut Option<crate::budget::Tracker>,

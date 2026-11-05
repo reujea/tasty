@@ -21,11 +21,12 @@
 //! 재시작한다. 그래서 [`BUDGET`] 안에 답이 없으면 **아직 도는 중**이라고 먼저 답한다 —
 //! 실패가 아니다. 턴은 데몬에서 계속 돌고, 답은 탭과 `supervisor output` 에 남는다.
 
+use crate::surface_link::SendHost;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tasty_plugin_sdk::{HostHandle, IpcMethodError};
+use tasty_plugin_sdk::IpcMethodError;
 
 /// 답을 기다리는 상한 — 호스트의 namespace 호출 상한(150 초)보다 넉넉히 짧게.
 pub const BUDGET: Duration = Duration::from_secs(120);
@@ -114,7 +115,7 @@ impl Tells {
 
 /// 탭이 없는 길 — 워커가 보내고 답한다. 상한 감시는 같다.
 pub fn direct<S: crate::supervisor::Supervisor + Send + 'static>(
-    host: HostHandle,
+    host: impl SendHost,
     sup: S,
     reply: Reply,
     sid: u32,
@@ -127,7 +128,7 @@ pub fn direct<S: crate::supervisor::Supervisor + Send + 'static>(
         .spawn({
             let slot = slot.clone();
             move || {
-                let out = crate::ipc::handle_tell(&crate::SdkHost(&host), &sup, &params);
+                let out = crate::ipc::handle_tell(&host, &sup, &params);
                 send(&slot, out);
             }
         })

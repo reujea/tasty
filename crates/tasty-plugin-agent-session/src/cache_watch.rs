@@ -22,6 +22,7 @@
 use std::time::Duration;
 
 use crate::surface_link::HostCall;
+use crate::surface_link::SendHost;
 
 use crate::i18n;
 
@@ -231,12 +232,7 @@ fn notify_on<H: HostCall>(host: &H) -> bool {
 impl crate::SupervisorPlugin {
     /// 턴 끝(`judge_after_result`) — 그 턴의 첫 호출을 판정하고 지표·알림을 낸다. `gap` 은 직전
     /// 턴 끝부터 이번 턴 첫 호출까지(모르면 `None`).
-    pub(crate) fn watch_cache(
-        &mut self,
-        host: &crate::HostHandle,
-        sid: u32,
-        gap: Option<Duration>,
-    ) {
+    pub(crate) fn watch_cache(&mut self, host: &impl SendHost, sid: u32, gap: Option<Duration>) {
         let Some(c) = self.convos.get_mut(&sid) else {
             return;
         };
@@ -254,7 +250,7 @@ impl crate::SupervisorPlugin {
         let why = cause(&c.cache.prev, &now);
         let was_shown = c.cache.shown.is_some();
         let events = observe(&mut c.cache, &now);
-        let h = crate::SdkHost(host);
+        let h = host;
         if events.is_empty() {
             if was_shown {
                 self.activity.refresh_status(&h, sid, c);

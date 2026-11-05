@@ -41,6 +41,7 @@ use crate::session_surface::Convo;
 #[cfg(test)]
 use crate::session_surface::escape;
 use crate::supervisor::Supervisor;
+use crate::surface_link::SendHost;
 
 /// "에이전트 내역" 줄의 링크 표지(패널 열기 · 닫기) — 다른 표지(`agent-older` 등)와 달라야 한다.
 const MARK: &str = "agent-subs";
@@ -882,7 +883,7 @@ pub fn by_ipc<H: crate::surface_link::HostCall, S: Supervisor>(
 /// 탭 쪽 처리 — 대화를 만지므로 plugin 의 메서드로 둔다.
 impl crate::SupervisorPlugin {
     /// 원문 줄 뒤 · 활동 폴링마다 부른다.
-    pub(crate) fn refresh_subagents(&mut self, host: &crate::SdkHost<'_>) {
+    pub(crate) fn refresh_subagents(&mut self, host: &impl SendHost) {
         refresh_due(host, &self.sup, &mut self.convos, Instant::now());
     }
 }

@@ -13,11 +13,10 @@
 use std::time::Instant;
 
 use serde_json::{Value, json};
-use tasty_plugin_sdk::HostHandle;
 
-use crate::SdkHost;
 use crate::agents::CacheTtl;
 use crate::session_surface::Convo;
+use crate::surface_link::SendHost;
 use crate::sync_compact::{Knobs, cache_ttl, idle_wait, rest_since};
 
 /// 시계를 그리는 데 드는 설정과 마지막으로 그린 기한. 저장하지 않는다.
@@ -111,11 +110,11 @@ pub fn tokens(c: &Convo, busy: bool, now: Instant, now_unix: i64) -> Vec<Value> 
 
 impl crate::SupervisorPlugin {
     /// 설정 묶음을 탭마다 싣고, 시계 기한이 바뀐 탭의 상태줄을 다시 그린다(`flush_queues`).
-    pub(crate) fn note_clocks(&mut self, host: &HostHandle, knobs: &Knobs) {
+    pub(crate) fn note_clocks(&mut self, host: &impl SendHost, knobs: &Knobs) {
         for (&sid, c) in self.convos.iter_mut() {
             let ttl = knobs.ttl_of(c);
             if note(c, ttl, knobs.reclaim) {
-                self.activity.refresh_status(&SdkHost(host), sid, c);
+                self.activity.refresh_status(host, sid, c);
             }
         }
     }

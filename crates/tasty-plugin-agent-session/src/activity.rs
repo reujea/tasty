@@ -40,6 +40,7 @@ use serde_json::{Value, json};
 use crate::session_surface::{self, Convos};
 use crate::supervisor::Supervisor;
 use crate::surface_link::HostCall;
+use crate::surface_link::SendHost;
 
 /// 데몬에 묻는 주기. 사람이 "멈췄나?" 를 느끼기 전에 표시가 바뀔 만큼 촘촘하되,
 /// 왕복 비용(~0.10초)이 묻힐 만큼은 길게.
@@ -75,11 +76,7 @@ pub struct Activity {
 
 impl Activity {
     /// 주기 워커를 띄운다. 실패해도 plugin 은 돈다 — 표시만 안 나온다.
-    pub fn spawn_poller<S: Supervisor + Send + 'static>(
-        &self,
-        host: tasty_plugin_sdk::HostHandle,
-        sup: S,
-    ) {
+    pub fn spawn_poller<S: Supervisor + Send + 'static>(&self, host: impl SendHost, sup: S) {
         let watching = Arc::clone(&self.watching);
         if std::thread::Builder::new()
             .name("agent-session-activity".to_string())

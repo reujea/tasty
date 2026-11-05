@@ -26,11 +26,11 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
-use tasty_plugin_sdk::{HostHandle, IpcMethodError};
+use tasty_plugin_sdk::IpcMethodError;
 
-use crate::SdkHost;
 use crate::ipc::session_for;
 use crate::session_surface::{self, Convo, escape, has_mark, query_of};
+use crate::surface_link::SendHost;
 use crate::tell::{self, Reply};
 use crate::{i18n, turn_archive};
 
@@ -224,7 +224,7 @@ pub fn direct<S: crate::supervisor::Supervisor + Send + 'static>(
 ///
 /// `busy` 는 호출부가 `activity::Activity::is_busy` 로 잰 값이다(그쪽이 데몬의 턴까지 본다).
 pub fn begin<S: crate::supervisor::Supervisor + Send + 'static>(
-    host: &tasty_plugin_sdk::HostHandle,
+    host: &impl SendHost,
     sup: S,
     sid: u32,
     c: &mut Convo,
@@ -265,14 +265,14 @@ pub fn begin<S: crate::supervisor::Supervisor + Send + 'static>(
 /// 탭 쪽 처리 — plugin 상태(대화 · 활동 · 대기 호출)를 함께 만지므로 plugin 의 메서드로 둔다.
 impl crate::SupervisorPlugin {
     /// 입력칸에 친 `/clear` 면 비우고 `true` — 페이지가 대기 칸에 올린 임시 항목을 거둔다.
-    pub(crate) fn clear_typed(&mut self, host: &HostHandle, sid: u32, url: &str) -> bool {
+    pub(crate) fn clear_typed(&mut self, host: &impl SendHost, sid: u32, url: &str) -> bool {
         if !session_surface::parse_input(url).is_some_and(|t| is_command(&t)) {
             return false;
         }
         if let Some(c) = self.convos.get(&sid) {
             let staged = crate::send_queue::parse_nonce(url);
             session_surface::patch(
-                &SdkHost(host),
+                host,
                 sid,
                 &crate::send_queue::settle_msg(staged, &c.queued, None),
             );
@@ -286,7 +286,7 @@ impl crate::SupervisorPlugin {
     /// 거절되면 그 사유를 탭에 보이고, IPC 로 왔으면 그 호출에도 같은 사유로 답한다.
     pub(crate) fn clear_from_tab(
         &mut self,
-        host: &HostHandle,
+        host: &impl SendHost,
         sid: u32,
         reply: Option<tell::Reply>,
     ) {
@@ -298,14 +298,14 @@ impl crate::SupervisorPlugin {
             Ok(()) => {
                 tracing::info!("[agent_session] surface={sid}: 대화를 비우러 보냈다");
                 self.clears.park_opt(sid, reply);
-                session_surface::patch(&SdkHost(host), sid, &note_msg(None));
+                session_surface::patch(host, sid, &note_msg(None));
                 if let Some(c) = self.convos.get(&sid) {
-                    self.activity.refresh_status(&SdkHost(host), sid, c);
+                    self.activity.refresh_status(host, sid, c);
                 }
             }
             Err(why) => {
                 tracing::info!("[agent_session] surface={sid}: 비우기 거절: {why}");
-                session_surface::patch(&SdkHost(host), sid, &note_msg(Some(&why)));
+                session_surface::patch(host, sid, &note_msg(Some(&why)));
                 if let Some(reply) = reply
                     && !reply(Err(IpcMethodError::new(why)))
                 {
@@ -323,7 +323,7 @@ impl crate::SupervisorPlugin {
             reply(Err(IpcMethodError::new(i18n::t("sup.err.worker_spawn"))));
             return;
         };
-        let (sid, session) = match session_for(&SdkHost(&hh), params) {
+        let (sid, session) = match session_for(&hh, params) {
             Ok(t) => t,
             Err(e) => {
                 reply(Err(e));
@@ -353,24 +353,20 @@ impl crate::SupervisorPlugin {
                 reset(c);
                 turn_archive::remove_for(&session);
                 // 남겨 둔 상태줄 값도 비운다 — 안 비우면 다시 뜬 탭이 비우기 전 값을 되살린다.
-                crate::surface_link::save_usage(
-                    &SdkHost(&host),
-                    sid,
-                    &crate::usage::to_snapshot(&c.usage),
-                );
+                crate::surface_link::save_usage(&host, sid, &crate::usage::to_snapshot(&c.usage));
                 tracing::info!("[agent_session] surface={sid}: 대화를 비웠다");
                 // 대화 전체가 바뀌었다 — 고칠 자리가 없으니 문서를 다시 싣는다.
                 let busy = self.activity.is_busy(c);
-                session_surface::push(&SdkHost(&host), &self.sup, sid, c, busy);
+                session_surface::push(&host, &self.sup, sid, c, busy);
             }
             Err(why) => {
                 tracing::warn!("[agent_session] surface={sid}: 비우기 실패: {why}");
                 let why = i18n::t1("sup.err.clear_failed", why);
-                session_surface::patch(&SdkHost(&host), sid, &note_msg(Some(&why)));
+                session_surface::patch(&host, sid, &note_msg(Some(&why)));
             }
         }
         if let Some(c) = self.convos.get(&sid) {
-            self.activity.refresh_status(&SdkHost(&host), sid, c);
+            self.activity.refresh_status(&host, sid, c);
         }
         self.clears.settle(sid, &session, &got);
         self.flush_queues();
