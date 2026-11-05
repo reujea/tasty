@@ -367,6 +367,8 @@ impl Activity {
             return;
         };
         for (&sid, convo) in convos.iter_mut() {
+            // 옛 판이 대화 id 로 덮은 잇기를 먼저 되돌린다 — 그래야 아래에서 행을 찾는다(B107).
+            crate::hookless::repair_link(host, sid, convo, rows);
             let Some(session) = convo.session_id.as_deref() else {
                 continue;
             };
@@ -792,6 +794,50 @@ mod tests {
             .pop()
             .expect("칸이 빠졌는데 안 다시 그렸다");
         assert!(!s.contains("4242") && !s.contains(">named<"), "{s}");
+    }
+
+    /// 대화 id 로 덮인 잇기(옛 판, B107)는 첫 목록에서 기록 id 로 되돌아가고, 같은 주기에 그 행을 찾는다.
+    #[test]
+    fn an_overwritten_link_is_restored_by_the_poll() {
+        #[derive(Default)]
+        struct Meta(std::cell::RefCell<Option<String>>);
+        impl HostCall for Meta {
+            fn call(&self, method: &str, p: Value) -> Result<Value, String> {
+                if p["key"] != crate::surface_link::SESSION_META_KEY {
+                    return Ok(Value::Null);
+                }
+                match method {
+                    "surface.meta.set" => {
+                        *self.0.borrow_mut() = p["value"].as_str().map(str::to_string);
+                        Ok(Value::Null)
+                    }
+                    "surface.meta.get" => Ok(json!({ "value": *self.0.borrow() })),
+                    _ => Ok(Value::Null),
+                }
+            }
+        }
+        let host = Meta(std::cell::RefCell::new(Some("conv-9".into())));
+        let mut convos: Convos = HashMap::new();
+        convos.insert(451, convo("conv-9", false));
+        let rows = json!({"rows":[{"id":"rec-1","agent_session_id":"conv-9"}]});
+        Activity::default().note_agent_sessions(&host, &mut convos, &rows);
+        assert_eq!(
+            host.0.borrow().as_deref(),
+            Some("rec-1"),
+            "잇기를 안 되돌렸다"
+        );
+        let c = &convos[&451];
+        assert_eq!(c.session_id.as_deref(), Some("rec-1"));
+        assert_eq!(
+            c.agent_session_id.as_deref(),
+            Some("conv-9"),
+            "되돌린 주기에 행을 못 찾았다"
+        );
+        assert_eq!(
+            host.0.borrow().as_deref(),
+            Some("rec-1"),
+            "행 반영이 잇기를 다시 덮었다"
+        );
     }
 
     /// 소식 없는 턴은 120초에 한 번 알린다 — 같은 턴에 다시 안 알리고, 턴이 끝나면 거두고, 300초

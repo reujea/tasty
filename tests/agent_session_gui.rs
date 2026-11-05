@@ -29,7 +29,7 @@ n=0
 turn() {
   n=$((n+1))
   text=$(printf '%s' "$1" | sed -n 's/.*"text":"\([^"]*\)".*/\1/p')
-  printf '{"type":"system","subtype":"init","session_id":"%s","model":"fake-model"}\n' "$sid"
+  printf '{"type":"system","subtype":"init","session_id":"%s","model":"fake-model"}\n' "${FAKE_INIT_SID:-$sid}"
   case "$text" in
 *perm*)
   printf '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls -la"}}}\n'
@@ -73,7 +73,14 @@ fn install_fake_profile(inst: &gui_common::GuiTestInstance) {
     let body =
         json!({ "command": script.display().to_string(), "cwd": home.display().to_string() });
     std::fs::write(profiles.join("fake.json"), body.to_string()).expect("프로필 쓰기");
+    // 대화 id 를 받은 id 와 다르게 내는 프로필 — 이어받기 · `/clear` 뒤처럼 기록 id ≠ 대화 id 가 된다.
+    let mut fork = body;
+    fork["env"] = json!({ "FAKE_INIT_SID": FORK_CONVERSATION_ID });
+    std::fs::write(profiles.join("fork.json"), fork.to_string()).expect("프로필 쓰기");
 }
+
+/// `fork` 프로필의 가짜 claude 가 init 에 내는 대화 id.
+const FORK_CONVERSATION_ID: &str = "c0ffee00-b107-4000-8000-000000000107";
 
 /// surface 왼쪽 아래 기준 오프셋(논리 pt)을 화면 좌표로.
 fn surface_point(inst: &gui_common::GuiTestInstance, sid: u64, at: (f64, f64)) -> (f64, f64) {
@@ -183,6 +190,50 @@ fn a_chat_tab_runs_turns_typed_input_and_a_permission_click() {
         "Allow 를 눌러도 허용을 받지 못했다: {}",
         last_answer(&inst, sid)
     );
+}
+
+/// 기록 id ≠ 대화 id 인 세션 — init 을 받은 뒤에도 surface 로 `status` · `tell` 이 그 세션에 닿는다(B107).
+/// 종전에는 init 의 대화 id 가 잇기 meta 를 덮어 "그런 세션이 없다" 가 났다.
+#[test]
+#[ignore]
+fn a_chat_tab_keeps_its_link_when_the_conversation_id_differs() {
+    let mut inst = gui_common::GuiTestInstance::spawn();
+    install_fake_profile(&inst);
+    let pane = inst.first_pane_id();
+    let created = inst.call(
+        "tab.create",
+        json!({ "pane_id": pane, "type": "agent_session" }),
+    );
+    let sid = created["surface_id"].as_u64().expect("대화 탭");
+    inst.call("debug.switch_tab", json!({ "index": 1 }));
+    let started = inst.call(
+        "agent_session.start",
+        json!({ "surface_id": sid, "agent": "fork" }),
+    );
+    let record = started["session_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("세션을 못 열었다: {started}"))
+        .to_string();
+    assert_ne!(record, FORK_CONVERSATION_ID);
+    let out = inst.call(
+        "agent_session.tell",
+        json!({ "surface_id": sid, "text": "hello" }),
+    );
+    assert!(out.to_string().contains("echo: hello (turn 1)"), "{out}");
+    // init 은 원문으로 곧바로, 세션 행으로는 활동 폴링(2초)마다 온다 — 둘 다 지나가게 기다린다.
+    std::thread::sleep(Duration::from_secs(5));
+    let st = inst.call("agent_session.status", json!({ "surface_id": sid }));
+    assert_eq!(st["session_id"], json!(record), "잇기가 바뀌었다: {st}");
+    assert_eq!(
+        st["status"]["agent_session_id"],
+        json!(FORK_CONVERSATION_ID),
+        "두 id 가 갈리지 않았다 — 시험이 아무것도 안 봤다: {st}"
+    );
+    let out = inst.call(
+        "agent_session.tell",
+        json!({ "surface_id": sid, "text": "second" }),
+    );
+    assert!(out.to_string().contains("echo: second (turn 2)"), "{out}");
 }
 
 /// 메인 창 안쪽 크기(물리 px)와 위치·배율.

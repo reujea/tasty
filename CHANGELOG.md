@@ -52,6 +52,7 @@
 
 ### Fixed
 
+- **에이전트 세션 탭이 대화 id 가 기록 id 와 다른 세션(이어받기 · `/clear` 뒤)에서도 이어진 채로 남는다.** 대화 id 표지와 탭 잇기가 같은 surface meta 키(`agent-session-id`)를 써서, claude 가 init 을 내면 잇기가 대화 id 로 덮였다. 그 뒤 `tasty agent-session status` · `tell` · `output` 의 `--surface` 와 복원이 "그런 세션이 없다" 로 끝났다. 이제 대화 id 표지는 `agent-session-conversation-id` 에 남고, 이미 덮인 탭은 활동 폴링의 첫 목록에서 그 대화를 가진 기록 id 로 되돌린다(그런 기록이 없거나 둘 이상이면 그대로 두고 경고를 남긴다). — [에이전트 세션](docs/surfaces/agent-session/index.md)
 - **에이전트 세션의 현행화 실패 표시가 통신이 돌아오면 사라진다.** 현행화가 실패해 compact 를 보내지 않았다는 안내 줄과 상태줄의 "현행화 멈춤" 이 다음 현행화까지 남아 있었다. 이제 오류 없이 끝난 턴이 오면 둘 다 거둔다. — [에이전트 세션](docs/surfaces/agent-session/index.md)
 - **에이전트 세션 시작 화면의 폴더 선택 단추가 폴더를 고르는 피커를 바로 연다.** 연결 · 에이전트 관리 · 역할 관리 탭의 **선택…** 이 파일 피커를 포커스 없이 열어, 피커가 페이지에 가려 바로 보이지 않고 폴더 대신 파일을 골라야 했다. 이제 피커가 포커스를 받아 앞에 뜨고, 고른 하위 폴더나(없으면) 지금 보고 있는 폴더를 확정하며 파일은 고를 수 없다. 플러그인용 `file_picker.trigger` 에 `mode: "folder"` 가 생겼다(결과 `paths[0]` 이 그 폴더).
 - **plugin 이 호스트 클립보드에 글을 쓴다.** `clipboard.write` 권한을 가진 plugin 의 `clipboard.set_text` 호출이 GUI · 헤드리스 모두 "no dispatch arm" 오류(-32017)로 실패했다 — 외부 IPC 의 같은 메서드는 App 층에서 답하는데 plugin 호출은 그 층을 거치지 않았다. 이제 GUI · 헤드리스가 함께 쓰는 IPC 라우터도 같은 처리로 답해 plugin 호출이 클립보드에 쓰고 `{"ok": true}` 를 받는다. 에이전트 세션 상태줄의 작업 폴더 · surface id 누르기 복사가 이 호출을 쓴다.

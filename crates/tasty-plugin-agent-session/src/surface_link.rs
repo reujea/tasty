@@ -25,7 +25,8 @@ use serde_json::{Value, json};
 ///
 /// claude plugin 의 `claude-session-id` 와 **다른 키**다. 그쪽은 claude CLI 가
 /// 발급한 좌표이고 이쪽은 supervisor 의 세션 id 다 — 같은 surface 가 둘 다
-/// 가질 수 있으므로 키를 합치면 한쪽이 다른 쪽을 덮는다.
+/// 가질 수 있으므로 키를 합치면 한쪽이 다른 쪽을 덮는다. 이 plugin 이 남기는 대화 id 표지
+/// (`hookless::CONVERSATION_META_KEY`)와도 같은 이유로 다른 키다(B107).
 pub const SESSION_META_KEY: &str = "agent-session-id";
 
 /// 호스트 IPC 한 줄을 부르는 수단 — SDK 의 `host.call` 을 감싼다.
