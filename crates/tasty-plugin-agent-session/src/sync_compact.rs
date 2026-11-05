@@ -1167,15 +1167,15 @@ impl crate::SupervisorPlugin {
         c.own_turns.opened();
         let input = compact_input(&knobs.compact);
         let worker_host = host.clone();
+        let sup = self.sup;
         let spawned = std::thread::Builder::new()
             .name(format!("agent-session-compact-{sid}"))
             .spawn(move || {
                 use crate::supervisor::Supervisor;
-                let (ok, error) =
-                    match crate::local::LocalSupervisor::new().send_input(&session, &input) {
-                        Ok(_) => (true, String::new()),
-                        Err(e) => (false, e.to_string()),
-                    };
+                let (ok, error) = match sup.send_input(&session, &input) {
+                    Ok(_) => (true, String::new()),
+                    Err(e) => (false, e.to_string()),
+                };
                 // 되던지기가 실패하면 plugin 이 내려가는 중이다 — 로그만 남긴다.
                 if let Err(e) = worker_host.self_invoke(
                     METHOD,

@@ -28,7 +28,7 @@
 //! # 상태는 이 프로세스가 쥔다
 //!
 //! 세션 표는 전역 하나([`registry`])고 [`LocalSupervisor`] 는 그것을 가리키는 핸들이다 —
-//! 핸들러마다 `LocalSupervisor::new()` 를 불러도 같은 표를 본다. 레코드(좌표·정책)는
+//! 조립 루트(main.rs)가 만든 핸들을 모듈이 `Supervisor` 포트로 받는다. 레코드(좌표·정책)는
 //! `$TASTY_PLUGIN_DATA_DIR/sessions.json` 에 남아 plugin 이 다시 떠도 `--resume` 으로 잇는다.
 //! 살아 있는 자식은 plugin 과 함께 내려간다.
 
@@ -781,19 +781,29 @@ fn write_input(
 }
 
 /// 전역 세션 표를 가리키는 핸들 — 몇 번 만들어도 같은 표를 본다.
+///
+/// 복사가 공짜인 값이라 조립 루트(main.rs)가 하나 만들어 plugin 이 들고, 워커 스레드에는 복사본을
+/// 넘긴다. 표는 처음 쓸 때 연다 — 핸들을 만드는 것만으로 `sessions.json` 을 읽지 않는다. 핸들을
+/// 조립 루트에서 미리 만들게 되면서도, 핸들러가 그때그때 만들던 때와 표를 여는 시점이 같다.
+#[derive(Clone, Copy)]
 pub struct LocalSupervisor {
-    reg: &'static Registry,
+    /// 시험이 준 표. 없으면 전역 표([`registry`])를 쓴다.
+    fixed: Option<&'static Registry>,
 }
 
 impl LocalSupervisor {
     pub fn new() -> Self {
-        Self { reg: registry() }
+        Self { fixed: None }
     }
 
     /// 지정한 표를 쓴다 — 시험이 임시 폴더의 표를 준다.
     #[cfg(test)]
     fn with(reg: &'static Registry) -> Self {
-        Self { reg }
+        Self { fixed: Some(reg) }
+    }
+
+    fn reg(&self) -> &'static Registry {
+        self.fixed.unwrap_or_else(registry)
     }
 
     /// plugin 이 내려갈 때 자식을 모두 거둔다.
@@ -803,23 +813,15 @@ impl LocalSupervisor {
         }
     }
 
-    /// 세션의 구독 — 줄마다 프레임이 온다. 자식이 바뀌어도(재개) 같은 채널로 계속 온다.
-    pub fn subscribe(&self, id: &str) -> Result<Receiver<Value>, ClientError> {
-        let s = self.reg.get(id)?;
-        let (tx, rx) = mpsc::channel();
-        s.lock().subs.push(tx);
-        Ok(rx)
-    }
-
     fn send_turn(&self, id: &str, text: &str) -> Result<Receiver<TurnOutcome>, ClientError> {
-        let s = self.reg.get(id)?;
+        let s = self.reg().get(id)?;
         let mut g = s.lock();
         if g.live.is_none() {
             if !g.rec.has_conversation {
                 // 대화가 없는 좌표는 `--resume` 이 거절한다 — 같은 id 로 새로 연다.
-                launch(self.reg, &s, &mut g, false, true)?;
+                launch(self.reg(), &s, &mut g, false, true)?;
             } else {
-                launch(self.reg, &s, &mut g, true, false)?;
+                launch(self.reg(), &s, &mut g, true, false)?;
             }
         }
         let (tx, rx) = mpsc::channel();
@@ -836,8 +838,15 @@ impl Default for LocalSupervisor {
 }
 
 impl Supervisor for LocalSupervisor {
+    fn subscribe(&self, id: &str) -> Result<Receiver<Value>, ClientError> {
+        let s = self.reg().get(id)?;
+        let (tx, rx) = mpsc::channel();
+        s.lock().subs.push(tx);
+        Ok(rx)
+    }
+
     fn endpoint(&self) -> String {
-        self.reg
+        self.reg()
             .store
             .as_ref()
             .map(|p| p.display().to_string())
@@ -846,7 +855,7 @@ impl Supervisor for LocalSupervisor {
 
     fn list(&self) -> Result<(Vec<SessionRow>, usize), ClientError> {
         let mut views: Vec<(u64, Value)> = self
-            .reg
+            .reg()
             .table()
             .values()
             .map(|s| {
@@ -867,16 +876,16 @@ impl Supervisor for LocalSupervisor {
     }
 
     fn status(&self, id: &str) -> Result<Value, ClientError> {
-        Ok(view(&self.reg.get(id)?.lock()))
+        Ok(view(&self.reg().get(id)?.lock()))
     }
 
     fn stop(&self, id: &str) -> Result<(), ClientError> {
-        kill(&mut self.reg.get(id)?.lock());
+        kill(&mut self.reg().get(id)?.lock());
         Ok(())
     }
 
     fn reclaim(&self, id: &str) -> Result<(), ClientError> {
-        let s = self.reg.get(id)?;
+        let s = self.reg().get(id)?;
         let mut g = s.lock();
         kill(&mut g);
         g.reclaimed = true;
@@ -884,17 +893,17 @@ impl Supervisor for LocalSupervisor {
     }
 
     fn delete(&self, id: &str) -> Result<(), ClientError> {
-        let s = self.reg.get(id)?;
+        let s = self.reg().get(id)?;
         if s.lock().live.is_some() {
             return Err(invalid_state(crate::i18n::t("sup.err.delete_live")));
         }
-        self.reg.table().remove(id);
-        self.reg.save();
+        self.reg().table().remove(id);
+        self.reg().save();
         Ok(())
     }
 
     fn abort(&self, id: &str) -> Result<(), ClientError> {
-        let s = self.reg.get(id)?;
+        let s = self.reg().get(id)?;
         let mut g = s.lock();
         if g.live.is_none() {
             return Ok(());
@@ -908,11 +917,11 @@ impl Supervisor for LocalSupervisor {
     }
 
     fn agent_list(&self) -> Result<Vec<crate::agents::AgentProfile>, ClientError> {
-        Ok(self.reg.profiles())
+        Ok(self.reg().profiles())
     }
 
     fn spawn(&self, opts: &SpawnOpts<'_>) -> Result<Value, ClientError> {
-        let profiles = self.reg.profiles();
+        let profiles = self.reg().profiles();
         let profile = profiles
             .iter()
             .find(|p| p.name == opts.agent)
@@ -931,7 +940,7 @@ impl Supervisor for LocalSupervisor {
                 m,
             )));
         }
-        let known_roles = self.reg.roles();
+        let known_roles = self.reg().roles();
         crate::roles::resolve(&known_roles, opts.roles).map_err(|missing| {
             bad_request(crate::i18n::t1("sup.role.unknown", &missing.join(", ")))
         })?;
@@ -942,7 +951,7 @@ impl Supervisor for LocalSupervisor {
         }
         // 같은 대화를 이미 쥔 살아 있는 세션이 있으면 그것에 붙는다 — 한 대화에 자식 둘을 안 띄운다.
         if let Some(coord) = opts.adopt {
-            let found = self.reg.table().values().find_map(|s| {
+            let found = self.reg().table().values().find_map(|s| {
                 let g = s.lock();
                 (g.live.is_some() && g.rec.coord == coord).then(|| view(&g))
             });
@@ -976,10 +985,10 @@ impl Supervisor for LocalSupervisor {
         });
         {
             let mut g = session.lock();
-            launch(self.reg, &session, &mut g, opts.adopt.is_some(), true)?;
+            launch(self.reg(), &session, &mut g, opts.adopt.is_some(), true)?;
         }
-        self.reg.table().insert(id.clone(), Arc::clone(&session));
-        self.reg.save();
+        self.reg().table().insert(id.clone(), Arc::clone(&session));
+        self.reg().save();
         if let Some(p) = opts.prompt {
             write_input(&mut session.lock(), p, None)?;
         }
@@ -1002,7 +1011,7 @@ impl Supervisor for LocalSupervisor {
     }
 
     fn respond(&self, id: &str, answer: &crate::prompts::Answer) -> Result<(), ClientError> {
-        let s = self.reg.get(id)?;
+        let s = self.reg().get(id)?;
         let mut g = s.lock();
         let Some(pos) = g
             .prompts
@@ -1045,7 +1054,7 @@ impl Supervisor for LocalSupervisor {
 
     fn broadcast(&self, text: &str, agent: Option<&str>) -> Result<Value, ClientError> {
         let ids: Vec<String> = self
-            .reg
+            .reg()
             .table()
             .values()
             .filter_map(|s| {
@@ -1076,7 +1085,7 @@ impl Supervisor for LocalSupervisor {
     }
 
     fn output(&self, id: &str, lines: Option<usize>) -> Result<Value, ClientError> {
-        let s = self.reg.get(id)?;
+        let s = self.reg().get(id)?;
         let g = s.lock();
         let n = lines.unwrap_or(g.output.len()).min(g.output.len());
         let tail: Vec<&String> = g.output.iter().skip(g.output.len() - n).collect();
@@ -1119,7 +1128,7 @@ impl Supervisor for LocalSupervisor {
 impl LocalSupervisor {
     /// 추가 작업 폴더를 바꾼다 — 살아 있으면 자식을 내렸다 `--resume` 으로 다시 띄운다(대화는 그대로).
     fn change_dir(&self, id: &str, path: String, add: bool) -> Result<Value, ClientError> {
-        let s = self.reg.get(id)?;
+        let s = self.reg().get(id)?;
         let mut g = s.lock();
         if g.turn_active {
             return Err(invalid_state(crate::i18n::t("sup.err.turn_running")));
@@ -1141,13 +1150,13 @@ impl LocalSupervisor {
         if changed && g.live.is_some() {
             kill(&mut g);
             let resume = g.rec.has_conversation;
-            launch(self.reg, &s, &mut g, resume, false)?;
+            launch(self.reg(), &s, &mut g, resume, false)?;
             applied = true;
         }
         let dirs = g.rec.add_dirs.clone();
         drop(g);
         if changed {
-            self.reg.save();
+            self.reg().save();
         }
         Ok(json!({ "add_dirs": { "dirs": dirs, "changed": changed, "applied": applied } }))
     }

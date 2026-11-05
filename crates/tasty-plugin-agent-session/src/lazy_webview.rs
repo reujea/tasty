@@ -32,7 +32,7 @@ impl crate::SupervisorPlugin {
             return;
         };
         tracing::info!("[agent_session] surface={sid}: WebView 가 생겨 문서를 다시 싣는다");
-        crate::session_surface::push(host, sid, c, self.activity.is_busy(c));
+        crate::session_surface::push(host, &self.sup, sid, c, self.activity.is_busy(c));
     }
 }
 

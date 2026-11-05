@@ -254,6 +254,11 @@ pub trait Supervisor {
         until_finished: bool,
         budget: Duration,
     ) -> Result<(Vec<Value>, bool), ClientError>;
+
+    /// 세션의 구독 — 줄마다 프레임이 온다. 자식이 바뀌어도(재개) 같은 채널로 계속 온다.
+    ///
+    /// [`Self::watch`] 는 예산 안에서 모아 돌려주고, 이것은 끊길 때까지 따라가는 워커(`stream`)가 쓴다.
+    fn subscribe(&self, id: &str) -> Result<std::sync::mpsc::Receiver<Value>, ClientError>;
 }
 
 #[cfg(test)]
@@ -511,6 +516,13 @@ pub(crate) mod fake {
         ) -> Result<(Vec<Value>, bool), ClientError> {
             self.note(&format!("watch:{id}"))?;
             Ok((vec![serde_json::json!({ "phase": "finished" })], true))
+        }
+
+        /// 프레임을 낼 자식이 없다 — 보낸 쪽을 바로 놓아 받는 쪽이 끊김을 본다.
+        fn subscribe(&self, id: &str) -> Result<std::sync::mpsc::Receiver<Value>, ClientError> {
+            self.note(&format!("subscribe:{id}"))?;
+            let (_tx, rx) = std::sync::mpsc::channel();
+            Ok(rx)
         }
     }
 }

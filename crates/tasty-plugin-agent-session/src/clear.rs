@@ -193,14 +193,18 @@ pub fn parse_done(params: &Value) -> Option<(u32, Result<(), String>)> {
 }
 
 /// 탭에 붙지 않은 세션의 비우기 — 워커에서 보내고 결과를 바로 돌려준다.
-pub fn direct(reply: Reply, sid: u32, session: String) {
+pub fn direct<S: crate::supervisor::Supervisor + Send + 'static>(
+    sup: S,
+    reply: Reply,
+    sid: u32,
+    session: String,
+) {
     let spawned = std::thread::Builder::new()
         .name(format!("agent-session-clear-{sid}"))
         .spawn({
             let session = session.clone();
             move || {
-                use crate::supervisor::Supervisor;
-                let r = crate::local::LocalSupervisor::new()
+                let r = sup
                     .send_input(&session, COMMAND)
                     .map(|_| answer(sid, &session))
                     .map_err(|e| tasty_plugin_sdk::IpcMethodError::new(e.to_string()));
@@ -219,8 +223,9 @@ pub fn direct(reply: Reply, sid: u32, session: String) {
 /// 이 탭의 비우기를 시작한다 — 거절이면 그 사유. 보내는 것은 워커가 하고 끝은 [`METHOD`] 로 온다.
 ///
 /// `busy` 는 호출부가 `activity::Activity::is_busy` 로 잰 값이다(그쪽이 데몬의 턴까지 본다).
-pub fn begin(
+pub fn begin<S: crate::supervisor::Supervisor + Send + 'static>(
     host: &tasty_plugin_sdk::HostHandle,
+    sup: S,
     sid: u32,
     c: &mut Convo,
     busy: bool,
@@ -238,12 +243,10 @@ pub fn begin(
     let spawned = std::thread::Builder::new()
         .name(format!("agent-session-clear-{sid}"))
         .spawn(move || {
-            use crate::supervisor::Supervisor;
-            let (ok, error) =
-                match crate::local::LocalSupervisor::new().send_input(&session, COMMAND) {
-                    Ok(_) => (true, String::new()),
-                    Err(e) => (false, e.to_string()),
-                };
+            let (ok, error) = match sup.send_input(&session, COMMAND) {
+                Ok(_) => (true, String::new()),
+                Err(e) => (false, e.to_string()),
+            };
             // 되던지기가 실패하면 plugin 이 내려가는 중이다 — 조용히 끝낸다.
             #[expect(clippy::let_underscore_must_use, reason = "A failed self-invoke means the plugin is shutting down; nobody is left to tell.")]
             let _ = worker_host.self_invoke(
@@ -291,7 +294,7 @@ impl crate::SupervisorPlugin {
             return;
         };
         let busy = self.activity.turn_busy(c);
-        match begin(host, sid, c, busy) {
+        match begin(host, self.sup, sid, c, busy) {
             Ok(()) => {
                 tracing::info!("[agent_session] surface={sid}: 대화를 비우러 보냈다");
                 self.clears.park_opt(sid, reply);
@@ -330,7 +333,7 @@ impl crate::SupervisorPlugin {
         if self.convos.contains_key(&sid) {
             self.clear_from_tab(&hh, sid, Some(reply));
         } else {
-            direct(reply, sid, session);
+            direct(self.sup, reply, sid, session);
         }
     }
 
@@ -358,7 +361,7 @@ impl crate::SupervisorPlugin {
                 tracing::info!("[agent_session] surface={sid}: 대화를 비웠다");
                 // 대화 전체가 바뀌었다 — 고칠 자리가 없으니 문서를 다시 싣는다.
                 let busy = self.activity.is_busy(c);
-                session_surface::push(&SdkHost(&host), sid, c, busy);
+                session_surface::push(&SdkHost(&host), &self.sup, sid, c, busy);
             }
             Err(why) => {
                 tracing::warn!("[agent_session] surface={sid}: 비우기 실패: {why}");

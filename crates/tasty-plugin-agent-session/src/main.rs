@@ -191,6 +191,8 @@ struct SupervisorPlugin {
     blocks: rate_block::Blocks,
     /// agent 프로필별 최근 1분 사용 — 별도 스레드가 잰다(`rate_meter`).
     meters: rate_meter::Meters,
+    /// 세션 쪽 포트의 실물 — 여기서 한 번 만들어 모듈과 워커에 넘긴다. 모듈은 `Supervisor` 로만 본다.
+    sup: local::LocalSupervisor,
 }
 
 /// 피커 결과를 **어느 탭의 어떤 폴더**로 풀지 정한다.
@@ -222,12 +224,12 @@ impl SupervisorPlugin {
             // 입력칸에 친 `/clear` — 말이 아니라 비우기다.
         } else if session_surface::parse_older(url) {
             if let Some(c) = self.convos.get_mut(&sid) {
-                turn_archive::expand_older(&SdkHost(host), sid, c);
+                turn_archive::expand_older(&SdkHost(host), &self.sup, sid, c);
             }
         } else if let Some(what) = subagents::parse(url) {
             // "하위 에이전트" 줄 · 패널 머리 — 패널을 열고 닫거나 다시 읽는다.
             if let Some(c) = self.convos.get_mut(&sid) {
-                subagents::click(&SdkHost(host), &local::LocalSupervisor::new(), sid, c, what);
+                subagents::click(&SdkHost(host), &self.sup, sid, c, what);
             }
         } else if let Some(c) = self.convos.get(&sid)
             && statusline::copy_cwd(&SdkHost(host), sid, c, url)
@@ -246,7 +248,7 @@ impl SupervisorPlugin {
             c.status_folded = !c.status_folded;
             self.activity.refresh_status(&SdkHost(host), sid, c);
         } else if let Some(c) = self.convos.get_mut(&sid)
-            && prompts::handle_click(&SdkHost(host), &local::LocalSupervisor::new(), sid, c, url)
+            && prompts::handle_click(&SdkHost(host), &self.sup, sid, c, url)
         {
             // 물음(권한 확인 · 질문)의 답 단추 — 답을 보내고 카드를 거뒀다.
         } else {
@@ -260,7 +262,7 @@ impl SupervisorPlugin {
     fn stop_from_tab(&mut self, host: &HostHandle, sid: u32) {
         let r = ipc::handle_abort(
             &SdkHost(host),
-            &local::LocalSupervisor::new(),
+            &self.sup,
             &serde_json::json!({ "surface_id": sid }),
         );
         match r {
@@ -331,10 +333,10 @@ impl SupervisorPlugin {
         // 닫았다 열거나 재시작해도 그 턴은 스냅샷으로 되살아난다.
 
         let worker_host = host.clone();
+        let sup = self.sup;
         if std::thread::Builder::new()
             .name(format!("agent-session-send-{sid}"))
             .spawn(move || {
-                let sup = local::LocalSupervisor::new();
                 // 상한을 넘긴 것은 실패가 아니다 — 턴은 데몬에서 계속 돌 수 있다.
                 // 그 답은 구독(`stream`)이 받아 이 자리에 붙인다.
                 // `raw` 는 이 턴을 기다리는 `tell` 에 그대로 돌려준다 — 탭 없는 길과 모양이 같다.
@@ -360,7 +362,7 @@ impl SupervisorPlugin {
                 session_surface::finish_turn(c, at, Err(crate::i18n::t("sup.err.worker_spawn")));
             }
             if let Some(c) = self.convos.get(&sid) {
-                session_surface::push(&SdkHost(host), sid, c, false);
+                session_surface::push(&SdkHost(host), &self.sup, sid, c, false);
             }
         }
     }
@@ -415,7 +417,7 @@ impl SupervisorPlugin {
             }
         };
         let Some(c) = self.convos.get_mut(&sid) else {
-            tell::direct(hh, reply, sid, session, params.clone());
+            tell::direct(hh, self.sup, reply, sid, session, params.clone());
             return;
         };
         let busy = self.activity.turn_busy(c);
@@ -498,7 +500,7 @@ impl SupervisorPlugin {
         let mut copy_error = None;
         let copied;
         let params = match copy_from::source_of(params).filter(|_| !restoring) {
-            Some(src) => match copy_from::read_source(&h, &local::LocalSupervisor::new(), src) {
+            Some(src) => match copy_from::read_source(&h, &self.sup, src) {
                 Ok(c) => {
                     copied = copy_from::apply_to(params, &c);
                     &copied
@@ -556,13 +558,7 @@ impl SupervisorPlugin {
             },
             None => match field("agent") {
                 Some(agent) => self
-                    .start_session_for(
-                        &h,
-                        &local::LocalSupervisor::new(),
-                        surface_id,
-                        &agent,
-                        params,
-                    )
+                    .start_session_for(&h, &self.sup, surface_id, &agent, params)
                     // 못 띄운 사유를 시작 화면에 싣는다 — 버리면 빈 폼만 보여 왜 안 됐는지 모른다.
                     .map_err(|why| start_error = Some(why))
                     .ok()
@@ -578,14 +574,14 @@ impl SupervisorPlugin {
         // 세션이 없으면 시작 폼을 그린다 — 단추로 놓을 agent 를 지금 도는
         // 세션들에서 모은다(데몬이 소켓으로 설정을 안 내주기 때문이다).
         let (known_agents, attachable) = if session.is_none() {
-            session_resolve::form_choices(&h)
+            session_resolve::form_choices(&h, &self.sup)
         } else {
             (Vec::new(), Vec::new())
         };
 
         // 시작 화면에만 프로필 명부가 필요하다 — 폴더가 비어도 기본 프로필 하나는 온다(`agents::load`).
         let profiles = if session.is_none() {
-            local::LocalSupervisor::new()
+            self.sup
                 .agent_list()
                 .unwrap_or_else(|_| vec![agents::AgentProfile::default_claude()])
         } else {
@@ -605,8 +601,14 @@ impl SupervisorPlugin {
             .and_then(|(s, d)| turn_archive::archive_path(&d, s))
             .map_or(0, |p| turn_archive::count(&p));
         // 다른 곳에서 쓰던 대화면 이전 턴을 대화 기록에서 싣는다(턴 한도만큼만 메모리에).
-        let (turns, archived) =
-            history::for_tab(&h, session.as_deref(), turns, archived, restoring);
+        let (turns, archived) = history::for_tab(
+            &h,
+            &self.sup,
+            session.as_deref(),
+            turns,
+            archived,
+            restoring,
+        );
         // 복원인데 스냅샷이 비었으면 뒤에서 읽는다 — 복원 응답을 늦추지 않는다(`history` 주석).
         if let Some(s) = session
             .as_deref()
@@ -614,6 +616,7 @@ impl SupervisorPlugin {
         {
             history::load_in_background(
                 host.clone(),
+                self.sup,
                 surface_id,
                 s.to_string(),
                 turn_archive::read_limits(&h),
@@ -662,7 +665,7 @@ impl SupervisorPlugin {
                 .map(|s| s.warnings.join("\n")),
             ..Default::default()
         };
-        session_surface::push(&h, surface_id, &convo, false);
+        session_surface::push(&h, &self.sup, surface_id, &convo, false);
         self.convos.insert(surface_id, convo);
         if let Some(s) = started {
             self.begin_started(&host, surface_id, s.brief, s.prompt);
@@ -679,7 +682,7 @@ impl SupervisorPlugin {
         surface_id: u32,
         input: &str,
     ) -> Result<String, String> {
-        let listed = local::LocalSupervisor::new().list().map(|(rows, _)| rows);
+        let listed = self.sup.list().map(|(rows, _)| rows);
         session_resolve::attach(host, listed, surface_id, input)
     }
 
@@ -692,7 +695,7 @@ impl SupervisorPlugin {
         let Some(host) = self.host.clone() else {
             return;
         };
-        let (known, attachable) = session_resolve::form_choices(&SdkHost(&host));
+        let (known, attachable) = session_resolve::form_choices(&SdkHost(&host), &self.sup);
         if let Some(c) = self.convos.get_mut(&surface_id) {
             c.known_agents = known;
             c.attachable = attachable;
@@ -729,12 +732,12 @@ impl Plugin for SupervisorPlugin {
     /// 6건이 같았다 — 대부분이 왕복 비용이다). 30초 주기면 부담이 없다.
     fn on_start(&mut self, host: HostHandle, _bus: tasty_plugin_sdk::BusHandle) {
         self.host = Some(host.clone());
-        self.activity.spawn_poller(host.clone());
+        self.activity.spawn_poller(host.clone(), self.sup);
         let skills_host = host.clone();
+        let skills_sup = self.sup;
         skills::start(move |job| {
             let started = std::time::Instant::now();
-            let Some(found) = skills::for_session(&local::LocalSupervisor::new(), &job.session)
-            else {
+            let Some(found) = skills::for_session(&skills_sup, &job.session) else {
                 return;
             };
             tracing::info!(
@@ -815,7 +818,7 @@ impl Plugin for SupervisorPlugin {
         turn_archive::remove_for(&id);
         send_queue::remove_for(&id);
         view_state::remove_for(&id);
-        match local::LocalSupervisor::new().stop(&id) {
+        match self.sup.stop(&id) {
             Ok(()) => tracing::info!("[agent_session] 탭 닫힘 — 세션 {id} 를 재웠다"),
             Err(e) => tracing::warn!("[agent_session] 탭 닫힘 — 세션 {id} 를 못 재웠다: {e}"),
         }
@@ -933,7 +936,7 @@ impl Plugin for SupervisorPlugin {
                 convo.cwd_pick = c;
             }
             if let Some(convo) = self.convos.get(&sid) {
-                session_surface::push(&SdkHost(&host), sid, convo, false);
+                session_surface::push(&SdkHost(&host), &self.sup, sid, convo, false);
             }
             return;
         }
@@ -951,7 +954,7 @@ impl Plugin for SupervisorPlugin {
         if session_surface::parse_refresh(&ctx.url) {
             self.refresh_attachable(sid);
             if let Some(c) = self.convos.get(&sid) {
-                session_surface::push(&SdkHost(&host), sid, c, false);
+                session_surface::push(&SdkHost(&host), &self.sup, sid, c, false);
             }
             return;
         }
@@ -960,7 +963,7 @@ impl Plugin for SupervisorPlugin {
             if !confirmed {
                 return;
             }
-            delete_sessions(&local::LocalSupervisor::new(), &ids);
+            delete_sessions(&self.sup, &ids);
             // 목록을 다시 그린다 — 지운 것이 사라져야 지워진 줄 안다.
             //
             // **붙을 수 있는 목록을 새로 받아야 한다.** `Convo` 의
@@ -968,7 +971,7 @@ impl Plugin for SupervisorPlugin {
             // 그리면 방금 지운 세션이 **그대로 남는다**.
             self.refresh_attachable(sid);
             if let Some(c) = self.convos.get(&sid) {
-                session_surface::push(&SdkHost(&host), sid, c, false);
+                session_surface::push(&SdkHost(&host), &self.sup, sid, c, false);
             }
             return;
         }
@@ -1087,10 +1090,10 @@ impl Plugin for SupervisorPlugin {
         // 남겨 두면 다음에 다시 그릴 때마다 사용자가 고친 값을 덮는다.
         if c.pick_target == session_surface::PickField::Start {
             c.cwd_pick = dir;
-            session_surface::push(&SdkHost(&host), sid, c, false);
+            session_surface::push(&SdkHost(&host), &self.sup, sid, c, false);
         } else {
             c.field_pick = Some((c.pick_target, dir));
-            session_surface::push(&SdkHost(&host), sid, c, false);
+            session_surface::push(&SdkHost(&host), &self.sup, sid, c, false);
             c.field_pick = None;
         }
     }
@@ -1128,7 +1131,7 @@ impl Plugin for SupervisorPlugin {
         } = ctx;
         // 데몬 경계를 **한 자리에서** 만든다 — 종전에는 핸들러마다
         // `default_port_file()` 를 다시 불렀다(11군데).
-        let sup = local::LocalSupervisor::new();
+        let sup = self.sup;
         // 호스트도 **경계 하나로** 본다 — 여기서 한 번만 감싼다.
         let host = SdkHost(&host);
         // 세션을 겨눈 명령은 휴식 시계를 민다 — 회수 기한만 늦추고 캐시 시계는 안 건드린다.
@@ -1309,7 +1312,7 @@ impl Plugin for SupervisorPlugin {
                     .note_agent_sessions(&host, &mut self.convos, &params);
                 // 같은 주기에 구독도 맞춘다 — 이어진 세션이 바뀐 것은 여기서 드러난다.
                 if let Some(h) = self.host.clone() {
-                    self.streams.sync(&h, &self.convos);
+                    self.streams.sync(&h, self.sup, &self.convos);
                 }
                 // 데몬은 끝났다는데 탭이 기다리는 overdue 턴을 닫는다(`overdue` 모듈, B37).
                 self.close_stale_overdue(&host);
@@ -1325,7 +1328,7 @@ impl Plugin for SupervisorPlugin {
                 if let Some(sid) = history::apply_loaded(&mut self.convos, &params)
                     && let Some(c) = self.convos.get(&sid)
                 {
-                    session_surface::push(&host, sid, c, self.activity.is_busy(c));
+                    session_surface::push(&host, &self.sup, sid, c, self.activity.is_busy(c));
                 }
                 Ok(json!({}))
             }
@@ -1368,7 +1371,7 @@ impl Plugin for SupervisorPlugin {
             "agent_session.repaint" => {
                 let sid = require_surface(&params)?;
                 if let Some(c) = self.convos.get(&sid) {
-                    session_surface::push(&host, sid, c, false);
+                    session_surface::push(&host, &self.sup, sid, c, false);
                 }
                 Ok(json!({ "surface_id": sid, "repainted": true }))
             }
@@ -1415,7 +1418,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         i18n::init(tasty_plugin_sdk::i18n::Translator::from_plugin_env(&env));
     }
     shell_path::warm();
-    let ran = tasty_plugin_sdk::run(SupervisorPlugin::default());
+    // 세션 쪽 포트의 실물은 여기서만 만든다 — 모듈과 워커는 plugin 이 든 이 핸들을 받는다.
+    let ran = tasty_plugin_sdk::run(SupervisorPlugin {
+        sup: local::LocalSupervisor::new(),
+        ..SupervisorPlugin::default()
+    });
     // 호스트가 plugin 을 내리면 띄운 claude 자식도 함께 내린다 — 남기면 아무도 답을 안 읽는 프로세스가 된다.
     local::LocalSupervisor::shutdown();
     ran?;
@@ -1984,7 +1991,7 @@ mod user_scenarios {
         let before = host.set_url_calls();
         // 보내기 경로가 하는 일 그대로 — 보내고, 결과를 싣는다.
         session_surface::send(&sup, &mut convo, "hi");
-        session_surface::push(&host, 7, &convo, false);
+        session_surface::push(&host, &local::LocalSupervisor::new(), 7, &convo, false);
 
         assert_eq!(
             host.set_url_calls() - before,

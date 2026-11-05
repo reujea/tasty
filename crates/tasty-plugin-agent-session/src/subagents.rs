@@ -883,12 +883,7 @@ pub fn by_ipc<H: crate::surface_link::HostCall, S: Supervisor>(
 impl crate::SupervisorPlugin {
     /// 원문 줄 뒤 · 활동 폴링마다 부른다.
     pub(crate) fn refresh_subagents(&mut self, host: &crate::SdkHost<'_>) {
-        refresh_due(
-            host,
-            &crate::local::LocalSupervisor::new(),
-            &mut self.convos,
-            Instant::now(),
-        );
+        refresh_due(host, &self.sup, &mut self.convos, Instant::now());
     }
 }
 

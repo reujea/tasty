@@ -53,8 +53,8 @@ const RULES: &[Rule] = &[
     Rule {
         needle: "LocalSupervisor::new",
         allowed: &[MAIN],
-        modules: 13,
-        sites: 17,
+        modules: 0,
+        sites: 0,
         instead: "안에서 만들지 말고 `S: Supervisor` 인자로 받아 main.rs 에서 주입한다",
     },
     Rule {

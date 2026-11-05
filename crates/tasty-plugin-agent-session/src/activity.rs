@@ -75,7 +75,11 @@ pub struct Activity {
 
 impl Activity {
     /// 주기 워커를 띄운다. 실패해도 plugin 은 돈다 — 표시만 안 나온다.
-    pub fn spawn_poller(&self, host: tasty_plugin_sdk::HostHandle) {
+    pub fn spawn_poller<S: Supervisor + Send + 'static>(
+        &self,
+        host: tasty_plugin_sdk::HostHandle,
+        sup: S,
+    ) {
         let watching = Arc::clone(&self.watching);
         if std::thread::Builder::new()
             .name("agent-session-activity".to_string())
@@ -85,7 +89,7 @@ impl Activity {
                     // 볼 탭이 없으면 데몬을 안 부르고 **플래그만 갱신하러** 간다.
                     // 탭이 새로 열린 것은 plugin 쪽만 안다.
                     let params = if watching.load(Ordering::Relaxed) {
-                        poll(&crate::local::LocalSupervisor::new())
+                        poll(&sup)
                     } else {
                         json!({})
                     };
@@ -664,7 +668,13 @@ mod tests {
 
         // 문서가 다시 실리면(바쁜 동안) 표시가 처음 모양이 되므로 다음 주기에 다시 그린다.
         act.apply(&host, &convos, &json!({ "ok": true, "active": ["s1"] }));
-        crate::session_surface::push(&host, 7171, &convos[&7171], false);
+        crate::session_surface::push(
+            &host,
+            &crate::local::LocalSupervisor::new(),
+            7171,
+            &convos[&7171],
+            false,
+        );
         act.apply(&host, &convos, &json!({ "ok": true, "active": ["s1"] }));
         act.apply(&host, &convos, &json!({ "ok": true, "active": ["s1"] }));
         assert_eq!(

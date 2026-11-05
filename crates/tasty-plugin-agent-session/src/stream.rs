@@ -92,7 +92,12 @@ impl Streams {
     ///
     /// 새로 이어진 세션은 워커를 띄우고, 끊긴 세션은 표에서 빼서 그 워커가
     /// 다음 확인 때 물러나게 한다.
-    pub fn sync(&mut self, host: &tasty_plugin_sdk::HostHandle, convos: &Convos) {
+    pub fn sync<S: crate::supervisor::Supervisor + Copy + Send + 'static>(
+        &mut self,
+        host: &tasty_plugin_sdk::HostHandle,
+        sup: S,
+        convos: &Convos,
+    ) {
         let linked: Vec<String> = convos
             .values()
             .filter_map(|c| c.session_id.clone())
@@ -109,7 +114,13 @@ impl Streams {
             }
             self.next_gen += 1;
             wanted.insert(id.clone(), self.next_gen);
-            spawn_worker(host.clone(), Arc::clone(&self.wanted), id, self.next_gen);
+            spawn_worker(
+                host.clone(),
+                sup,
+                Arc::clone(&self.wanted),
+                id,
+                self.next_gen,
+            );
         }
     }
 
@@ -410,7 +421,13 @@ fn append_msg(turn: &Turn) -> Value {
 }
 
 /// 세션 하나를 따라가는 워커 — 끊기면 다시 붙고, 표에서 빠지면 물러난다.
-fn spawn_worker(host: tasty_plugin_sdk::HostHandle, wanted: Wanted, id: String, generation: u64) {
+fn spawn_worker<S: crate::supervisor::Supervisor + Send + 'static>(
+    host: tasty_plugin_sdk::HostHandle,
+    sup: S,
+    wanted: Wanted,
+    id: String,
+    generation: u64,
+) {
     let still_wanted = {
         let wanted = Arc::clone(&wanted);
         let id = id.clone();
@@ -432,7 +449,6 @@ fn spawn_worker(host: tasty_plugin_sdk::HostHandle, wanted: Wanted, id: String, 
         .name(name)
         .spawn(move || {
             let id = worker_id;
-            let sup = crate::local::LocalSupervisor::new();
             // 잔액 장부와 이름 판독은 **재개를 넘어** 쥔다 — 새로 만들면 대화 기록(수십 MB)을
             // 그때마다 처음부터 훑는다.
             let mut tracker: Option<crate::budget::Tracker> = None;

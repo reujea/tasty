@@ -262,7 +262,7 @@ impl SupervisorPlugin {
         c.profiles = agents::load(Some(&dir));
         c.roles = roles::load(Some(&file));
         c.manage_note = Some(note);
-        session_surface::push(&SdkHost(host), sid, c, false);
+        session_surface::push(&SdkHost(host), &self.sup, sid, c, false);
     }
 }
 

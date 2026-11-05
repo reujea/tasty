@@ -214,6 +214,7 @@ pub fn pick_for_form(
 /// 고쳐지고, 삭제 뒤 목록에 **지운 것이 그대로 남는** 형태로 나타난다.
 pub fn form_choices(
     h: &impl crate::surface_link::HostCall,
+    sup: &impl crate::supervisor::Supervisor,
 ) -> (Vec<String>, Vec<crate::session_surface::Attachable>) {
     // 이미 다른 탭이 든 세션은 뺀다 — surface 는 세션 하나만 들 수
     // 있어(`surface.meta` 가 1:1) 물린 것을 고르면 앞 탭의 짝이
@@ -229,8 +230,6 @@ pub fn form_choices(
                     .collect()
             })
             .unwrap_or_default();
-    use crate::supervisor::Supervisor as _;
-    let sup = crate::local::LocalSupervisor::new();
     let (agents, mut all) = sup
         .list()
         .map(|(rows, _)| pick_for_form(&rows, &taken))

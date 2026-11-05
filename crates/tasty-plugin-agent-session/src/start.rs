@@ -174,10 +174,11 @@ impl SupervisorPlugin {
         // 맥락 턴도 이 탭이 연 턴이다 — 그 답이 "에이전트가 이어서" 로 붙지 않게(`own_turns`).
         c.own_turns.opened();
         let worker_host = host.clone();
+        let sup = self.sup;
         let spawned = std::thread::Builder::new()
             .name(format!("agent-session-brief-{sid}"))
             .spawn(move || {
-                if let Err(e) = crate::local::LocalSupervisor::new().send_input(&session, &brief) {
+                if let Err(e) = sup.send_input(&session, &brief) {
                     // 실패해도 세션은 산다 — 맥락이 없을 뿐이다.
                     tracing::warn!("agent_session surface {sid}: 맥락 전달 실패: {e}");
                 }
@@ -193,7 +194,7 @@ impl SupervisorPlugin {
             c.own_turns.closed(std::time::Instant::now());
         }
         if let Some(c) = self.convos.get(&sid) {
-            session_surface::push(&SdkHost(host), sid, c, false);
+            session_surface::push(&SdkHost(host), &self.sup, sid, c, false);
         }
         self.flush_queues();
     }
@@ -206,7 +207,7 @@ impl SupervisorPlugin {
         form: &session_surface::StartForm,
     ) {
         let h = SdkHost(host);
-        let sup = crate::local::LocalSupervisor::new();
+        let sup = self.sup;
         // `start_session_for` 가 `cwd`·`model`·`name` 을 여기서 읽는다 —
         // 탭 만들기 경로와 **같은 함수**를 쓴다(같은 값을 두 길로 넣으면
         // 한쪽만 고쳐질 자리가 생긴다).
@@ -238,7 +239,7 @@ impl SupervisorPlugin {
                 // spinner 가 **영영 남는다**(실사용 보고 2026-09-30).
                 let mut convo = self.convos.remove(&sid).unwrap_or_default();
                 convo.start_error = Some(why);
-                session_surface::push(&h, sid, &convo, false);
+                session_surface::push(&h, &self.sup, sid, &convo, false);
                 self.convos.insert(sid, convo);
             }
         }
@@ -288,7 +289,7 @@ impl SupervisorPlugin {
             session_id: Some(session_id.to_string()),
             ..Default::default()
         };
-        session_surface::push(&h, sid, &convo, false);
+        session_surface::push(&h, &self.sup, sid, &convo, false);
         self.convos.insert(sid, convo);
     }
 }

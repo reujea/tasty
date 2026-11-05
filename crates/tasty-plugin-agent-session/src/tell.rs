@@ -113,18 +113,21 @@ impl Tells {
 }
 
 /// 탭이 없는 길 — 워커가 보내고 답한다. 상한 감시는 같다.
-pub fn direct(host: HostHandle, reply: Reply, sid: u32, session: String, params: Value) {
+pub fn direct<S: crate::supervisor::Supervisor + Send + 'static>(
+    host: HostHandle,
+    sup: S,
+    reply: Reply,
+    sid: u32,
+    session: String,
+    params: Value,
+) {
     let slot = watched(reply, sid, session, BUDGET);
     let spawned = std::thread::Builder::new()
         .name(format!("agent-session-tell-{sid}"))
         .spawn({
             let slot = slot.clone();
             move || {
-                let out = crate::ipc::handle_tell(
-                    &crate::SdkHost(&host),
-                    &crate::local::LocalSupervisor::new(),
-                    &params,
-                );
+                let out = crate::ipc::handle_tell(&crate::SdkHost(&host), &sup, &params);
                 send(&slot, out);
             }
         })

@@ -319,8 +319,9 @@ pub fn fill<S: Supervisor>(
 ///
 /// 복원(`restoring`)은 스냅샷이 정본이고, 탭마다 데몬에 묻는 비용이 복원을 늦추므로 뺀다. 이미 턴이나
 /// 보관된 턴이 있는 탭도 뺀다(두 번 실으면 보관 파일에 같은 턴이 겹친다).
-pub fn for_tab<H: crate::surface_link::HostCall>(
+pub fn for_tab<H: crate::surface_link::HostCall, S: Supervisor>(
     h: &H,
+    sup: &S,
     session: Option<&str>,
     turns: Vec<Turn>,
     archived: usize,
@@ -328,9 +329,8 @@ pub fn for_tab<H: crate::surface_link::HostCall>(
 ) -> (Vec<Turn>, usize) {
     match session {
         Some(s) if !restoring && turns.is_empty() && archived == 0 => {
-            let sup = crate::local::LocalSupervisor::new();
             let limits = turn_archive::read_limits(h);
-            fill(&sup, s, limits, turn_archive::data_dir().as_deref())
+            fill(sup, s, limits, turn_archive::data_dir().as_deref())
                 .map_or((turns, archived), |l| (l.turns, l.archived))
         }
         _ => (turns, archived),
@@ -347,8 +347,9 @@ pub const METHOD: &str = "agent_session.history_loaded";
 /// 그 자리에서 읽으면 탭마다 데몬에 묻고 파일을 훑는 시간이 복원 응답에 붙어, 탭이 여럿이면
 /// 호스트가 plugin 을 응답 없음으로 죽이는 60초에 닿는다.
 /// 그래서 워커가 읽고 [`METHOD`] 로 넘긴다 — 탭은 먼저 빈 채로 뜨고 조금 뒤 이전 턴이 채워진다.
-pub fn load_in_background(
+pub fn load_in_background<S: Supervisor + Send + 'static>(
     host: tasty_plugin_sdk::HostHandle,
+    sup: S,
     surface_id: u32,
     session: String,
     limits: Limits,
@@ -356,7 +357,6 @@ pub fn load_in_background(
     let spawned = std::thread::Builder::new()
         .name(format!("agent-session-history-{surface_id}"))
         .spawn(move || {
-            let sup = crate::local::LocalSupervisor::new();
             let Some(l) = fill(&sup, &session, limits, turn_archive::data_dir().as_deref()) else {
                 return;
             };

@@ -115,13 +115,14 @@ impl crate::SupervisorPlugin {
         );
         self.activity.refresh_status(&SdkHost(host), sid, c);
         let worker_host = host.clone();
+        let sup = self.sup;
         let spawned = std::thread::Builder::new()
             .name(format!("agent-session-add-dir-{sid}"))
             .spawn(move || {
                 let (ok, body) = match parsed {
                     Err(why) => (false, why),
                     Ok(path) => {
-                        match crate::local::LocalSupervisor::new().add_dir(&session, &path) {
+                        match sup.add_dir(&session, &path) {
                             Ok(v) => (true, summary(false, &path, &v)),
                             Err(e) => (false, e.to_string()),
                         }
@@ -181,10 +182,10 @@ impl crate::SupervisorPlugin {
                 return;
             }
         };
+        let sup = self.sup;
         let spawned = std::thread::Builder::new()
             .name(format!("agent-session-dir-{sid}"))
             .spawn(move || {
-                let sup = crate::local::LocalSupervisor::new();
                 let got = if remove {
                     sup.remove_dir(&session, &path)
                 } else {

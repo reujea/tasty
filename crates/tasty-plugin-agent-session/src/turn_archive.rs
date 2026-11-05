@@ -252,8 +252,9 @@ pub fn enforce_on_tab<H: crate::surface_link::HostCall>(
 }
 
 /// 보관된 이전 대화를 한 쪽([`OLDER_PAGE`]) 더 펼쳐 다시 그린다.
-pub fn expand_older<H: crate::surface_link::HostCall>(
+pub fn expand_older<H: crate::surface_link::HostCall, S: crate::supervisor::Supervisor>(
     host: &H,
+    sup: &S,
     sid: u32,
     c: &mut crate::session_surface::Convo,
 ) {
@@ -265,7 +266,7 @@ pub fn expand_older<H: crate::surface_link::HostCall>(
     if let Some(path) = path {
         c.older = read_tail(&path, c.older.len() + OLDER_PAGE);
     }
-    crate::session_surface::push(host, sid, c, false);
+    crate::session_surface::push(host, sup, sid, c, false);
 }
 
 #[cfg(test)]

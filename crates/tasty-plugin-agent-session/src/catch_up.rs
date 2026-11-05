@@ -52,11 +52,16 @@ pub fn merge_tail(tab: &mut Vec<Turn>, hist: &[Turn]) -> bool {
 }
 
 /// 기록 꼬리를 뒤에서 읽는다 — 결과는 [`METHOD`] 로 온다.
-pub fn spawn(host: tasty_plugin_sdk::HostHandle, surface_id: u32, session: String, limits: Limits) {
+pub fn spawn<S: crate::supervisor::Supervisor + Send + 'static>(
+    host: tasty_plugin_sdk::HostHandle,
+    sup: S,
+    surface_id: u32,
+    session: String,
+    limits: Limits,
+) {
     let spawned = std::thread::Builder::new()
         .name(format!("agent-session-catchup-{surface_id}"))
         .spawn(move || {
-            let sup = crate::local::LocalSupervisor::new();
             // 보관 파일에 다시 쓰지 않는다 — 탭이 이미 옮긴 턴이 겹친다. 꼬리만 필요하다.
             let limits = Limits {
                 swap: false,
@@ -113,7 +118,7 @@ impl crate::SupervisorPlugin {
         if let Some(sid) = apply(&mut self.convos, params)
             && let Some(c) = self.convos.get(&sid)
         {
-            crate::session_surface::push(host, sid, c, self.activity.is_busy(c));
+            crate::session_surface::push(host, &self.sup, sid, c, self.activity.is_busy(c));
         }
     }
 
@@ -148,6 +153,7 @@ impl crate::SupervisorPlugin {
             }
             spawn(
                 hh.clone(),
+                self.sup,
                 sid,
                 session,
                 crate::turn_archive::read_limits(host),
