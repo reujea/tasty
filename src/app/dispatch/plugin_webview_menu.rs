@@ -7,6 +7,9 @@ use tasty_host_plugin::manager::PendingPluginCall;
 
 use crate::app::App;
 
+/// 고른 항목을 소유 plugin 에만 보내는 이벤트. `surface_id`·`item`·`copied`·`x`·`y`(요청한 페이지 좌표)를 싣는다.
+pub(crate) const SELECTED_EVENT: &str = "webview.context_menu_selected";
+
 /// 검사를 통과한 메뉴 요청. 좌표는 webview 왼쪽 위 기준 논리 픽셀이다.
 #[derive(Debug, PartialEq)]
 pub(crate) struct MenuRequest {
@@ -71,6 +74,9 @@ impl App {
         main.state.dialogs.pending_native_menu =
             Some(crate::state::PendingNativeMenu::WebviewSurface {
                 surface_id: req.surface_id,
+                plugin_id: owner,
+                page_x: req.x,
+                page_y: req.y,
                 x,
                 y,
             });

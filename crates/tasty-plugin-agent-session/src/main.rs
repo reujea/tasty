@@ -1022,6 +1022,14 @@ impl Plugin for SupervisorPlugin {
 
     /// host 가 미는 이벤트 — 지금은 폴더 피커 결과 하나다.
     fn on_event(&mut self, ctx: tasty_plugin_sdk::EventDispatchCtx) {
+        if ctx.envelope.key == context_menu::SELECTED_EVENT {
+            if let Some(host) = self.host.clone() {
+                context_menu::on_selected(&SdkHost(&host), &ctx.envelope.payload, |sid| {
+                    self.convos.contains_key(&sid)
+                });
+            }
+            return;
+        }
         if ctx.envelope.key != folder_pick::FILE_PICKER_RESULT_EVENT {
             return;
         }

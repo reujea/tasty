@@ -262,7 +262,9 @@ fn a_right_click_on_the_page_opens_the_host_menu() {
     inst.call("debug.switch_tab", json!({ "index": 1 }));
     std::thread::sleep(Duration::from_secs(3));
     let mut seen = Value::Null;
+    let mut spot = (0.0, 0.0);
     'spots: for (fx, dy) in [(0.95, 12.0), (0.95, 60.0), (0.5, 12.0), (0.8, 200.0)] {
+        spot = (fx, dy);
         let (x, y, _, _, s) = main_window(&inst);
         let (sx, sy, sw, _) = surface_rect(&inst, sid);
         inst.right_click_screen_points((x + sx + sw * fx) / s, (y + sy) / s + dy);
@@ -280,4 +282,33 @@ fn a_right_click_on_the_page_opens_the_host_menu() {
         "host 메뉴가 열리지 않았다: {seen}"
     );
     assert_eq!(seen["surface_id"].as_u64(), Some(sid), "{seen}");
+
+    // 같은 자리에서 "터미널 ID 복사" 를 고른다 — 클립보드에 surface id 가 들어간다. 호스트 토스트는 겹친
+    // webview 를 숨기므로 이 메뉴는 토스트 없이 plugin 에 결과를 넘긴다(`webview_menu.rs`).
+    let armed = inst.call(
+        "debug.native_menu.answer",
+        json!({ "menu": "WebviewSurface", "item": 1 }),
+    );
+    assert_eq!(armed["armed"], json!(true), "응답을 걸지 못했다: {armed}");
+    std::process::Command::new("pbcopy")
+        .stdin(std::process::Stdio::null())
+        .status()
+        .expect("클립보드 비우기");
+    let (x, y, _, _, s) = main_window(&inst);
+    let (sx, sy, sw, _) = surface_rect(&inst, sid);
+    inst.right_click_screen_points((x + sx + sw * spot.0) / s, (y + sy) / s + spot.1);
+    let want = sid.to_string();
+    let start = std::time::Instant::now();
+    let mut got = String::new();
+    while start.elapsed() < Duration::from_secs(5) {
+        let out = std::process::Command::new("pbpaste")
+            .output()
+            .expect("pbpaste");
+        got = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if got == want {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert_eq!(got, want, "고른 뒤 클립보드에 surface id 가 없다");
 }

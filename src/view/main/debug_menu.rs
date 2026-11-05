@@ -291,6 +291,9 @@ mod tests {
             },
             PendingNativeMenu::WebviewSurface {
                 surface_id: 1,
+                plugin_id: String::new(),
+                page_x: 0.0,
+                page_y: 0.0,
                 x,
                 y,
             },
