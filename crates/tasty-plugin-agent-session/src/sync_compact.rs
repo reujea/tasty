@@ -749,6 +749,13 @@ pub fn next_step(c: &Convo, busy: bool, now: Instant) -> Step {
     }
 }
 
+/// 현행화 실패 표지를 거둘 때인가 — 실패가 남았고, 현행화가 돌지 않고, 방금 끝난 턴이 오류가 아니다.
+///
+/// 실패한 현행화 턴 자신은 아직 `Syncing` 이라 여기서 거두지 않는다(판정이 실패 처리보다 먼저 돈다).
+pub fn recovered(s: &SyncState, turn_error: bool) -> bool {
+    s.failed.is_some() && !s.running() && !turn_error
+}
+
 /// 상태줄 토큰 — (값 i18n 키, 색 class, 툴팁 i18n 키). 없으면 그리지 않는다.
 pub fn status_label(s: &SyncState) -> Option<(&'static str, &'static str, &'static str)> {
     if s.running() {
@@ -881,6 +888,12 @@ impl crate::SupervisorPlugin {
             now,
         );
         c.sync.urgent = urgent(&c.usage, knobs.turn_tokens);
+        // 실패 표지는 다음 현행화까지 남기지 않는다 — 오류 없이 끝난 턴이 오면 통신이 돌아온 것이다.
+        if recovered(&c.sync, c.hookless.turn_error) {
+            c.sync.failed = None;
+            session_surface::patch(&SdkHost(host), sid, &clear::note_msg(None));
+            self.activity.refresh_status(&SdkHost(host), sid, c);
+        }
         self.watch_cache(host, sid, gap);
     }
 
@@ -1520,6 +1533,23 @@ mod tests {
         assert_eq!(status_label(&s).map(|t| t.0), Some("sup.sync.failed"));
         s.phase = Phase::Compacting { mode: Mode::Manual };
         assert_eq!(status_label(&s).map(|t| t.0), Some("sup.sync.running"));
+    }
+
+    #[test]
+    fn a_clean_turn_clears_the_sync_failure_but_an_error_turn_does_not() {
+        let mut s = SyncState::default();
+        assert!(!recovered(&s, false), "실패가 없으면 거둘 것도 없다");
+        s.failed = Some("API Error: ENOTFOUND".into());
+        assert!(!recovered(&s, true), "오류 턴은 통신이 돌아온 것이 아니다");
+        assert!(recovered(&s, false));
+        s.phase = Phase::Syncing {
+            prompt: "p".into(),
+            mode: Mode::Auto,
+        };
+        assert!(
+            !recovered(&s, false),
+            "현행화가 도는 중이면 그 결과를 기다린다"
+        );
     }
 
     #[test]
