@@ -282,8 +282,6 @@ pub struct Convo {
     pub overdue_idle_polls: u8,
     /// hook 없이 응답 흐름에서 읽는 신호의 상태(`hookless`). 저장하지 않는다.
     pub hookless: crate::hookless::State,
-    /// 체크리스트 게이트(`gate`) — 켬 상태만 스냅샷에 남는다.
-    pub gate: crate::gate::GateState,
     /// 마지막으로 중지를 누른 때 — 두 번째 누름이면 탭에서 턴을 닫는다(`overdue::force_stop`). 저장하지 않는다.
     pub last_stop_at: Option<std::time::Instant>,
 }
@@ -596,14 +594,6 @@ pub(crate) fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// 스크립트 안에 넣을 JS 문자열 리터럴 — JSON 문자열로 쓰고 `</` 를 끊어 `</script>` 가 글 안에서
-/// 스크립트를 닫지 못하게 한다.
-pub(crate) fn js_str(s: &str) -> String {
-    serde_json::to_string(s)
-        .unwrap_or_else(|_| "\"\"".to_string())
-        .replace("</", "<\\/")
-}
-
 pub fn escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -704,7 +694,6 @@ pub fn render(convo: &Convo, busy: bool) -> String {
  button:disabled{opacity:.3;cursor:default}
  .got.stopped{color:#7d8694}
  .got.stopped::before{content:"\25A0  ";color:#525a68}
- button#send.loop{color:#d8a33c}
  button.stop{color:#e06c75;display:none}
  button.stop:hover{color:#ff8a94}
  body:has(.turn.pending) button.stop,body:has(#act:not([hidden])) button.stop{display:inline-block}
@@ -900,31 +889,13 @@ t.addEventListener('keydown',function(e){{
   else t.setSelectionRange(anchor,pos,'forward');
 }});
 
-/* **Send / Loop** — Alt 를 누르는 동안 보내기 단추가 Loop 로 바뀐다. Loop 로 보낸 말은 체크리스트
-   게이트를 켠 채 간다(답에 완료 표지가 나올 때까지 점검 문구를 이어 보낸다, `gate`). 그냥 보내면
-   게이트가 꺼진다 — 상시 켜 두는 체크 옵션 대신 **보낼 때마다 고른다**.
-   Alt 를 뗐는데 keyup 이 안 오는 경우(누른 채 다른 창으로 감)를 위해 blur 에서도 되돌린다. */
-var sb0=document.getElementById('send'), loopNext=false;
-var SEND_LABEL={send_js}, LOOP_LABEL={loop_js}, SEND_HINT={send_hint_js}, LOOP_HINT={loop_hint_js};
-function loopMode(on){{
-  if(!sb0)return;
-  sb0.textContent=on?LOOP_LABEL:SEND_LABEL;
-  sb0.title=on?LOOP_HINT:SEND_HINT;
-  sb0.classList.toggle('loop',on);
-}}
-document.addEventListener('keydown',function(e){{ if(e.key==='Alt')loopMode(true); }});
-document.addEventListener('keyup',function(e){{ if(e.key==='Alt')loopMode(false); }});
-window.addEventListener('blur',function(){{ loopMode(false); }});
-if(sb0)sb0.addEventListener('click',function(e){{ loopNext=e.altKey; }});
-
-/* Enter = send · Alt+Enter = loop · Shift+Enter = newline (chat/TUI convention).
+/* Enter = send · Shift+Enter = newline (chat/TUI convention).
    A textarea inserts a newline on Enter by default, so submission has to
    be wired explicitly — otherwise the box only ever grows. */
 t.addEventListener('keydown',function(e){{
   if(e.key!=='Enter'||e.shiftKey)return;
   if(e.isComposing||e.keyCode===229)return;   /* IME 조합 중은 확정 키다 */
   e.preventDefault();
-  loopNext=e.altKey;
   if(typeof f.requestSubmit==='function')f.requestSubmit();
   else f.dispatchEvent(new Event('submit',{{cancelable:true}}));
 }});
@@ -964,8 +935,7 @@ t.addEventListener('input',autosize);
 autosize();
 
 f.addEventListener('submit',function(e){{
-  var v=t.value, lp=loopNext;
-  loopNext=false;
+  var v=t.value;
   if(!v||!v.trim())return e.preventDefault();
   e.preventDefault();
   //  **보낸 뒤 칸을 비운다.** 제출이 페이지를 안 떠나므로 브라우저가
@@ -979,7 +949,7 @@ f.addEventListener('submit',function(e){{
   clearTimeout(vt); kept = '';
   n = n + 1;
   stage(v, n);
-  location.hash='{MARK}='+n+'&t='+encodeURIComponent(v)+(lp?'&{LOOP}':'');
+  location.hash='{MARK}='+n+'&t='+encodeURIComponent(v);
 }});
 
 /* 이미 쌓인 대화가 있으면 **바닥에서 시작한다** — 매번 문서를 통째로
@@ -995,13 +965,8 @@ if(log)log.scrollTop=log.scrollHeight;
         VIEW = crate::view_state::VIEW_MARK,
         hist = input_history(convo),
         ph = crate::i18n::t("sup.chat.input_placeholder"),
-        LOOP = crate::gate::LOOP_FIELD,
         send = crate::i18n::t("sup.chat.send_button"),
         send_hint = escape(&crate::i18n::t("sup.chat.send_hint")),
-        send_js = js_str(&crate::i18n::t("sup.chat.send_button")),
-        loop_js = js_str(&crate::i18n::t("sup.chat.loop_button")),
-        send_hint_js = js_str(&crate::i18n::t("sup.chat.send_hint")),
-        loop_hint_js = js_str(&crate::i18n::t("sup.chat.loop_hint")),
         stop_button = stop_button(),
         clear_button = crate::clear::button_html(),
     ));
@@ -2723,11 +2688,9 @@ mod start_form_tests {
         assert!(!h.contains("메시지를 입력한다"), "대화 입력창이 섞였다");
     }
 
-    /// 입력 줄은 보내기 · 중지 · 비우기뿐이다 — 현행화 단추와 체크리스트 체크 옵션은 없앴고, 게이트는
-    /// 보낼 때 고른다: Alt 를 누르면 보내기가 Loop 로 바뀌고, Alt+Enter · Alt+클릭은 보내기 주소에
-    /// Loop 칸을 싣는다.
+    /// 입력 줄은 보내기 · 중지 · 비우기뿐이다 — 현행화 단추 · 체크 옵션 · Alt 로 바뀌는 보내기 단추가 없다.
     #[test]
-    fn the_input_row_sends_or_loops_and_has_no_sync_button_or_gate_box() {
+    fn the_input_row_only_sends_and_has_no_sync_button_or_loop_mode() {
         let c = Convo {
             session_id: Some("s1".into()),
             ..Default::default()
@@ -2739,26 +2702,10 @@ mod start_form_tests {
         );
         assert!(!h.contains("syncbtn"), "현행화 단추가 남았다");
         assert!(!h.contains(r#"id="gate""#), "체크 옵션이 남았다");
+        assert!(!h.contains("loopMode"), "Alt 로 바뀌는 보내기가 남았다");
         assert!(
-            h.contains("if(e.key==='Alt')loopMode(true)"),
-            "Alt 로 Loop 가 안 된다"
-        );
-        assert!(
-            h.contains("e.preventDefault();\n  loopNext=e.altKey;"),
-            "Alt+Enter 를 안 본다"
-        );
-        assert!(
-            h.contains("addEventListener('click',function(e){ loopNext=e.altKey; })"),
-            "Alt+클릭을 안 본다"
-        );
-        assert!(
-            h.contains(&format!("(lp?'&{}':'')", crate::gate::LOOP_FIELD)),
-            "Loop 칸을 보내기 주소에 안 싣는다"
-        );
-        // Loop 칸이 붙어도 보낸 글은 그대로다.
-        assert_eq!(
-            parse_input("about:blank#agent-send=3&t=%EC%95%88%EB%85%95&lp=1").as_deref(),
-            Some("안녕")
+            h.contains("location.hash='agent-send='+n+'&t='+encodeURIComponent(v);"),
+            "보내기 주소가 글 하나만 싣지 않는다"
         );
     }
 

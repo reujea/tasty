@@ -15,9 +15,7 @@ start_warning = "경고: {}"
 empty = "아직 주고받은 것이 없다. 아래에 입력한다."
 input_placeholder = "메시지를 입력한다"
 send_button = "보내기"
-send_hint = "한 번 보낸다(Enter). Alt 를 누르면 Loop — 일이 정말 끝날 때까지 점검 문구를 이어 보낸다(Alt+Enter)."
-loop_button = "반복"
-loop_hint = "보내고, 답에 완료 표지가 나올 때까지 점검 문구를 이어 보낸다(설정의 라운드 상한까지). Alt+Enter 와 같다 — Enter 는 한 번만 보낸다."
+send_hint = "보냅니다(Enter). Shift+Enter 는 줄을 바꿉니다."
 stop_button = "중지"
 stop_hint = "도는 턴을 멈춘다(Esc). 세션은 남아 다음 말을 받는다."
 clear_button = "비우기"
@@ -310,15 +308,6 @@ description = "이 surface 의 세션에서 대화를 새로 시작한다 — Cl
 [sup.cli.sub.sync-compact]
 description = "이 대화 탭에 이어진 세션에서 프로젝트 현행화를 하고 compact 한다. 현행화 턴이 잘 끝났을 때만 compact 를 보낸다. 턴이 돌거나 대기열이 있으면 거절하고, 현행화 턴을 보낸 뒤 답한다 — 나머지는 상태줄이 보인다."
 
-[sup.cli.sub.gate]
-description = "이 대화 탭의 체크리스트 게이트를 켜거나 끄거나 본다. 켜져 있으면 이 탭이 보낸 턴이 잘 끝났는데 답에 완료 표지가 없을 때 점검 문구를 다음 턴으로 보낸다(설정의 라운드 상한까지) — 터미널 claude 의 continue-checklist 와 같다. 입력칸에서 Alt+Enter(Loop 단추)로 보내면 그 말에 켜지고, Enter 로 보내면 꺼진다."
-
-[sup.cli.arg.gate_args.surface_id]
-help = "바꿀 대화 탭(생략하면 부른 쪽의 TASTY_SURFACE_ID)"
-
-[sup.cli.arg.gate_args.state]
-help = "on · off · status (생략하면 status)"
-
 [sup.cli.sub.start]
 description = "새 에이전트 세션을 띄워 이 surface 에 한 번에 묶는다. surface 가 이미 세션을 들고 있으면 거부한다 — 하나만 들 수 있고 덮어쓰면 앞의 것이 고아가 된다. --copy-of 를 주면 다른 대화 탭의 프로필과 설정을 복제해 띄운다."
 
@@ -416,7 +405,7 @@ help = "새 세션의 작업 디렉토리"
 help = "새 세션의 권한 모드(acceptEdits, auto, bypassPermissions, manual, dontAsk, plan)."
 
 [sup.cli.arg.start_args.copy_of]
-help = "이 surface 의 대화 탭을 복제한다 — 같은 에이전트 프로필 · 작업 폴더 · 모델 · 권한 모드 · 추가 작업 폴더 · 체크리스트 게이트로 새 세션을 띄운다. 대화와 세션 id 는 옮기지 않는다"
+help = "이 surface 의 대화 탭을 복제한다 — 같은 에이전트 프로필 · 작업 폴더 · 모델 · 권한 모드 · 추가 작업 폴더로 새 세션을 띄운다. 대화와 세션 id 는 옮기지 않는다"
 
 [sup.cli.arg.broadcast_args.text]
 help = "해당하는 모든 세션에 보낼 턴"
@@ -456,11 +445,6 @@ idle_sync = "쉰 뒤 컨텍스트 기준 (240초/3,540초)"
 idle_sync_suffix = "토큰"
 idle_reclaim = "유휴 세션 프로세스 회수"
 cache_watch = "프롬프트 캐시 재작성 알림"
-group_gate = "체크리스트 게이트"
-gate_max_rounds = "작업당 반복 수"
-gate_max_rounds_suffix = "회"
-gate_prompt = "점검 지시문"
-gate_sentinel = "완료 표지"
 group_sync_prompts = "현행화 문구"
 sync_prompt = "현행화 지시문"
 compact_prompt = "compact 초점 지시문"
@@ -497,10 +481,6 @@ cause_unknown = "시스템 프롬프트·도구 정의가 바뀌었을 수 있�
 waiting = "API 한도(429)로 막혔다 — 프로필 {} 의 자동 전송을 멈추고 {}초 뒤 하나만 다시 보내 본다. 이 말은 그때 다시 보낸다"
 gave_up = "프로필 {} 이 {}분 넘게 API 한도(429)로 막혀 다시 보내기를 멈췄다 — 분당 한도가 아니라 지출 상한·일 한도·조직 공유 소진일 수 있으니 Console 에서 확인하고 풀리면 직접 다시 보내라"
 
-[sup.gate]
-sentinel_note = "모두 진짜로 끝났으면 답변 어딘가에 정확히 {} 를 포함해라."
-bad_state = "모르는 게이트 상태: {} (on · off · status)"
-
 [sup.sys]
 compact_auto = "[system] /compact — 설정 「작업 세션 체크」(턴 끝 기준)이 현행화 뒤 보냈다"
 compact_idle = "[system] /compact — 설정 「유휴 세션 체크」(캐시가 식기 전)가 현행화 뒤 보냈다"
@@ -524,7 +504,6 @@ bad_cache_ttl = "캐시 수명은 5m 또는 1h 입니다: {}"
 denied = "사용자가 거절했다"
 
 [sup.default]
-gate_prompt = "턴을 끝내기 전에 점검해라: 1) 결과가 실제로 요청한 것을 충족하는가 — 하기 쉬운 것만 하고 넘어가지 않았는가? 2) 코드나 설정을 바꿨다면 실제로 검증(빌드·테스트·실행)했는가 — 될 거라고 가정만 하지 않았는가? 3) 후속 작업이 남아 있는가? 남아 있다면 무엇인지, 없다면 없다고 밝혀라. 세 가지 모두 진짜로 충족됐다면 답변 어딘가에 정확히 다음 문자열을 포함해라: [[TASTY-CHECKLIST-DONE]] 그렇지 않다면 계속 작업해라."
 sync_prompt = "프로젝트 현행화"
 compact_prompt = "재개 지점 문서의 진행 중 작업·다음 할 일·식별자(경로·ID·수치)는 원문으로 남기고, 탐색 과정은 요약한다. 요약은 이 문장과 같은 한국어로 쓴다."
 

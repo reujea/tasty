@@ -15,9 +15,7 @@ start_warning = "Warning: {}"
 empty = "Nothing exchanged yet. Type below."
 input_placeholder = "Type a message"
 send_button = "Send"
-send_hint = "Send once (Enter). Hold Alt for Loop: keep sending the checklist until the work is really done (Alt+Enter)."
-loop_button = "Loop"
-loop_hint = "Send, and keep sending the checklist until the answer carries the done marker (up to the round limit in Settings). Alt+Enter does the same; Enter sends once."
+send_hint = "Send (Enter). Shift+Enter starts a new line."
 stop_button = "Stop"
 stop_hint = "Stop the running turn (Esc). The session stays and takes the next message."
 clear_button = "Clear"
@@ -312,15 +310,6 @@ description = "Start a fresh conversation in this surface's session, the same as
 [sup.cli.sub.sync-compact]
 description = "Run project sync on the session tied to this chat tab, then compact it. Compact is sent only when the sync turn ends well. Refuses while a turn is running or messages are queued, and answers once the sync turn has been sent; the status line shows the rest."
 
-[sup.cli.sub.gate]
-description = "Turn the checklist gate of this chat tab on or off, or show it. While it is on, a turn this tab sent that ends well without the done marker in its answer is followed by the checklist message as the next turn, up to the round limit set in Settings, the same as continue-checklist does for a terminal claude. Sending a message with Alt+Enter (the Loop button) turns it on for that message, and Enter turns it off."
-
-[sup.cli.arg.gate_args.surface_id]
-help = "Chat tab to change (defaults to the caller's TASTY_SURFACE_ID)"
-
-[sup.cli.arg.gate_args.state]
-help = "on, off or status (default status)"
-
 [sup.cli.sub.start]
 description = "Spawn a new agent session and tie it to this surface in one step. Refuses if the surface already holds a session, because a surface can only carry one and overwriting would orphan the first. With --copy-of, the new session copies another chat tab's profile and settings."
 
@@ -418,7 +407,7 @@ help = "Working directory for the new session"
 help = "Permission mode for the new session (acceptEdits, auto, bypassPermissions, manual, dontAsk, plan)."
 
 [sup.cli.arg.start_args.copy_of]
-help = "Copy the chat tab on this surface: start a new session under the same agent profile, working directory, model, permission mode, added directories and checklist gate. The conversation and session id are not copied"
+help = "Copy the chat tab on this surface: start a new session under the same agent profile, working directory, model, permission mode and added directories. The conversation and session id are not copied"
 
 [sup.cli.arg.broadcast_args.text]
 help = "The turn to send to every matching session"
@@ -458,11 +447,6 @@ idle_sync = "Context after idling (240 s/3,540 s)"
 idle_sync_suffix = "tokens"
 idle_reclaim = "Release idle sessions"
 cache_watch = "Prompt cache rewrite notices"
-group_gate = "Checklist gate"
-gate_max_rounds = "Rounds per task"
-gate_max_rounds_suffix = "rounds"
-gate_prompt = "Check instruction"
-gate_sentinel = "Completion marker"
 group_sync_prompts = "Sync prompts"
 sync_prompt = "Sync instruction"
 compact_prompt = "Compact focus instruction"
@@ -499,10 +483,6 @@ cause_unknown = "the system prompt or tool definitions may have changed"
 waiting = "Blocked by the API rate limit (429) — automatic sends for profile {} are paused, and one will be tried again in {} seconds. This message is resent then"
 gave_up = "Profile {} has been blocked by the API rate limit (429) for more than {} minutes, so automatic resending stopped — this may be a spend cap, a daily limit or usage shared across the organization rather than the per-minute limit, so check the Console and send again once it clears"
 
-[sup.gate]
-sentinel_note = "When everything is really done, include exactly {} somewhere in your reply."
-bad_state = "Unknown gate state: {} (use on, off or status)"
-
 [sup.sys]
 compact_auto = "[system] /compact — sent after sync by the \"work session check\" setting (turn-end threshold)"
 compact_idle = "[system] /compact — sent after sync by the \"idle session check\" setting (before the cache goes cold)"
@@ -526,7 +506,6 @@ bad_cache_ttl = "cache_ttl must be 5m or 1h: {}"
 denied = "The user denied this"
 
 [sup.default]
-gate_prompt = "Before ending the turn, check: 1) Does the result actually meet what was asked, rather than only the easy part? 2) If you changed code or settings, did you actually verify it (build, test, run) instead of assuming it works? 3) Is follow-up work left? If so, say what it is; if not, say so. Only if all three are truly met, include exactly this string somewhere in your answer: [[TASTY-CHECKLIST-DONE]] Otherwise keep working."
 sync_prompt = "project sync"
 compact_prompt = "Keep in-progress work, next steps and identifiers (paths, IDs, numbers) from the resume-point document verbatim, and summarize the exploration. Write the summary in English, the language of this sentence."
 

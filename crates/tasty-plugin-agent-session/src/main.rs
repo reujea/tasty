@@ -37,7 +37,6 @@ mod commands;
 mod context_menu;
 mod copy_from;
 mod folder_pick;
-mod gate;
 mod history;
 mod hookless;
 mod i18n;
@@ -404,13 +403,9 @@ impl SupervisorPlugin {
             .get(&surface_id)
             .map(|c| c.queued.as_slice())
             .unwrap_or(&[]);
-        let gate_on = self.convos.get(&surface_id).is_some_and(|c| c.gate.on);
-        gate::with_gate(
-            send_queue::with_queued(
-                session_surface::snapshot_with_turns(linked.as_deref(), turns),
-                queued,
-            ),
-            gate_on,
+        send_queue::with_queued(
+            session_surface::snapshot_with_turns(linked.as_deref(), turns),
+            queued,
         )
     }
 
@@ -497,8 +492,7 @@ impl SupervisorPlugin {
             tracing::info!("[agent_session] surface={sid}: 쌓인 말을 합쳐 보낸다");
             self.send_turn(&host, sid, &text, None);
         }
-        // 턴 끝 · 구독 · 폴링이 모두 여기를 지난다 — 게이트(먼저)와 현행화의 다음 단계도 여기서 판정한다.
-        self.run_pending_gates();
+        // 턴 끝 · 구독 · 폴링이 모두 여기를 지난다 — 현행화의 다음 단계도 여기서 판정한다.
         self.apply_meters();
         self.run_pending_syncs();
         self.run_pending_retries();
@@ -517,9 +511,7 @@ impl SupervisorPlugin {
         let copied;
         let params = match copy_from::source_of(params).filter(|_| !restoring) {
             Some(src) => {
-                let gate_on = self.convos.get(&src).is_some_and(|c| c.gate.on);
-                match copy_from::read_source(&h, &supervisor::LocalSupervisor::new(), src, gate_on)
-                {
+                match copy_from::read_source(&h, &supervisor::LocalSupervisor::new(), src) {
                     Ok(c) => {
                         copied = copy_from::apply_to(params, &c);
                         &copied
@@ -678,10 +670,6 @@ impl SupervisorPlugin {
             archived,
             start_error,
             catch_up_on_finish,
-            gate: gate::GateState {
-                on: gate::gate_from_snapshot(params),
-                ..Default::default()
-            },
             start_warning: started
                 .as_ref()
                 .filter(|s| !s.warnings.is_empty())
@@ -1054,9 +1042,6 @@ impl Plugin for SupervisorPlugin {
         let Some(c) = self.convos.get_mut(&sid) else {
             return;
         };
-        // Loop(Alt+Enter)로 보냈으면 이 말에 체크리스트 게이트를 켜고, 그냥 보냈으면 끈다 — 쌓이는
-        // 말이어도 받은 순간에 정한다(마지막으로 보낸 방식이 이긴다).
-        gate::arm_for_send_url(c, sid, &ctx.url);
         let busy = self.activity.turn_busy(c);
         match send_queue::take_or_queue(c, &text, busy) {
             Some(now) => self.send_turn(&host, sid, &now, staged),
@@ -1209,7 +1194,6 @@ impl Plugin for SupervisorPlugin {
             // 대화 탭의 현행화 → compact(수동). 시작했는지만 답한다 — 끝은 탭의 상태줄이 보인다.
             "agent_session.sync_compact" => self.sync_by_ipc(&params),
             // 대화 탭의 체크리스트 게이트를 켜고 끄거나 본다.
-            "agent_session.gate" => self.gate_by_ipc(&params),
             // 워커가 compact 턴을 끝냈다.
             sync_compact::METHOD => {
                 let (sid, got) = sync_compact::parse_done(&params)
@@ -1376,9 +1360,8 @@ impl Plugin for SupervisorPlugin {
             "agent_session.abort" => handle_abort(&host, &sup, &params),
             "agent_session.delete" => handle_delete(&sup, &params),
             "agent_session.start" => {
-                let (r, gate_on) = self.start_by_ipc(&host, &sup, &params);
+                let r = self.start_by_ipc(&host, &sup, &params);
                 self.reopen_linked(&r, &params);
-                self.carry_gate(&r, &params, gate_on);
                 r
             }
             "agent_session.broadcast" => handle_broadcast(&sup, &params),

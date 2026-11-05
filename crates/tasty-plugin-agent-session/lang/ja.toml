@@ -15,9 +15,7 @@ start_warning = "警告: {}"
 empty = "まだやり取りがありません。下に入力します。"
 input_placeholder = "メッセージを入力"
 send_button = "送信"
-send_hint = "一度送る(Enter)。Alt を押すと Loop — 作業が本当に終わるまで点検文を送り続ける(Alt+Enter)。"
-loop_button = "ループ"
-loop_hint = "送信し、回答に完了マーカーが出るまで点検文を送り続ける(設定のラウンド上限まで)。Alt+Enter と同じ — Enter は一度だけ送る。"
+send_hint = "送信します(Enter)。Shift+Enter で改行します。"
 stop_button = "停止"
 stop_hint = "実行中のターンを止めます(Esc)。セッションは残り、次のメッセージを受け付けます。"
 clear_button = "クリア"
@@ -310,15 +308,6 @@ description = "この surface のセッションで会話を新しく始めま�
 [sup.cli.sub.sync-compact]
 description = "このチャットタブにつながったセッションでプロジェクト同期をしてから compact する。同期ターンが正常に終わったときだけ compact を送る。ターン実行中・キューがあれば拒否し、同期ターンを送った時点で答える — 残りはステータス行が示す。"
 
-[sup.cli.sub.gate]
-description = "このチャットタブのチェックリストゲートをオン・オフ・表示する。オンの間、このタブが送ったターンが正常に終わったのに回答に完了マーカーがなければ、点検文を次のターンとして送る(設定のラウンド上限まで) — ターミナル claude の continue-checklist と同じ。入力欄で Alt+Enter(Loop ボタン)で送るとそのメッセージで有効になり、Enter で送ると無効になる。"
-
-[sup.cli.arg.gate_args.surface_id]
-help = "変更するチャットタブ(省略時は呼び出し元の TASTY_SURFACE_ID)"
-
-[sup.cli.arg.gate_args.state]
-help = "on · off · status (省略時は status)"
-
 [sup.cli.sub.start]
 description = "新しいエージェントセッションを起こし、この surface に一度で結ぶ。surface が既にセッションを持つなら拒否する — 持てるのは一つで、上書きすれば前のものが孤児になる。 --copy-of を渡すと別のチャットタブのプロファイルと設定を複製して起こす。"
 
@@ -416,7 +405,7 @@ help = "新セッションの作業ディレクトリ"
 help = "新しいセッションの権限モード（acceptEdits、auto、bypassPermissions、manual、dontAsk、plan）。"
 
 [sup.cli.arg.start_args.copy_of]
-help = "この surface のチャットタブを複製する — 同じエージェントプロファイル・作業フォルダ・モデル・権限モード・追加作業フォルダ・チェックリストゲートで新しいセッションを起こす。会話とセッション id は移さない"
+help = "この surface のチャットタブを複製する — 同じエージェントプロファイル・作業フォルダ・モデル・権限モード・追加作業フォルダで新しいセッションを起こす。会話とセッション id は移さない"
 
 [sup.cli.arg.broadcast_args.text]
 help = "該当する全セッションに送るターン"
@@ -456,11 +445,6 @@ idle_sync = "アイドル後のコンテキスト基準 (240秒/3,540秒)"
 idle_sync_suffix = "トークン"
 idle_reclaim = "アイドルセッションを解放"
 cache_watch = "プロンプトキャッシュ再作成の通知"
-group_gate = "チェックリストゲート"
-gate_max_rounds = "タスクごとの回数"
-gate_max_rounds_suffix = "回"
-gate_prompt = "点検の指示文"
-gate_sentinel = "完了マーカー"
 group_sync_prompts = "同期の文言"
 sync_prompt = "同期の指示文"
 compact_prompt = "compact の焦点指示"
@@ -497,10 +481,6 @@ cause_unknown = "システムプロンプトやツール定義が変わった可
 waiting = "API上限(429)で拒否された — プロファイル {} の自動送信を止め、{}秒後に1件だけ送り直して確かめる。このメッセージはそのとき再送する"
 gave_up = "プロファイル {} が{}分以上API上限(429)で拒否され続けたため再送を止めた — 分あたり上限ではなく支出上限・日次上限・組織内の共有消費の可能性があるので、Consoleで確認し、解除後に送り直して"
 
-[sup.gate]
-sentinel_note = "すべて本当に終わったら、回答のどこかに正確に {} を含めること。"
-bad_state = "不明なゲート状態: {} (on · off · status)"
-
 [sup.sys]
 compact_auto = "[system] /compact — 設定「作業セッションの確認」(ターン終了しきい値)が同期の後に送った"
 compact_idle = "[system] /compact — 設定「待機セッションの確認」(キャッシュが切れる前)が同期の後に送った"
@@ -524,7 +504,6 @@ bad_cache_ttl = "cache_ttl は 5m か 1h です: {}"
 denied = "ユーザーが拒否しました"
 
 [sup.default]
-gate_prompt = "ターンを終える前に確認せよ: 1) 結果は実際に求められたことを満たしているか — やりやすいことだけで済ませていないか? 2) コードや設定を変えたなら実際に検証(ビルド・テスト・実行)したか — 動くはずと仮定しただけではないか? 3) 後続作業は残っているか? 残っているなら何か、なければないと明言せよ。三つすべてが本当に満たされた場合だけ、回答のどこかに次の文字列を正確に含めよ: [[TASTY-CHECKLIST-DONE]] そうでなければ作業を続けよ。"
 sync_prompt = "プロジェクト同期"
 compact_prompt = "再開ポイント文書の進行中の作業・次にやること・識別子(パス・ID・数値)は原文のまま残し、探索の過程は要約する。要約はこの文と同じ日本語で書く。"
 

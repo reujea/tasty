@@ -124,7 +124,6 @@ pub const TOUCHING_METHODS: &[&str] = &[
     "agent_session.tell",
     "agent_session.clear",
     "agent_session.sync_compact",
-    "agent_session.gate",
     "agent_session.add_dir",
     "agent_session.remove_dir",
     "agent_session.abort",
@@ -2403,6 +2402,15 @@ mod tests {
     /// 전부 보임). 단위(`_suffix`) · 안내(`_hint`)는 라벨 열에 안 들어가 뺀다(ADR-0389).
     #[test]
     fn settings_labels_fit_the_label_column() {
+        // 라벨 수는 매니페스트 칸이 가리키는 라벨 키 수와 같다 — 남은 라벨 · 빠진 라벨을 둘 다 잡는다.
+        let mut wanted: Vec<&str> = include_str!("../tasty-plugin.toml")
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("label_key = \"sup.settings."))
+            .map(|k| k.trim_end_matches('"'))
+            .collect();
+        wanted.sort_unstable();
+        wanted.dedup();
+        assert!(!wanted.is_empty(), "매니페스트에서 라벨 키를 못 읽었다");
         for (lang, src) in [
             ("ko", include_str!("../lang/ko.toml")),
             ("en", include_str!("../lang/en.toml")),
@@ -2423,7 +2431,7 @@ mod tests {
                 let n = val.trim_matches('"').chars().count();
                 assert!(n <= 80, "{lang} {key}: {n}자 — 값 칸이 창 밖으로 밀린다");
             }
-            assert_eq!(seen, 20, "{lang}: 라벨 수가 칸 수와 다르다");
+            assert_eq!(seen, wanted.len(), "{lang}: 라벨 수가 칸 수와 다르다");
         }
     }
 

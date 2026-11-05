@@ -249,36 +249,19 @@ impl SupervisorPlugin {
     /// **띄우지 않는다** — 이미 있는 것에 붙는 것이라 자원이 새로 들지 않는다.
     /// CLI 로 세션을 이은 탭이 아직 시작 폼이면 대화창으로 다시 연다 — 잇기는 surface meta 만 써서
     /// 화면은 폼에 남았고, 그 탭으로 보낸 말은 세션 없는 대기열에 갇혔다(실측 2026-10-21).
-    /// `supervisor start` — `copy_of` 가 오면 원본 탭의 설정을 얹어 띄운다(`copy_from`). 돌려주는 bool 은
-    /// 새 탭에 옮길 체크리스트 게이트다 — 탭 상태라 세션을 띄운 뒤 대화가 다시 열리고 나서 켠다.
+    /// `supervisor start` — `copy_of` 가 오면 원본 탭의 설정을 얹어 띄운다(`copy_from`).
     pub(crate) fn start_by_ipc(
         &self,
         host: &impl surface_link::HostCall,
         sup: &impl Supervisor,
         params: &Value,
-    ) -> (Result<Value, IpcMethodError>, bool) {
+    ) -> Result<Value, IpcMethodError> {
         let Some(src) = crate::copy_from::source_of(params) else {
-            return (handle_start(host, sup, params), false);
+            return handle_start(host, sup, params);
         };
-        let gate_on = self.convos.get(&src).is_some_and(|c| c.gate.on);
-        match crate::copy_from::read_source(host, sup, src, gate_on) {
-            Ok(c) => {
-                let merged = crate::copy_from::apply_to(params, &c);
-                (handle_start(host, sup, &merged), c.gate_on)
-            }
-            Err(why) => (Err(IpcMethodError::new(why)), false),
-        }
-    }
-
-    /// 복제한 체크리스트 게이트를 새 탭에 켠다 — 시작에 성공했고 그 탭 대화가 있을 때만.
-    pub(crate) fn carry_gate(
-        &mut self,
-        out: &Result<Value, IpcMethodError>,
-        params: &Value,
-        on: bool,
-    ) {
-        if let (true, Ok(_), Ok(sid)) = (on, out, require_surface(params)) {
-            self.set_gate(sid, true);
+        match crate::copy_from::read_source(host, sup, src) {
+            Ok(c) => handle_start(host, sup, &crate::copy_from::apply_to(params, &c)),
+            Err(why) => Err(IpcMethodError::new(why)),
         }
     }
 

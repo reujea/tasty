@@ -4,12 +4,11 @@
 //! `tasty agent-session start --copy-of` 가 이 한 곳을 지난다. 세션 id · 대화 · 대기열은 옮기지 않는다 —
 //! 복제는 같은 조건의 **빈 대화**다.
 //!
-//! 값의 출처는 셋이다:
+//! 값의 출처는 둘이다:
 //! - 데몬 세션 기록(`session.status`) — `agent_name`(프로필) · `cwd` · `permission_mode` · `add_dirs`.
 //!   데몬이 재개 때도 쓰는 기록이라 사용자가 시작 화면에서 고른 값이 그대로 남아 있다.
 //! - 원본 탭 상태줄이 본 모델(`surface_link::USAGE_META_KEY`) — 데몬은 모델을 기록하지 않는다.
 //!   아직 턴이 없어 모르면 칸을 비워 프로필 기본으로 뜬다.
-//! - 원본 탭의 체크리스트 게이트(탭 설정, 데몬 밖).
 use serde_json::{Map, Value, json};
 
 use crate::supervisor::Supervisor;
@@ -28,7 +27,6 @@ pub struct CopySettings {
     pub add_dirs: Vec<String>,
     /// 역할 폴더 이름 — 원본 세션 기록의 `roles`.
     pub roles: Vec<String>,
-    pub gate_on: bool,
 }
 
 /// 매개변수가 복제를 청하면 원본 surface id. 폼 값처럼 `params.params` 아래에 와도 본다.
@@ -48,7 +46,6 @@ pub fn settings_from_status(
     source: u32,
     status: &Value,
     model: Option<String>,
-    gate_on: bool,
 ) -> Result<CopySettings, String> {
     let s = |k: &str| {
         status
@@ -77,23 +74,21 @@ pub fn settings_from_status(
         permission_mode: s("permission_mode"),
         add_dirs,
         roles: crate::roles::names_of(status),
-        gate_on,
     })
 }
 
-/// 원본 탭에서 복제 설정을 읽는다. `gate_on` 은 호출자가 원본 대화에서 꺼내 준다(탭 상태라 데몬에 없다).
+/// 원본 탭에서 복제 설정을 읽는다.
 pub fn read_source(
     host: &impl HostCall,
     sup: &impl Supervisor,
     source: u32,
-    gate_on: bool,
 ) -> Result<CopySettings, String> {
     let session = surface_link::session_of_surface(host, source)
         .map_err(|_| crate::i18n::t1("sup.err.copy_not_linked", &source.to_string()))?;
     let status = sup.status(&session).map_err(|e| e.to_string())?;
     let model =
         surface_link::load_usage(host, source).and_then(|v| crate::usage::from_snapshot(&v).model);
-    settings_from_status(source, &status, model, gate_on)
+    settings_from_status(source, &status, model)
 }
 
 /// 복제 설정을 매개변수에 얹는다 — 탭 만들기 갈래(`agent` 로 새로 띄운다)가 그대로 읽는 평평한 칸이다.
@@ -122,9 +117,6 @@ pub fn apply_to(params: &Value, c: &CopySettings) -> Value {
     }
     if !c.roles.is_empty() {
         out.insert("roles".into(), json!(c.roles));
-    }
-    if c.gate_on {
-        out.insert("gate_on".into(), Value::Bool(true));
     }
     Value::Object(out)
 }
@@ -173,7 +165,7 @@ mod tests {
 
     #[test]
     fn every_launch_setting_comes_over_and_the_session_id_does_not() {
-        let c = settings_from_status(5, &status(), Some("claude-opus-5-5".into()), true).unwrap();
+        let c = settings_from_status(5, &status(), Some("claude-opus-5-5".into())).unwrap();
         assert_eq!(
             c,
             CopySettings {
@@ -183,7 +175,6 @@ mod tests {
                 permission_mode: Some("bypassPermissions".into()),
                 add_dirs: vec!["/w/other".into()],
                 roles: vec!["builder".into(), "tester".into()],
-                gate_on: true,
             }
         );
         let p = apply_to(&json!({ "copy_of": 5, "params": { "copy_of": 5 } }), &c);
@@ -201,12 +192,11 @@ mod tests {
             vec!["builder".to_string(), "tester".to_string()],
             "역할이 복제로 안 넘어갔다"
         );
-        assert!(crate::gate::gate_from_snapshot(&p));
     }
 
     #[test]
     fn missing_values_stay_unset_so_the_profile_defaults_apply() {
-        let c = settings_from_status(5, &json!({ "agent_name": "dev" }), None, false).unwrap();
+        let c = settings_from_status(5, &json!({ "agent_name": "dev" }), None).unwrap();
         let p = apply_to(&json!({}), &c);
         assert_eq!(p, json!({ "agent": "dev" }));
     }
@@ -222,10 +212,9 @@ mod tests {
             .with_surfaces(vec![json!({ "id": 5 }), json!({ "id": 9 })]);
         let plugin = crate::SupervisorPlugin::default();
 
-        let (r, gate) = plugin.start_by_ipc(&host, &sup, &json!({ "surface_id": 9, "copy_of": 5 }));
+        let r = plugin.start_by_ipc(&host, &sup, &json!({ "surface_id": 9, "copy_of": 5 }));
 
         assert!(r.is_ok(), "{r:?}");
-        assert!(!gate, "원본 대화가 없으면 게이트는 꺼진 채다");
         assert!(
             sup.calls.borrow().iter().any(|c| c == "spawn:sdk:/w/tasty"),
             "원본 프로필 · 폴더로 안 띄웠다: {:?}",
@@ -254,7 +243,7 @@ mod tests {
             .with_surfaces(vec![json!({ "id": 5 }), json!({ "id": 9 })]);
         let plugin = crate::SupervisorPlugin::default();
 
-        let (r, _) = plugin.start_by_ipc(&host, &sup, &json!({ "surface_id": 9, "copy_of": 5 }));
+        let r = plugin.start_by_ipc(&host, &sup, &json!({ "surface_id": 9, "copy_of": 5 }));
 
         assert!(r.is_err());
         assert!(!sup.calls.borrow().iter().any(|c| c.starts_with("spawn")));
@@ -262,7 +251,7 @@ mod tests {
 
     #[test]
     fn a_session_without_a_profile_is_refused_instead_of_guessed() {
-        let e = settings_from_status(5, &json!({ "kind": "claude" }), None, false).unwrap_err();
+        let e = settings_from_status(5, &json!({ "kind": "claude" }), None).unwrap_err();
         assert!(e.contains('5'), "{e}");
     }
 }

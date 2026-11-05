@@ -196,7 +196,6 @@ mod tests {
         ("context_menu.rs", include_str!("context_menu.rs")),
         ("copy_from.rs", include_str!("copy_from.rs")),
         ("folder_pick.rs", include_str!("folder_pick.rs")),
-        ("gate.rs", include_str!("gate.rs")),
         ("history.rs", include_str!("history.rs")),
         ("hookless.rs", include_str!("hookless.rs")),
         ("i18n.rs", include_str!("i18n.rs")),

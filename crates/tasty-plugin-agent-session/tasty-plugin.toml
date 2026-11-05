@@ -1,7 +1,7 @@
 manifest_version = 1
 id = "com.tasty.agent-session"
 name = "Agent Session"
-version = "0.1.19"
+version = "0.1.20"
 description = "Chat tabs that run Claude Code (stream-json) or pi (rpc) sessions, started from agent profiles and role folders"
 api_version = "1"
 
@@ -210,41 +210,6 @@ storage_key = "release_hidden_webview"
 default = false
 group = "history"
 
-# 체크리스트 게이트(`gate`, ADR-0371) — 켜고 끄기는 보낼 때 고르므로(Alt+Enter) 스위치가 없다.
-# 터미널 claude 의 continue-checklist 와 같은 상한(`gate::tests::manifest_defaults_match_the_code`).
-[[contributes.settings_pages.items]]
-kind = "group"
-id = "gate"
-label_key = "sup.settings.group_gate"
-
-[[contributes.settings_pages.items]]
-kind = "number"
-id = "gate_max_rounds"
-label_key = "sup.settings.gate_max_rounds"
-storage_key = "gate_max_rounds"
-default = 3.0
-min = 1.0
-max = 10.0
-suffix_key = "sup.settings.gate_max_rounds_suffix"
-group = "gate"
-
-# 게이트 문구 · 완료 표지 — 고칠 수 없게 보이기만 한다(`gate::tests::manifest_defaults_match_the_code`).
-[[contributes.settings_pages.items]]
-kind = "text"
-id = "gate_prompt"
-label_key = "sup.settings.gate_prompt"
-storage_key = "gate_prompt"
-default_key = "sup.default.gate_prompt"
-group = "gate"
-
-[[contributes.settings_pages.items]]
-kind = "text"
-id = "gate_sentinel"
-label_key = "sup.settings.gate_sentinel"
-storage_key = "gate_sentinel"
-default = "[[TASTY-CHECKLIST-DONE]]"
-group = "gate"
-
 # 작업 중 현행화 — 턴 끝 컨텍스트(토큰)가 기준을 넘으면 현행화 → compact(`sync_compact`). 기준은 창의 90% 를
 # 넘지 않게 끌어내려 쓴다. 끄는 것은 묶음 스위치뿐이다 — 기준은 1 이상이다(`sync_compact::tests::manifest_defaults_match_the_code`).
 [[contributes.settings_pages.items]]
@@ -395,7 +360,6 @@ subcommands = [
     { name = "remove-dir", ipc_method = "agent_session.remove_dir", args = "dir_args", description = "Take a working directory added with add-dir off this surface's session. Applies the same way as add-dir: at once if the session is running, otherwise on the next resume.", description_i18n_key = "sup.cli.sub.remove-dir.description" },
     { name = "clear", ipc_method = "agent_session.clear", args = "surface_args", description = "Start a fresh conversation in this surface's session, the same as /clear in Claude Code. The session, its tab and its settings stay; the agent forgets the earlier turns and a chat tab drops them too. Refuses while a turn is running or messages are queued, and answers once the clear has gone through.", description_i18n_key = "sup.cli.sub.clear.description" },
     { name = "sync-compact", ipc_method = "agent_session.sync_compact", args = "surface_args", description = "Run project sync on the session tied to this chat tab, then compact it. Compact is sent only when the sync turn ends well. Refuses while a turn is running or messages are queued, and answers once the sync turn has been sent; the status line shows the rest.", description_i18n_key = "sup.cli.sub.sync-compact.description" },
-    { name = "gate", ipc_method = "agent_session.gate", args = "gate_args", description = "Turn the checklist gate of this chat tab on or off, or show it. While it is on, a turn this tab sent that ends well without the done marker in its answer is followed by the checklist message as the next turn, up to the round limit set in Settings, the same as continue-checklist does for a terminal claude. Sending a message with Alt+Enter (the Loop button) turns it on for that message, and Enter turns it off.", description_i18n_key = "sup.cli.sub.gate.description" },
     { name = "start", ipc_method = "agent_session.start", args = "start_args", description = "Spawn a new agent session and tie it to this surface in one step. Refuses if the surface already holds a session, because a surface can only carry one and overwriting would orphan the first. With --copy-of, the new session copies another chat tab's profile and settings.", description_i18n_key = "sup.cli.sub.start.description" },
     { name = "broadcast", ipc_method = "agent_session.broadcast", args = "broadcast_args", description = "Send the same turn to every session started under one agent profile, or to all live sessions when no agent is named. Partial failure does not cancel the rest \u2014 sent and failed come back separately.", description_i18n_key = "sup.cli.sub.broadcast.description" },
     { name = "delete", ipc_method = "agent_session.delete", args = "session_args", description = "Permanently remove a session record. This is not `sleep` and not `abort`: it erases the coordinate, so the conversation that session held can never be resumed. Refuses while the session is alive \u2014 stop it first. There is deliberately no button for this anywhere in the UI.", description_i18n_key = "sup.cli.sub.delete.description" },
@@ -464,7 +428,7 @@ flags = [
     { name = "agent", type = "string", flag = "--agent", required = false, help = "Agent profile to start (see `tasty agent-session profile-list`). Required unless --copy-of is given", help_i18n_key = "sup.cli.arg.start_args.agent.help" },
     { name = "cwd", type = "string", flag = "--cwd", required = false, help = "Working directory for the new session", help_i18n_key = "sup.cli.arg.start_args.cwd.help" },
     { name = "permission_mode", type = "string", flag = "--permission-mode", required = false, help = "Permission mode for the new session (acceptEdits, auto, bypassPermissions, manual, dontAsk, plan).", help_i18n_key = "sup.cli.arg.start_args.permission_mode.help" },
-    { name = "copy_of", type = "u32", flag = "--copy-of", required = false, help = "Copy the chat tab on this surface: start a new session under the same agent profile, working directory, model, permission mode, added directories and checklist gate. The conversation and session id are not copied", help_i18n_key = "sup.cli.arg.start_args.copy_of.help" },
+    { name = "copy_of", type = "u32", flag = "--copy-of", required = false, help = "Copy the chat tab on this surface: start a new session under the same agent profile, working directory, model, permission mode and added directories. The conversation and session id are not copied", help_i18n_key = "sup.cli.arg.start_args.copy_of.help" },
     { name = "roles", type = "string", flag = "--roles", required = false, help = "Role folders to add, comma separated (see `tasty agent-session role-list`)", help_i18n_key = "sup.cli.arg.start_args.roles.help" },
 ]
 
@@ -472,12 +436,6 @@ flags = [
 flags = [
     { name = "text", type = "string", flag = "--text", required = true, help = "The turn to send to every matching session", help_i18n_key = "sup.cli.arg.broadcast_args.text.help" },
     { name = "agent", type = "string", flag = "--agent", required = false, help = "Only sessions started under this agent profile; omit for every live session", help_i18n_key = "sup.cli.arg.broadcast_args.agent.help" },
-]
-
-[contributes.cli.arg_groups.gate_args]
-flags = [
-    { name = "surface_id", type = "u32", flag = "--surface", required = false, help = "Chat tab to change (defaults to the caller's TASTY_SURFACE_ID)", help_i18n_key = "sup.cli.arg.gate_args.surface_id.help" },
-    { name = "state", type = "string", flag = "--state", required = false, help = "on, off or status (default status)", help_i18n_key = "sup.cli.arg.gate_args.state.help" },
 ]
 
 [contributes.cli.arg_groups.profile_args]
