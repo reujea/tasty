@@ -1,7 +1,7 @@
 manifest_version = 1
 id = "com.tasty.agent-session"
 name = "Agent Session"
-version = "0.1.20"
+version = "0.1.21"
 description = "Chat tabs that run Claude Code (stream-json) or pi (rpc) sessions, started from agent profiles and role folders"
 api_version = "1"
 
@@ -249,6 +249,27 @@ min = 1.0
 max = 2000000.0
 suffix_key = "sup.settings.idle_sync_suffix"
 group = "idle_sync"
+
+# 사용 한도 현행화 — 5시간 · 7일 창 중 큰 쪽의 사용률이 문턱(%)을 넘으면 한도에 끊기기 전에 현행화 → compact.
+# 창마다 한 번이다. 사용률은 claude.ai 로그인 프로필만 받는다. 끄는 것은 묶음 스위치뿐이다 — 문턱은 1 이상이다
+# (`sync_compact::tests::limit_sync_manifest_defaults_match_the_code`).
+[[contributes.settings_pages.items]]
+kind = "group"
+id = "limit_sync"
+label_key = "sup.settings.group_limit_sync"
+storage_key = "limit_sync_on"
+default = true
+
+[[contributes.settings_pages.items]]
+kind = "number"
+id = "limit_sync_percent"
+label_key = "sup.settings.limit_sync"
+storage_key = "limit_sync_percent"
+default = 90.0
+min = 1.0
+max = 100.0
+suffix_key = "sup.settings.limit_sync_suffix"
+group = "limit_sync"
 
 # 현행화 문구 — 작업 중 · 유휴 현행화가 함께 쓰므로 두 스위치 묶음 밖의 스위치 없는 묶음이다. 고칠 수 없게
 # 보이기만 한다(`sync_compact::tests::manifest_defaults_match_the_code`).

@@ -62,6 +62,9 @@ pub const RECLAIM_KEY: &str = "idle_reclaim";
 /// 설정 창 묶음 머리의 스위치 — 끄면 그 기준을 0(끔)으로 읽는다. 기준 칸의 0 도 계속 끔이다.
 pub const THRESHOLD_ON_KEY: &str = "sync_threshold_on";
 pub const IDLE_ON_KEY: &str = "idle_sync_on";
+/// 사용 한도 현행화 — 스위치와 문턱(%). 문턱은 5시간 · 7일 창 중 큰 쪽의 사용률이다.
+pub const LIMIT_ON_KEY: &str = "limit_sync_on";
+pub const LIMIT_PERCENT_KEY: &str = "limit_sync_percent";
 
 /// 기본값 — 매니페스트의 `default` 와 같아야 한다(`manifest_defaults_match_the_code`).
 pub const DEFAULT_THRESHOLD_TOKENS: f64 = 400_000.0;
@@ -69,6 +72,11 @@ pub const DEFAULT_IDLE_TOKENS: f64 = 150_000.0;
 pub const DEFAULT_RECLAIM: bool = true;
 pub const DEFAULT_THRESHOLD_ON: bool = true;
 pub const DEFAULT_IDLE_ON: bool = true;
+pub const DEFAULT_LIMIT_ON: bool = true;
+pub const DEFAULT_LIMIT_PERCENT: f64 = 90.0;
+/// 문턱 칸의 범위 — 끄는 것은 스위치뿐이라 1 미만은 기본값으로 읽는다.
+pub const LIMIT_PERCENT_MIN: f64 = 1.0;
+pub const LIMIT_PERCENT_MAX: f64 = 100.0;
 
 /// 유휴 기준의 위 끝 — 가장 큰 창(1M)의 두 배면 막을 일이 없다.
 pub const IDLE_TOKENS_MAX: f64 = 2_000_000.0;
@@ -144,7 +152,8 @@ pub enum Mode {
     Manual,
     /// 쉬는 탭의 캐시가 식기 전([`idle_wait`]) — 임계 초과 자동(`Auto`)과 따로 센다.
     Idle,
-    /// 5시간·7일 사용 한도가 [`LIMIT_SHARE`] 를 넘었다 — 한도에 막혀 마지막 요청이 끊기기 전에 남긴다.
+    /// 5시간·7일 사용 한도가 설정 문턱([`Knobs::limit_share`])을 넘었다 — 한도에 막혀 마지막 요청이
+    /// 끊기기 전에 남긴다.
     Limit,
 }
 
@@ -192,9 +201,6 @@ pub fn background_sync_hold<'a>(
     None
 }
 
-/// 사용 한도 선제 현행화의 문턱 — 5시간·7일 창 중 큰 쪽의 사용률 `[초기값]`.
-pub const LIMIT_SHARE: f64 = 0.9;
-
 /// 한도 창 중 사용률이 큰 쪽 — `(사용률, 그 창이 풀리는 시각)`. 창 값은 claude.ai 로그인 세션만 받으므로
 /// API 프로필 세션은 늘 `None` 이고 한도 현행화가 돌지 않는다.
 pub fn limit_use(u: &Usage) -> Option<(f64, i64)> {
@@ -205,10 +211,14 @@ pub fn limit_use(u: &Usage) -> Option<(f64, i64)> {
         .max_by(|a, b| a.0.total_cmp(&b.0))
 }
 
-/// 한도 현행화를 열 창 — 문턱을 넘었고 이 창(풀리는 시각)에서 아직 안 열었으면 그 창의 풀리는 시각.
-pub fn limit_due(u: &Usage, spent: Option<i64>) -> Option<i64> {
+/// 한도 현행화를 열 창 — 사용률이 문턱(`bar`, 0..=1)을 넘었고 이 창(풀리는 시각)에서 아직 안 열었으면
+/// 그 창의 풀리는 시각. `bar` 가 0 이면 끔이다.
+pub fn limit_due(u: &Usage, spent: Option<i64>, bar: f64) -> Option<i64> {
+    if bar <= 0.0 {
+        return None;
+    }
     let (share, resets) = limit_use(u)?;
-    (share >= LIMIT_SHARE && spent != Some(resets)).then_some(resets)
+    (share >= bar && spent != Some(resets)).then_some(resets)
 }
 
 /// 진행 단계.
@@ -319,6 +329,8 @@ pub struct Knobs {
     pub idle_tokens: f64,
     /// 쉰 세션의 claude 를 내린다(유휴 회수).
     pub reclaim: bool,
+    /// 사용 한도 현행화의 문턱(사용률 0..=1) — 0 이면 끔.
+    pub limit_share: f64,
     /// 프로필별 `cache_ttl` — 탭이 캐시 종류를 아직 못 봤을 때 [`idle_wait`] 가 쓴다.
     pub cache_ttl: std::collections::BTreeMap<String, crate::agents::CacheTtl>,
     /// API 트래픽 조절(`traffic`) — 다시 읽을 때마다 조절기에 건다([`KnobCache::get`]).
@@ -388,6 +400,7 @@ pub fn read_knobs<H: HostCall>(host: &H) -> Knobs {
         reclaim: setting(host, RECLAIM_KEY)
             .and_then(|v| v.as_bool())
             .unwrap_or(DEFAULT_RECLAIM),
+        limit_share: read_limit_share(host),
         prompt: text_or(host, PROMPT_KEY, &default_sync_prompt()),
         compact: text_or(host, COMPACT_KEY, &default_compact_prompt()),
         cache_ttl: profile_cache_ttl(),
@@ -396,6 +409,23 @@ pub fn read_knobs<H: HostCall>(host: &H) -> Knobs {
             .and_then(|v| v.as_bool())
             .unwrap_or(false),
     }
+}
+
+/// 사용 한도 현행화의 문턱 — 스위치가 꺼졌으면 0(끔), 켜졌으면 % 칸을 0..=1 로 바꾼다. 1 미만 · 빈 값은
+/// 기본값이다.
+fn read_limit_share<H: HostCall>(host: &H) -> f64 {
+    let on = setting(host, LIMIT_ON_KEY)
+        .and_then(|v| v.as_bool())
+        .unwrap_or(DEFAULT_LIMIT_ON);
+    if !on {
+        return 0.0;
+    }
+    setting(host, LIMIT_PERCENT_KEY)
+        .and_then(|v| v.as_f64())
+        .filter(|n| n.is_finite() && *n >= LIMIT_PERCENT_MIN)
+        .unwrap_or(DEFAULT_LIMIT_PERCENT)
+        .min(LIMIT_PERCENT_MAX)
+        / 100.0
 }
 
 /// 트래픽 조절 세 칸 — 한도 칸의 0 · 빈 값은 그 방향 무제한이다.
@@ -955,6 +985,7 @@ impl crate::SupervisorPlugin {
     /// 되풀이하지 않게. 창이 풀려 시각이 바뀌면 다시 열 수 있다.
     fn run_limit_syncs(&mut self, host: &HostHandle) {
         let now = Instant::now();
+        let bar = self.knobs.get(&SdkHost(host), now).limit_share;
         let mut opened: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         let due: Vec<(u32, i64, String)> = self
             .convos
@@ -966,7 +997,7 @@ impl crate::SupervisorPlugin {
                     && c.session_id.is_some()
             })
             .filter_map(|(&sid, c)| {
-                limit_due(&c.usage, c.sync.limit_spent)
+                limit_due(&c.usage, c.sync.limit_spent, bar)
                     .map(|r| (sid, r, crate::rate_block::profile_of(c).to_string()))
             })
             .collect();
@@ -1588,9 +1619,10 @@ mod tests {
     #[test]
     fn the_limit_sync_fires_once_per_window_past_the_bar() {
         use crate::usage::Window;
+        const BAR90: f64 = DEFAULT_LIMIT_PERCENT / 100.0;
         let mut u = Usage::default();
         assert_eq!(
-            limit_due(&u, None),
+            limit_due(&u, None, BAR90),
             None,
             "창 값이 없는 세션(API 프로필)은 안 연다"
         );
@@ -1603,15 +1635,19 @@ mod tests {
             utilization: 0.89,
             resets_at: 200,
         });
-        assert_eq!(limit_due(&u, None), None, "문턱 아래");
+        assert_eq!(limit_due(&u, None, BAR90), None, "문턱 아래");
 
         u.five_hour = Some(Window {
             utilization: 0.93,
             resets_at: 100,
         });
-        assert_eq!(limit_due(&u, None), Some(100), "큰 쪽 창으로 판정한다");
         assert_eq!(
-            limit_due(&u, Some(100)),
+            limit_due(&u, None, BAR90),
+            Some(100),
+            "큰 쪽 창으로 판정한다"
+        );
+        assert_eq!(
+            limit_due(&u, Some(100), BAR90),
             None,
             "같은 창에서 두 번 열지 않는다"
         );
@@ -1619,7 +1655,15 @@ mod tests {
             utilization: 0.95,
             resets_at: 400,
         });
-        assert_eq!(limit_due(&u, Some(100)), Some(400), "새 창에서는 다시 연다");
+        assert_eq!(
+            limit_due(&u, Some(100), BAR90),
+            Some(400),
+            "새 창에서는 다시 연다"
+        );
+        // 문턱은 설정값이다 — 그 아래면 안 열고, 0(스위치 끔)이면 어느 사용률에서도 안 연다.
+        assert_eq!(limit_due(&u, None, 0.96), None, "설정 문턱 아래");
+        assert_eq!(limit_due(&u, None, 0.95), Some(400), "설정 문턱에 닿았다");
+        assert_eq!(limit_due(&u, None, 0.0), None, "끈 설정");
 
         let t = sync_input(&default_sync_prompt(), Mode::Limit, &u, BAR);
         assert!(
@@ -1733,6 +1777,7 @@ mod tests {
             turn_tokens: 0.0,
             idle_tokens: BAR,
             reclaim: true,
+            limit_share: DEFAULT_LIMIT_PERCENT / 100.0,
             prompt: String::new(),
             compact: String::new(),
             cache_ttl: Default::default(),
@@ -1923,6 +1968,7 @@ mod tests {
             turn_tokens: 0.0,
             idle_tokens: BAR,
             reclaim: true,
+            limit_share: DEFAULT_LIMIT_PERCENT / 100.0,
             prompt: String::new(),
             compact: String::new(),
             cache_ttl: Default::default(),
@@ -2290,10 +2336,11 @@ mod tests {
                 include_str!("sync_compact.rs")
                     .contains(&format!("crate::i18n::t(\"{default_key}\")"))
             );
-            // 두 현행화가 함께 쓰는 문구라 어느 스위치 묶음에도 들지 않는다 — 들면 그 스위치를 끌 때 숨는다.
+            // 세 현행화가 함께 쓰는 문구라 어느 스위치 묶음에도 들지 않는다 — 들면 그 스위치를 끌 때 숨는다.
             let group = manifest_field(key, "group");
             assert_ne!(group, manifest_field(THRESHOLD_ON_KEY, "id"));
             assert_ne!(group, manifest_field(IDLE_ON_KEY, "id"));
+            assert_ne!(group, manifest_field(LIMIT_ON_KEY, "id"));
         }
     }
 
@@ -2352,6 +2399,42 @@ mod tests {
             assert_eq!(num(key, "min"), 0.0);
             assert_eq!(num(key, "max"), MAX_KBPS);
         }
+    }
+
+    /// 사용 한도 현행화는 켬 · 90% 가 기본이고, 스위치를 끄면 0(끔), 1 미만 · 빈 값은 기본값, 100 초과는
+    /// 100 으로 읽는다.
+    #[test]
+    fn the_limit_sync_setting_reads_its_switch_and_percent() {
+        assert_eq!(read_knobs(&Settings(vec![])).limit_share, 0.9);
+        let share = |on: Value, pct: Value| {
+            read_knobs(&Settings(vec![
+                (LIMIT_ON_KEY, on),
+                (LIMIT_PERCENT_KEY, pct),
+            ]))
+            .limit_share
+        };
+        assert_eq!(share(json!(true), json!(75.0)), 0.75);
+        assert_eq!(share(json!(false), json!(75.0)), 0.0, "끈 스위치");
+        assert_eq!(share(json!(true), json!(0.0)), 0.9, "0 은 끔이 아니다");
+        assert_eq!(share(json!(true), json!(250.0)), 1.0);
+        assert_eq!(share(Value::Null, Value::Null), 0.9);
+    }
+
+    /// 사용 한도 현행화 칸의 기본값 · 범위가 코드와 같다.
+    #[test]
+    fn limit_sync_manifest_defaults_match_the_code() {
+        let num = |k: &str, f: &str| manifest_field(k, f).parse::<f64>().expect("number");
+        assert_eq!(
+            manifest_field(LIMIT_ON_KEY, "default"),
+            DEFAULT_LIMIT_ON.to_string()
+        );
+        assert_eq!(num(LIMIT_PERCENT_KEY, "default"), DEFAULT_LIMIT_PERCENT);
+        assert_eq!(num(LIMIT_PERCENT_KEY, "min"), LIMIT_PERCENT_MIN);
+        assert_eq!(num(LIMIT_PERCENT_KEY, "max"), LIMIT_PERCENT_MAX);
+        assert_eq!(
+            manifest_field(LIMIT_PERCENT_KEY, "suffix_key"),
+            "sup.settings.limit_sync_suffix"
+        );
     }
 
     /// 트래픽 칸은 꺼짐이 기본이고, 한도는 0 미만 · 위 끝 초과를 잘라 읽는다.
