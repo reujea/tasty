@@ -227,13 +227,7 @@ impl SupervisorPlugin {
         } else if let Some(what) = subagents::parse(url) {
             // "하위 에이전트" 줄 · 패널 머리 — 패널을 열고 닫거나 다시 읽는다.
             if let Some(c) = self.convos.get_mut(&sid) {
-                subagents::click(
-                    &SdkHost(host),
-                    &supervisor::LocalSupervisor::new(),
-                    sid,
-                    c,
-                    what,
-                );
+                subagents::click(&SdkHost(host), &local::LocalSupervisor::new(), sid, c, what);
             }
         } else if let Some(c) = self.convos.get(&sid)
             && statusline::copy_cwd(&SdkHost(host), sid, c, url)
@@ -252,13 +246,7 @@ impl SupervisorPlugin {
             c.status_folded = !c.status_folded;
             self.activity.refresh_status(&SdkHost(host), sid, c);
         } else if let Some(c) = self.convos.get_mut(&sid)
-            && prompts::handle_click(
-                &SdkHost(host),
-                &supervisor::LocalSupervisor::new(),
-                sid,
-                c,
-                url,
-            )
+            && prompts::handle_click(&SdkHost(host), &local::LocalSupervisor::new(), sid, c, url)
         {
             // 물음(권한 확인 · 질문)의 답 단추 — 답을 보내고 카드를 거뒀다.
         } else {
@@ -272,7 +260,7 @@ impl SupervisorPlugin {
     fn stop_from_tab(&mut self, host: &HostHandle, sid: u32) {
         let r = ipc::handle_abort(
             &SdkHost(host),
-            &supervisor::LocalSupervisor::new(),
+            &local::LocalSupervisor::new(),
             &serde_json::json!({ "surface_id": sid }),
         );
         match r {
@@ -346,7 +334,7 @@ impl SupervisorPlugin {
         if std::thread::Builder::new()
             .name(format!("agent-session-send-{sid}"))
             .spawn(move || {
-                let sup = supervisor::LocalSupervisor::new();
+                let sup = local::LocalSupervisor::new();
                 // 상한을 넘긴 것은 실패가 아니다 — 턴은 데몬에서 계속 돌 수 있다.
                 // 그 답은 구독(`stream`)이 받아 이 자리에 붙인다.
                 // `raw` 는 이 턴을 기다리는 `tell` 에 그대로 돌려준다 — 탭 없는 길과 모양이 같다.
@@ -510,18 +498,16 @@ impl SupervisorPlugin {
         let mut copy_error = None;
         let copied;
         let params = match copy_from::source_of(params).filter(|_| !restoring) {
-            Some(src) => {
-                match copy_from::read_source(&h, &supervisor::LocalSupervisor::new(), src) {
-                    Ok(c) => {
-                        copied = copy_from::apply_to(params, &c);
-                        &copied
-                    }
-                    Err(why) => {
-                        copy_error = Some(why);
-                        params
-                    }
+            Some(src) => match copy_from::read_source(&h, &local::LocalSupervisor::new(), src) {
+                Ok(c) => {
+                    copied = copy_from::apply_to(params, &c);
+                    &copied
                 }
-            }
+                Err(why) => {
+                    copy_error = Some(why);
+                    params
+                }
+            },
             None => params,
         };
         // 폼 값은 `params.params` 아래에 중첩돼 온다(SDK 계약 — html·markdown
@@ -572,7 +558,7 @@ impl SupervisorPlugin {
                 Some(agent) => self
                     .start_session_for(
                         &h,
-                        &supervisor::LocalSupervisor::new(),
+                        &local::LocalSupervisor::new(),
                         surface_id,
                         &agent,
                         params,
@@ -599,7 +585,7 @@ impl SupervisorPlugin {
 
         // 시작 화면에만 프로필 명부가 필요하다 — 폴더가 비어도 기본 프로필 하나는 온다(`agents::load`).
         let profiles = if session.is_none() {
-            supervisor::LocalSupervisor::new()
+            local::LocalSupervisor::new()
                 .agent_list()
                 .unwrap_or_else(|_| vec![agents::AgentProfile::default_claude()])
         } else {
@@ -693,9 +679,7 @@ impl SupervisorPlugin {
         surface_id: u32,
         input: &str,
     ) -> Result<String, String> {
-        let listed = supervisor::LocalSupervisor::new()
-            .list()
-            .map(|(rows, _)| rows);
+        let listed = local::LocalSupervisor::new().list().map(|(rows, _)| rows);
         session_resolve::attach(host, listed, surface_id, input)
     }
 
@@ -749,8 +733,7 @@ impl Plugin for SupervisorPlugin {
         let skills_host = host.clone();
         skills::start(move |job| {
             let started = std::time::Instant::now();
-            let Some(found) =
-                skills::for_session(&supervisor::LocalSupervisor::new(), &job.session)
+            let Some(found) = skills::for_session(&local::LocalSupervisor::new(), &job.session)
             else {
                 return;
             };
@@ -832,7 +815,7 @@ impl Plugin for SupervisorPlugin {
         turn_archive::remove_for(&id);
         send_queue::remove_for(&id);
         view_state::remove_for(&id);
-        match supervisor::LocalSupervisor::new().stop(&id) {
+        match local::LocalSupervisor::new().stop(&id) {
             Ok(()) => tracing::info!("[agent_session] 탭 닫힘 — 세션 {id} 를 재웠다"),
             Err(e) => tracing::warn!("[agent_session] 탭 닫힘 — 세션 {id} 를 못 재웠다: {e}"),
         }
@@ -977,7 +960,7 @@ impl Plugin for SupervisorPlugin {
             if !confirmed {
                 return;
             }
-            delete_sessions(&supervisor::LocalSupervisor::new(), &ids);
+            delete_sessions(&local::LocalSupervisor::new(), &ids);
             // 목록을 다시 그린다 — 지운 것이 사라져야 지워진 줄 안다.
             //
             // **붙을 수 있는 목록을 새로 받아야 한다.** `Convo` 의
@@ -1145,7 +1128,7 @@ impl Plugin for SupervisorPlugin {
         } = ctx;
         // 데몬 경계를 **한 자리에서** 만든다 — 종전에는 핸들러마다
         // `default_port_file()` 를 다시 불렀다(11군데).
-        let sup = supervisor::LocalSupervisor::new();
+        let sup = local::LocalSupervisor::new();
         // 호스트도 **경계 하나로** 본다 — 여기서 한 번만 감싼다.
         let host = SdkHost(&host);
         // 세션을 겨눈 명령은 휴식 시계를 민다 — 회수 기한만 늦추고 캐시 시계는 안 건드린다.
@@ -1434,7 +1417,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     shell_path::warm();
     let ran = tasty_plugin_sdk::run(SupervisorPlugin::default());
     // 호스트가 plugin 을 내리면 띄운 claude 자식도 함께 내린다 — 남기면 아무도 답을 안 읽는 프로세스가 된다.
-    supervisor::LocalSupervisor::shutdown();
+    local::LocalSupervisor::shutdown();
     ran?;
     Ok(())
 }

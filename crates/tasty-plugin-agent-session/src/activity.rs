@@ -85,7 +85,7 @@ impl Activity {
                     // 볼 탭이 없으면 데몬을 안 부르고 **플래그만 갱신하러** 간다.
                     // 탭이 새로 열린 것은 plugin 쪽만 안다.
                     let params = if watching.load(Ordering::Relaxed) {
-                        poll(&crate::supervisor::LocalSupervisor::new())
+                        poll(&crate::local::LocalSupervisor::new())
                     } else {
                         json!({})
                     };

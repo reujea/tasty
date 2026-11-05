@@ -200,7 +200,7 @@ pub fn direct(reply: Reply, sid: u32, session: String) {
             let session = session.clone();
             move || {
                 use crate::supervisor::Supervisor;
-                let r = crate::supervisor::LocalSupervisor::new()
+                let r = crate::local::LocalSupervisor::new()
                     .send_input(&session, COMMAND)
                     .map(|_| answer(sid, &session))
                     .map_err(|e| tasty_plugin_sdk::IpcMethodError::new(e.to_string()));
@@ -240,7 +240,7 @@ pub fn begin(
         .spawn(move || {
             use crate::supervisor::Supervisor;
             let (ok, error) =
-                match crate::supervisor::LocalSupervisor::new().send_input(&session, COMMAND) {
+                match crate::local::LocalSupervisor::new().send_input(&session, COMMAND) {
                     Ok(_) => (true, String::new()),
                     Err(e) => (false, e.to_string()),
                 };

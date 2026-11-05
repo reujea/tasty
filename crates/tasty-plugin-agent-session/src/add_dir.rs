@@ -121,7 +121,7 @@ impl crate::SupervisorPlugin {
                 let (ok, body) = match parsed {
                     Err(why) => (false, why),
                     Ok(path) => {
-                        match crate::supervisor::LocalSupervisor::new().add_dir(&session, &path) {
+                        match crate::local::LocalSupervisor::new().add_dir(&session, &path) {
                             Ok(v) => (true, summary(false, &path, &v)),
                             Err(e) => (false, e.to_string()),
                         }
@@ -184,7 +184,7 @@ impl crate::SupervisorPlugin {
         let spawned = std::thread::Builder::new()
             .name(format!("agent-session-dir-{sid}"))
             .spawn(move || {
-                let sup = crate::supervisor::LocalSupervisor::new();
+                let sup = crate::local::LocalSupervisor::new();
                 let got = if remove {
                     sup.remove_dir(&session, &path)
                 } else {

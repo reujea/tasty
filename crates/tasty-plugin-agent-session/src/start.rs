@@ -177,7 +177,7 @@ impl SupervisorPlugin {
         let spawned = std::thread::Builder::new()
             .name(format!("agent-session-brief-{sid}"))
             .spawn(move || {
-                if let Err(e) = supervisor::LocalSupervisor::new().send_input(&session, &brief) {
+                if let Err(e) = crate::local::LocalSupervisor::new().send_input(&session, &brief) {
                     // 실패해도 세션은 산다 — 맥락이 없을 뿐이다.
                     tracing::warn!("agent_session surface {sid}: 맥락 전달 실패: {e}");
                 }
@@ -206,7 +206,7 @@ impl SupervisorPlugin {
         form: &session_surface::StartForm,
     ) {
         let h = SdkHost(host);
-        let sup = supervisor::LocalSupervisor::new();
+        let sup = crate::local::LocalSupervisor::new();
         // `start_session_for` 가 `cwd`·`model`·`name` 을 여기서 읽는다 —
         // 탭 만들기 경로와 **같은 함수**를 쓴다(같은 값을 두 길로 넣으면
         // 한쪽만 고쳐질 자리가 생긴다).

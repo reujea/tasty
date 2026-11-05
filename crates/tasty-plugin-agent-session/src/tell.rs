@@ -122,7 +122,7 @@ pub fn direct(host: HostHandle, reply: Reply, sid: u32, session: String, params:
             move || {
                 let out = crate::ipc::handle_tell(
                     &crate::SdkHost(&host),
-                    &crate::supervisor::LocalSupervisor::new(),
+                    &crate::local::LocalSupervisor::new(),
                     &params,
                 );
                 send(&slot, out);

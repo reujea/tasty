@@ -885,7 +885,7 @@ impl crate::SupervisorPlugin {
     pub(crate) fn refresh_subagents(&mut self, host: &crate::SdkHost<'_>) {
         refresh_due(
             host,
-            &crate::supervisor::LocalSupervisor::new(),
+            &crate::local::LocalSupervisor::new(),
             &mut self.convos,
             Instant::now(),
         );

@@ -230,7 +230,7 @@ pub fn form_choices(
             })
             .unwrap_or_default();
     use crate::supervisor::Supervisor as _;
-    let sup = crate::supervisor::LocalSupervisor::new();
+    let sup = crate::local::LocalSupervisor::new();
     let (agents, mut all) = sup
         .list()
         .map(|(rows, _)| pick_for_form(&rows, &taken))

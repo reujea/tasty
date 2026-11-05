@@ -432,7 +432,7 @@ fn spawn_worker(host: tasty_plugin_sdk::HostHandle, wanted: Wanted, id: String, 
         .name(name)
         .spawn(move || {
             let id = worker_id;
-            let sup = crate::supervisor::LocalSupervisor::new();
+            let sup = crate::local::LocalSupervisor::new();
             // 잔액 장부와 이름 판독은 **재개를 넘어** 쥔다 — 새로 만들면 대화 기록(수십 MB)을
             // 그때마다 처음부터 훑는다.
             let mut tracker: Option<crate::budget::Tracker> = None;

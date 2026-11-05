@@ -3,14 +3,12 @@
 //! 이 plugin 은 경계가 둘이다. 호스트(tasty) 쪽은 [`crate::surface_link::HostCall`] 뒤에,
 //! 세션 쪽은 [`Supervisor`] 뒤에 있다 — 둘 다 가짜로 시험할 수 있다.
 //!
-//! 실물은 [`LocalSupervisor`] 하나다: plugin 프로세스 안에서 claude 를 직접 띄운다
+//! 실물은 [`crate::local::LocalSupervisor`] 하나다: plugin 프로세스 안에서 claude 를 직접 띄운다
 //! ([`crate::local`]). 핸들러는 trait 만 본다.
 
 use std::time::Duration;
 
 use serde_json::Value;
-
-pub use crate::local::LocalSupervisor;
 
 /// 데몬에 붙을 수 없는 사유 —  **전제 미충족과 제품 결함을 가른다**.
 ///

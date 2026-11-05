@@ -1079,7 +1079,7 @@ pub fn push<H: HostCall>(host: &H, surface_id: u32, convo: &Convo, busy: bool) {
     bump_doc_generation(surface_id);
     if let Some(session) = convo.session_id.as_deref() {
         crate::skills::on_document(
-            &crate::supervisor::LocalSupervisor::new(),
+            &crate::local::LocalSupervisor::new(),
             surface_id,
             session,
             convo.agent_kind.as_deref(),

@@ -328,7 +328,7 @@ pub fn for_tab<H: crate::surface_link::HostCall>(
 ) -> (Vec<Turn>, usize) {
     match session {
         Some(s) if !restoring && turns.is_empty() && archived == 0 => {
-            let sup = crate::supervisor::LocalSupervisor::new();
+            let sup = crate::local::LocalSupervisor::new();
             let limits = turn_archive::read_limits(h);
             fill(&sup, s, limits, turn_archive::data_dir().as_deref())
                 .map_or((turns, archived), |l| (l.turns, l.archived))
@@ -356,7 +356,7 @@ pub fn load_in_background(
     let spawned = std::thread::Builder::new()
         .name(format!("agent-session-history-{surface_id}"))
         .spawn(move || {
-            let sup = crate::supervisor::LocalSupervisor::new();
+            let sup = crate::local::LocalSupervisor::new();
             let Some(l) = fill(&sup, &session, limits, turn_archive::data_dir().as_deref()) else {
                 return;
             };

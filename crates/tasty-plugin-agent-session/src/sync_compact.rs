@@ -1172,7 +1172,7 @@ impl crate::SupervisorPlugin {
             .spawn(move || {
                 use crate::supervisor::Supervisor;
                 let (ok, error) =
-                    match crate::supervisor::LocalSupervisor::new().send_input(&session, &input) {
+                    match crate::local::LocalSupervisor::new().send_input(&session, &input) {
                         Ok(_) => (true, String::new()),
                         Err(e) => (false, e.to_string()),
                     };

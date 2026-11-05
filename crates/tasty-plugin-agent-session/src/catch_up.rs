@@ -56,7 +56,7 @@ pub fn spawn(host: tasty_plugin_sdk::HostHandle, surface_id: u32, session: Strin
     let spawned = std::thread::Builder::new()
         .name(format!("agent-session-catchup-{surface_id}"))
         .spawn(move || {
-            let sup = crate::supervisor::LocalSupervisor::new();
+            let sup = crate::local::LocalSupervisor::new();
             // 보관 파일에 다시 쓰지 않는다 — 탭이 이미 옮긴 턴이 겹친다. 꼬리만 필요하다.
             let limits = Limits {
                 swap: false,

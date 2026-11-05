@@ -23,7 +23,7 @@ impl crate::SupervisorPlugin {
         let Some(session) = c.session_id.clone() else {
             return;
         };
-        if let Err(e) = crate::supervisor::LocalSupervisor::new().reclaim(&session) {
+        if let Err(e) = crate::local::LocalSupervisor::new().reclaim(&session) {
             tracing::warn!("[agent_session] surface={sid}: 유휴 회수 실패: {e}");
             return;
         }
