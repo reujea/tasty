@@ -2274,10 +2274,7 @@ mod tests {
     }
 
     #[test]
-    fn manifest_defaults_match_the_code() {
-        let num = |k: &str, f: &str| manifest_field(k, f).parse::<f64>().expect("number");
-        assert_eq!(num(THRESHOLD_KEY, "default"), DEFAULT_THRESHOLD_TOKENS);
-        assert_eq!(num(THRESHOLD_KEY, "max"), IDLE_TOKENS_MAX);
+    fn the_sync_prompts_are_read_only_text_outside_both_switches() {
         // 문구 칸(`sync_prompt` · `compact_prompt`)은 읽기 전용 글이고 기본 글은 코드와 같은 번역 키다.
         // 다른 길로 값이 들어오면 그것을 따른다(`text_or`) — 설정 창도 그 값을 보인다.
         for (key, default_key) in [
@@ -2299,6 +2296,13 @@ mod tests {
             assert_ne!(group, manifest_field(THRESHOLD_ON_KEY, "id"));
             assert_ne!(group, manifest_field(IDLE_ON_KEY, "id"));
         }
+    }
+
+    #[test]
+    fn manifest_defaults_match_the_code() {
+        let num = |k: &str, f: &str| manifest_field(k, f).parse::<f64>().expect("number");
+        assert_eq!(num(THRESHOLD_KEY, "default"), DEFAULT_THRESHOLD_TOKENS);
+        assert_eq!(num(THRESHOLD_KEY, "max"), IDLE_TOKENS_MAX);
         assert_eq!(num(IDLE_KEY, "default"), DEFAULT_IDLE_TOKENS);
         assert_eq!(num(IDLE_KEY, "max"), IDLE_TOKENS_MAX);
         assert_eq!(
