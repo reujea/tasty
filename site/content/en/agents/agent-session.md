@@ -1,4 +1,4 @@
-<!-- source-hash: 408802bdba99 -->
+<!-- source-hash: d31e9c52ad0a -->
 # Agent session tab
 
 An agent session tab opens a Claude Code or pi session as a chat view instead of a terminal. Right-click an empty spot on the tab strip and choose **New Agent Session** to open the start screen.
@@ -26,6 +26,16 @@ Click the **Agent log** line at the top of the conversation to open a panel on t
 
 ## Settings
 
-The **Agent Session** page in Settings controls how chat tabs behave.
+The **Agent Session** page in Settings controls how chat tabs behave. Each feature has a note under its switch that says when and why it runs.
 
-- **Sync before 5-hour/7-day usage limits**: when the larger of the 5-hour and 7-day usage limits reaches the percentage you set (90% by default), the tab sends one project sync and a compact before the limit cuts the session off. This happens once until the limit resets, and the switch turns it off. Usage is only reported for agents logged in with claude.ai, so it does not run for API key agents.
+- **Conversation history**: how many turns a tab keeps in memory (0 keeps all) and whether overflow turns move to disk.
+- **Automatic context cost control**: when the context reaches a threshold, the tab runs project sync to record the current state and the resume point in documents, then compacts. Claude Code's automatic compact writes no documents, so this runs first. Each of the three features below can be turned off, and its threshold field stays visible when it is off.
+  - **Sync while working**: when the context at the end of a turn passes the threshold (400,000 tokens by default), the tab syncs after it has been quiet for 60 seconds. If the context is 200,000 tokens or more over the threshold, it syncs right away. The threshold is lowered so it never exceeds 90% of the context window.
+  - **Sync when idle**: one minute before a resting tab's prompt cache goes cold (240 s/3,540 s), the tab syncs if the context is at or above the threshold (150,000 tokens by default). This avoids the cost of writing a large context to a cold cache again.
+  - **Sync before 5-hour/7-day usage limits**: when the larger of the 5-hour and 7-day usage limits reaches the percentage you set (90% by default), the tab syncs once before the limit cuts the session off. This happens once until the limit resets. Usage is only reported for agents logged in with claude.ai, so it does not run for API key agents.
+  - The sync instruction and the compact focus instruction are shown read-only.
+- **Session management**:
+  - **Release idle sessions**: shuts down the claude process of a tab that has rested long enough, to save memory. A session with background work left is not released, and the next message starts it again and continues the conversation.
+  - **Prompt cache rewrite notices**: the status line and a notice line tell you when the whole conversation is written to the cache again although the session did not rest.
+  - **Memory saver**: hidden chat tabs drop their page to save memory. The conversation and unsent drafts stay. Off by default.
+- **API traffic shaping**: when on, the agents' API traffic is kept under the upload and download rates you set.

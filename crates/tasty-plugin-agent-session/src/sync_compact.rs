@@ -2319,8 +2319,120 @@ mod tests {
             .to_string()
     }
 
+    /// 설정 페이지의 항목 덩어리 — 선언 순서 그대로.
+    fn manifest_items() -> Vec<&'static str> {
+        include_str!("../tasty-plugin.toml")
+            .split("[[contributes.settings_pages.items]]")
+            .skip(1)
+            .map(|b| b.split("\n[").next().unwrap_or(b))
+            .collect()
+    }
+
+    fn item_field<'a>(block: &'a str, field: &str) -> Option<&'a str> {
+        block
+            .lines()
+            .find_map(|l| l.trim().strip_prefix(&format!("{field} = ")))
+            .map(|v| v.trim().trim_matches('"'))
+    }
+
+    /// 묶음 머리 `id` 에 머리 스위치(`storage_key`)가 있나.
+    fn group_has_switch(id: &str) -> bool {
+        manifest_items()
+            .into_iter()
+            .find(|b| item_field(b, "kind") == Some("group") && item_field(b, "id") == Some(id))
+            .unwrap_or_else(|| panic!("{id} 묶음이 없다"))
+            .contains("storage_key = ")
+    }
+
+    /// 저장 키로 찾은 항목의 선언 자리.
+    fn item_index(storage_key: &str) -> usize {
+        manifest_items()
+            .iter()
+            .position(|b| item_field(b, "storage_key") == Some(storage_key))
+            .unwrap_or_else(|| panic!("{storage_key} 칸이 없다"))
+    }
+
+    /// 묶음은 대화 기록 보관 → 컨텍스트 비용 자동 관리 → 세션 관리 → API 트래픽 조절 순서이고, 묶음마다 칸 수가
+    /// 정해져 있다 — 칸이 다른 묶음으로 새거나 빠지면 걸린다. 머리 스위치는 트래픽 묶음에만 있다.
     #[test]
-    fn the_sync_prompts_are_read_only_text_outside_both_switches() {
+    fn the_settings_page_keeps_its_groups_in_order() {
+        let items = manifest_items();
+        let groups: Vec<&str> = items
+            .iter()
+            .filter(|b| item_field(b, "kind") == Some("group"))
+            .filter_map(|b| item_field(b, "id"))
+            .collect();
+        assert_eq!(groups, ["history", "context", "session", "traffic"]);
+        let count = |g: &str| {
+            items
+                .iter()
+                .filter(|b| item_field(b, "group") == Some(g))
+                .count()
+        };
+        assert_eq!(
+            groups.iter().map(|g| count(g)).collect::<Vec<_>>(),
+            [2, 12, 6, 2]
+        );
+        let switched: Vec<&&str> = groups.iter().filter(|g| group_has_switch(g)).collect();
+        assert_eq!(switched, [&"traffic"]);
+    }
+
+    /// 기능마다 붙인 왜 · 언제 글은 코드가 쓰는 수를 적는다 — 칸이 없어 화면에서 고칠 수 없으므로 글이 틀리면
+    /// 사용자는 틀린 값을 믿는다. 세 언어 모두 본다.
+    #[test]
+    fn the_setting_descriptions_state_the_numbers_the_code_uses() {
+        let grouped = |n: u64| {
+            if n >= 1000 {
+                format!("{},{:03}", n / 1000, n % 1000)
+            } else {
+                n.to_string()
+            }
+        };
+        let short = grouped(CACHE_TTL_5M.saturating_sub(IDLE_LEAD).as_secs());
+        let long = grouped(CACHE_TTL_1H.saturating_sub(IDLE_LEAD).as_secs());
+        let urgent = format!(
+            "{},{:03}",
+            AUTO_URGENT_OVER as u64 / 1000,
+            AUTO_URGENT_OVER as u64 % 1000
+        );
+        let want: [(&str, Vec<String>); 4] = [
+            (
+                "sync",
+                vec![
+                    AUTO_QUIET.as_secs().to_string(),
+                    urgent,
+                    format!("{}%", (WINDOW_CAP * 100.0).round()),
+                    (COOLDOWN.as_secs() / 60).to_string(),
+                ],
+            ),
+            ("idle_sync", vec![short.clone(), long.clone()]),
+            ("reclaim", vec![short, long]),
+            ("limit_sync", vec!["claude.ai".into()]),
+        ];
+        for (lang, src) in [
+            ("ko", include_str!("../lang/ko.toml")),
+            ("en", include_str!("../lang/en.toml")),
+            ("ja", include_str!("../lang/ja.toml")),
+        ] {
+            let sec = src
+                .split("[sup.about]")
+                .nth(1)
+                .and_then(|s| s.split("\n[").next())
+                .unwrap_or_else(|| panic!("{lang}: [sup.about] 가 없다"));
+            for (key, nums) in &want {
+                let line = sec
+                    .lines()
+                    .find(|l| l.starts_with(&format!("{key} = ")))
+                    .unwrap_or_else(|| panic!("{lang}: sup.about.{key} 가 없다"));
+                for n in nums {
+                    assert!(line.contains(n.as_str()), "{lang} {key}: {n} 이 없다");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_sync_prompts_are_read_only_text_in_a_group_without_a_switch() {
         // 문구 칸(`sync_prompt` · `compact_prompt`)은 읽기 전용 글이고 기본 글은 코드와 같은 번역 키다.
         // 다른 길로 값이 들어오면 그것을 따른다(`text_or`) — 설정 창도 그 값을 보인다.
         for (key, default_key) in [
@@ -2337,11 +2449,8 @@ mod tests {
                 include_str!("sync_compact.rs")
                     .contains(&format!("crate::i18n::t(\"{default_key}\")"))
             );
-            // 세 현행화가 함께 쓰는 문구라 어느 스위치 묶음에도 들지 않는다 — 들면 그 스위치를 끌 때 숨는다.
-            let group = manifest_field(key, "group");
-            assert_ne!(group, manifest_field(THRESHOLD_ON_KEY, "id"));
-            assert_ne!(group, manifest_field(IDLE_ON_KEY, "id"));
-            assert_ne!(group, manifest_field(LIMIT_ON_KEY, "id"));
+            // 세 현행화가 함께 쓰는 문구라 머리 스위치가 있는 묶음에 들지 않는다 — 들면 그 스위치를 끌 때 숨는다.
+            assert!(!group_has_switch(&manifest_field(key, "group")));
         }
     }
 
@@ -2364,23 +2473,39 @@ mod tests {
             manifest_field(IDLE_ON_KEY, "default"),
             DEFAULT_IDLE_ON.to_string()
         );
-        // 스위치는 묶음 머리이고 기준 칸이 그 묶음에 든다 — 끄면 설정 창이 기준 칸을 숨긴다.
-        for (on, key) in [(THRESHOLD_ON_KEY, THRESHOLD_KEY), (IDLE_ON_KEY, IDLE_KEY)] {
-            assert_eq!(manifest_field(on, "kind"), "group");
-            let group = manifest_field(on, "id");
-            assert_eq!(manifest_field(key, "group"), group);
+        // 세 현행화의 스위치는 한 묶음 안의 토글이고 기준 칸이 바로 뒤에 같은 묶음으로 온다. 그 묶음은 머리
+        // 스위치가 없어 한 기능을 꺼도 다른 기능의 칸이 숨지 않는다. 저장 키는 예전 머리 스위치와 같다.
+        let mut groups = Vec::new();
+        for (on, key) in [
+            (THRESHOLD_ON_KEY, THRESHOLD_KEY),
+            (IDLE_ON_KEY, IDLE_KEY),
+            (LIMIT_ON_KEY, LIMIT_PERCENT_KEY),
+        ] {
+            assert_eq!(manifest_field(on, "kind"), "toggle", "{on}");
+            let group = manifest_field(on, "group");
+            assert_eq!(manifest_field(key, "group"), group, "{key}");
+            assert_eq!(
+                item_index(on) + 1,
+                item_index(key),
+                "{key} 가 스위치 바로 뒤가 아니다"
+            );
+            assert!(!group_has_switch(&group));
+            groups.push(group);
         }
-        // 유휴 회수는 유휴 현행화 묶음 밖의 자기 스위치 머리다 — 그 묶음에 들면 유휴 현행화를 끌 때
-        // 회수 스위치까지 숨는다.
-        assert_eq!(manifest_field(RECLAIM_KEY, "kind"), "group");
         assert!(
-            !include_str!("../tasty-plugin.toml")
-                .split("[[contributes.settings_pages.items]]")
-                .find(|b| b.contains(&format!("storage_key = \"{RECLAIM_KEY}\"")))
-                .expect("idle_reclaim")
-                .contains("group = "),
-            "유휴 회수가 다른 묶음에 들었다"
+            groups.windows(2).all(|w| w[0] == w[1]),
+            "현행화가 한 묶음이 아니다"
         );
+        assert_eq!(
+            manifest_field(LIMIT_ON_KEY, "default"),
+            DEFAULT_LIMIT_ON.to_string()
+        );
+        // 유휴 회수는 현행화 묶음 밖(세션 관리)의 토글이다 — 머리 스위치가 없는 묶음이라 유휴 현행화를 꺼도
+        // 회수 스위치는 숨지 않는다.
+        assert_eq!(manifest_field(RECLAIM_KEY, "kind"), "toggle");
+        let reclaim_group = manifest_field(RECLAIM_KEY, "group");
+        assert_ne!(reclaim_group, groups[0], "유휴 회수가 현행화 묶음에 들었다");
+        assert!(!group_has_switch(&reclaim_group));
         for key in [THRESHOLD_KEY, IDLE_KEY] {
             assert_eq!(num(key, "min"), IDLE_TOKENS_MIN, "끄는 것은 스위치뿐이다");
         }
