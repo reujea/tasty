@@ -1,4 +1,5 @@
-//! 폴더 고르기 — host `file_picker` popup 을 빌려 쓴다(ADR-0058).
+//! 폴더 고르기 — host `file_picker` popup 을 빌려 쓴다(`docs/features/native-file-picker/index.md`
+//! § 플러그인의 피커 요청).
 //!
 //! `mode: "folder"` 로 열면 확정 대상이 고른 하위 폴더, 없으면 **지금 보고
 //! 있는 폴더**이고, 파일 행은 보이되 고를 수 없다. 응답 `paths[0]` 이 그
@@ -20,7 +21,7 @@ use serde_json::{Value, json};
 /// 공유 crate 가 없어 markdown plugin 과 같은 방식으로 복제한다.
 pub const FILE_PICKER_RESULT_EVENT: &str = "file_picker.result";
 
-/// `file_picker.result` payload — ADR-0058 이 고정한 최소 세 필드.
+/// `file_picker.result` payload — 호스트가 확정 · 취소 모두에 채우는 세 필드.
 ///
 /// 손으로 읽는다: 이 크레이트는 `serde_json` 만 들고 derive 용 `serde` 는
 /// 안 든다. 필드가 셋뿐이라 의존을 늘릴 값이 없다.
@@ -46,7 +47,7 @@ impl ResultWire {
                         .collect()
                 })
                 .unwrap_or_default(),
-            // 없으면 확정으로 본다 — 취소는 반드시 실려 온다(ADR-0058 은
+            // 없으면 확정으로 본다 — 취소는 반드시 실려 온다(호스트는
             // 확정·취소 **둘 다** 세 필드를 채운다).
             cancelled: v.get("cancelled").and_then(Value::as_bool).unwrap_or(false),
         })

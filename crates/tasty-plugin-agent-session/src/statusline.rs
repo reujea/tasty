@@ -236,7 +236,7 @@ fn session_of(convo: &Convo) -> Option<&str> {
 }
 
 /// 현행화(임계를 넘었나 · 도는 중 · 직전 실패 — 사유는 탭의 알림 줄)와 캐시 재작성(직전 턴이 쉬지
-/// 않았는데 대화 전체를 다시 썼다, `cache_watch` · ADR-0380) 토큰.
+/// 않았는데 대화 전체를 다시 썼다, `cache_watch`) 토큰.
 fn sync_and_cache_tokens(convo: &Convo) -> Vec<Value> {
     let sync = crate::sync_compact::status_label(&convo.sync)
         .map(|(val, cls, hint)| tok(None, &crate::i18n::t(val), cls, Some(hint)));

@@ -276,7 +276,7 @@ pub struct Convo {
     pub view: crate::view_state::ViewState,
     /// 분당 한도(429)로 막힌 턴의 재전송 예약(`retry_429`). 저장하지 않는다.
     pub retry: crate::retry_429::State,
-    /// 프롬프트 캐시 재작성 감지(`cache_watch`, ADR-0380). 저장하지 않는다.
+    /// 프롬프트 캐시 재작성 감지(`cache_watch`). 저장하지 않는다.
     pub cache: crate::cache_watch::State,
     /// overdue 턴이 남았는데 데몬이 턴 없음이라 한 연속 주기 수(`overdue`). 저장하지 않는다.
     pub overdue_idle_polls: u8,

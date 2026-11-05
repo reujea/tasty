@@ -1,4 +1,4 @@
-//! 대화 탭의 **프롬프트 캐시 재작성 감지**(ADR-0380).
+//! 대화 탭의 **프롬프트 캐시 재작성 감지**(설정 `cache_watch`, `docs/surfaces/agent-session/index.md` § 설정).
 //!
 //! 턴 첫 호출이 대화 전체를 캐시에 다시 쓰면, 그 턴은 캐시 읽기(×0.1) 대신 캐시 쓰기(×1.25 · ×2)
 //! 를 낸다. 분당 입력 한도(ITPM)도 그 쓰기를 센다. 원인은 셋으로 갈린다.
@@ -160,7 +160,8 @@ pub fn observe(s: &mut State, now: &Now) -> Vec<(Kind, u64)> {
             out.push((Kind::TierDown, now.first_write.unwrap_or(0)));
         }
     }
-    // 다음 턴의 기준. 캐시를 새로 안 쓴 턴은 수명 판단을 바꾸지 않는다(ADR-0377 과 같은 규칙).
+    // 다음 턴의 기준. 캐시를 새로 안 쓴 턴은 수명 판단을 바꾸지 않는다 — 수명을 관측하지
+    // 못한 턴이라 직전 관측을 둔다.
     s.prev.context = now.context.or(s.prev.context);
     if now.first_1h.is_some() {
         s.prev.one_hour = now.first_1h;

@@ -1,4 +1,5 @@
-//! 대화 탭이 **Claude Code hook 없이** 내는 신호 — 응답 흐름에서 읽는다(ADR-0370).
+//! 대화 탭이 **Claude Code hook 없이** 내는 신호 — 응답 흐름에서 읽는다. 자식 환경에서
+//! `TASTY_*` 를 빼므로 claude hook 은 이 탭에 보고하지 않는다.
 //!
 //! 터미널 claude 는 hook(`tasty claude hook <event>`)이 상태를 알려 준다. 대화 탭은 데몬을 거쳐 이미
 //! claude 의 원문(stream-json)과 세션 목록 행을 받으므로, 같은 사실을 거기서 꺼낸다.

@@ -1,4 +1,5 @@
-//! 대화 탭의 **현행화 → compact** — 컨텍스트가 커졌을 때 세션을 정리한다(ADR-0364).
+//! 대화 탭의 **현행화 → compact** — 컨텍스트가 커졌을 때 세션을 정리한다(동작 계약은
+//! `docs/surfaces/agent-session/index.md` § 목적·지원 범위 · § 설정).
 //!
 //! # 무엇을 하나
 //!
@@ -21,7 +22,7 @@
 //!   번이고, 사람이 다음 말을 보내야 다시 열린다([`ready_for_idle`]).
 //! - **유휴 회수**: 설정 `idle_reclaim`(기본 켬)이면 **휴식 시계**가 같은 기한을 넘었을 때 세션의 claude 를
 //!   내린다 — 기준 이상이면 위 현행화 → compact 가 끝난 뒤, 미만이거나 유휴 현행화가 꺼졌으면 바로([`idle_step`] ·
-//!   `idle_reclaim`). 다음 입력이 `--resume` 으로 다시 띄운다(ADR-0390 의 예고 모드를 데몬 없이 옮긴 것).
+//!   `idle_reclaim`). 다음 입력이 `--resume` 으로 다시 띄운다.
 //!
 //! # 두 시계
 //!
@@ -113,7 +114,7 @@ pub const CACHE_TTL_1H: Duration = Duration::from_secs(3600);
 ///
 /// 수명은 턴에서 관측한 값이 먼저다 — 프로필이 1시간이라 해도 인증 변수가 빠진 재기동은 5분으로 내려간다
 /// (`cache_watch` 의 강등). 관측이 없을 때(비우기 직후 · plugin 재기동 직후)만 프로필 `cache_ttl` 을 쓰고,
-/// 그것도 없으면 5분으로 본다(ADR-0377).
+/// 그것도 없으면 5분으로 본다.
 pub fn idle_wait(u: &Usage, profile: Option<crate::agents::CacheTtl>) -> Duration {
     cache_ttl(u, profile).saturating_sub(IDLE_LEAD)
 }
@@ -500,7 +501,7 @@ impl KnobCache {
 ///
 /// 꼬리표는 `[sync-compact:auto]` · `[sync-compact:manual]` 고정 식별자로 시작한다(문구는
 /// 로케일을 따른다). 대화 기록(세션 jsonl)만 보고 자동 · 수동 · 사람이 친 현행화를 가르려는
-/// 것이다 — 텔레메트리는 최근 이벤트만 남아 지난 수행을 못 가른다(ADR-0364 개정).
+/// 것이다 — 텔레메트리는 최근 이벤트만 남아 지난 수행을 못 가른다.
 /// 턴은 보낸 말 그대로 찾으므로([`sync_turn`]) 이 값을 [`Phase::Syncing`] 에 그대로 둔다.
 ///
 /// `base` 는 자동이면 임계(%), 유휴면 기준 토큰 수다.
@@ -660,7 +661,7 @@ pub fn ready_for_auto(c: &Convo, busy: bool, now: Instant) -> bool {
 /// 쉬는 탭을 회수 전에 현행화할 때인가 — 한가하고, 캐시 시계가 [`idle_wait`] 를 넘었고, 이번 쉼에 아직
 /// 안 했고, 컨텍스트가 기준(`min_tokens`, 0 = 끔) 이상일 때. 기준은 넘는 순간이 아니라 **지금 값**으로
 /// 본다 — 쉬는 동안에는 점유가 안 바뀐다. 비율이 아니라 토큰 수인 것은 분당 입력 한도(429)가 절대
-/// 토큰으로 걸리기 때문이다(ADR-0377).
+/// 토큰으로 걸리기 때문이다.
 pub fn ready_for_idle(
     c: &Convo,
     busy: bool,
@@ -898,7 +899,7 @@ impl crate::SupervisorPlugin {
             return;
         };
         let now = Instant::now();
-        // 캐시 재작성 감지(ADR-0380) — 쉰 시간은 직전 턴 끝부터 이번 턴 시작까지. compact 뒤 첫
+        // 캐시 재작성 감지(`cache_watch`) — 쉰 시간은 직전 턴 끝부터 이번 턴 시작까지. compact 뒤 첫
         // 턴과 비우기 턴은 대화가 바뀐 자리라 판정하지 않는다.
         let gap = crate::cache_watch::gap_since(c.sync.last_result, now, c.usage.turn_ms);
         if c.sync.verify || c.clearing {
@@ -2472,7 +2473,7 @@ mod tests {
         assert!(!m.contains("storage_key = \"sync_button\""));
     }
 
-    /// 첫 턴 안내에 덧붙일 한 줄은 없앴다 — CLAUDE.md 와 스킬이 같은 일을 한다(ADR-0389).
+    /// 첫 턴 안내에 덧붙일 한 줄은 없앴다 — CLAUDE.md 와 스킬이 같은 일을 한다.
     #[test]
     fn the_manifest_no_longer_offers_a_brief_extra_line() {
         let m = include_str!("../tasty-plugin.toml");
@@ -2482,7 +2483,7 @@ mod tests {
 
     /// 설정 라벨은 80자 이하다 — 라벨은 줄바꿈 없이 그려지고 라벨 열이 가장 긴 라벨에 맞춰 넓어져, 길면 값 칸이
     /// 창 밖으로 밀려 하나도 안 보인다(VM 실측 2026-10-26: en 157자 라벨에서 값 칸 전부 사라짐 · en 80자 · ko 53자에서
-    /// 전부 보임). 단위(`_suffix`) · 안내(`_hint`)는 라벨 열에 안 들어가 뺀다(ADR-0389).
+    /// 전부 보임). 단위(`_suffix`) · 안내(`_hint`)는 라벨 열에 안 들어가 뺀다.
     #[test]
     fn settings_labels_fit_the_label_column() {
         // 라벨 수는 매니페스트 칸이 가리키는 라벨 키 수와 같다 — 남은 라벨 · 빠진 라벨을 둘 다 잡는다.
@@ -2519,7 +2520,7 @@ mod tests {
     }
 
     /// 유휴 체크 라벨이 적은 고정 만료가 코드의 판정 시각과 같다 — 칸이 없어 화면에서 고칠 수 없으므로
-    /// 라벨이 틀리면 사용자는 틀린 값을 믿는다(ADR-0389).
+    /// 라벨이 틀리면 사용자는 틀린 값을 믿는다.
     #[test]
     fn the_idle_label_states_the_fixed_expiry_the_code_uses() {
         let short = CACHE_TTL_5M.saturating_sub(IDLE_LEAD).as_secs();

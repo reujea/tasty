@@ -175,7 +175,8 @@ impl Activity {
 
     /// 탭별 실행 상태를 호스트에 알린다 — 값이 바뀐 탭에만, 닫힌 탭은 잊는다.
     ///
-    /// 대화 탭에는 PTY 가 없어 호스트가 스스로 판정하지 못한다(ADR-0391). 알리지 않으면
+    /// 대화 탭에는 PTY 가 없어 호스트가 스스로 판정하지 못한다(`docs/design/policies/busy-indicator.md`
+    /// § (P) plugin surface). 알리지 않으면
     /// 턴을 도는 동안에도 탭 점과 사이드바 워크스페이스 점이 꺼져 있다. 실패한 탭은
     /// 기록하지 않아 다음 주기에 다시 보낸다.
     fn sync_host_busy<H: HostCall>(&mut self, host: &H, convos: &Convos) {
@@ -438,7 +439,8 @@ impl HostCall for RecordingHost {
     }
 }
 
-/// 호스트가 이 plugin 을 내리기 전에 묻는 바쁨(`agent_session.lifecycle_busy`, ADR-0359).
+/// 호스트가 이 plugin 을 내리기 전에 묻는 바쁨(`agent_session.lifecycle_busy`,
+/// `docs/dev-guide/plugin-development.md` § CLI + IPC namespace).
 ///
 /// 탭의 진행 표시와 **같은 판정**(`Activity::is_busy`)을 쓴다 — 화면이 "일하는 중" 이라고 보이는 탭이 곧
 /// 내리면 답을 잃는 탭이다. 바쁜 탭의 surface id 를 싣는다.

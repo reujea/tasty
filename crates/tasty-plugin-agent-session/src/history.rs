@@ -345,7 +345,7 @@ pub const METHOD: &str = "agent_session.history_loaded";
 /// 복원은 스냅샷이 정본이지만, 스냅샷이 비어 오면(plugin 을 다시 띄웠거나 턴을 담기 전에 저장됐다)
 /// 탭이 빈 대화로 남았다(실측 2026-10-21: plugin 재기동 뒤 대화 탭 7개가 모두 주고받음 0).
 /// 그 자리에서 읽으면 탭마다 데몬에 묻고 파일을 훑는 시간이 복원 응답에 붙어, 탭이 여럿이면
-/// 호스트가 plugin 을 응답 없음으로 죽이는 60초에 닿는다(ADR-0357 이 복원 때 안 읽은 이유).
+/// 호스트가 plugin 을 응답 없음으로 죽이는 60초에 닿는다.
 /// 그래서 워커가 읽고 [`METHOD`] 로 넘긴다 — 탭은 먼저 빈 채로 뜨고 조금 뒤 이전 턴이 채워진다.
 pub fn load_in_background(
     host: tasty_plugin_sdk::HostHandle,

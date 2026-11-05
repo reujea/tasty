@@ -1,4 +1,4 @@
-//! 분당 한도(429)로 거절된 턴을 다시 보낸다(ADR-0376).
+//! 분당 한도(429)로 거절된 턴을 다시 보낸다(차단 · 탐침 규칙은 `docs/surfaces/agent-session/index.md` § 목적·지원 범위).
 //!
 //! 429 는 API 가 요청을 **처리하기 전에** 거절한 것이라, 같은 말을 다시 보내도 일이 두 번 되지
 //! 않는다. 막힌 말은 사용자가 보낸 말과 같은 길(`send_queue::take_or_queue` → `send_turn`)로 다시
@@ -22,7 +22,7 @@ pub const RETRY_AFTER: Duration = Duration::from_secs(60);
 /// 실패 사유에서 분당 한도 거절을 알아보는 표지 — Claude Code 가 내는 오류 문면이다.
 const MARKER: &str = "Request rejected (429)";
 
-/// 현행화 턴의 꼬리표 머리(ADR-0374) — 그 턴은 다시 보내지 않는다.
+/// 현행화 턴의 꼬리표 머리(`sync_compact::sync_input`) — 그 턴은 다시 보내지 않는다.
 const SYNC_TAG: &str = "[sync-compact:";
 
 /// 탭 하나의 재전송 상태. 저장하지 않는다 — plugin 이 다시 뜨면 예약도 사라진다.
