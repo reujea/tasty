@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-// 이유: 시험 빌드에서만 `let _` 로 값을 버린다 — `i18n::tr()` 가 실물 lang
+// 이유: 시험 빌드에서만 `let _` 로 값을 버린다 — `domain::i18n::tr()` 가 실물 lang
 // 파일을 임시 폴더에 풀 때다(만들기·쓰기 실패는 빈 표가 되어 시험이
 // 빨간불로 잡는다). 출하 경로에는 그 코드가 없다.
 #![cfg_attr(test, allow(clippy::let_underscore_must_use))]
@@ -22,89 +22,24 @@
 //! 이 plugin 은 별도 OS 프로세스다 — 호스트 코드에도 의존하지 않고
 //! `tasty-plugin-sdk` 만 쓴다.
 
-/// **`supervisor` 의 구현 세부다** — 밖에서 직접 부르지 않는다.
-/// 소켓·프레이밍이 이 안에 있고, 계약은 `supervisor::Supervisor` 가 낸다.
-mod activity;
-mod add_dir;
-mod agent_log;
-mod agents;
-mod app_error;
-mod budget;
-mod cache_watch;
-mod catch_up;
-mod clear;
-mod client;
-mod commands;
-mod context_menu;
-mod convo;
-mod copy_from;
-mod folder_pick;
-mod history;
-mod hookless;
-mod html;
-mod i18n;
-mod idle_clock;
-mod idle_reclaim;
-mod ipc;
-mod lazy_webview;
-mod local;
-mod manage;
-mod md_table;
-mod messages;
-mod models;
-mod navigation;
-mod overdue;
-mod overdue_close;
-mod own_turns;
-mod plugin;
-mod prompts;
-mod rate_block;
-mod rate_meter;
-mod remaining;
-mod request;
-mod retry_429;
-mod retry_resend;
-mod roles;
-mod send_queue;
-mod session_info;
-mod session_log;
-mod session_resolve;
-mod session_surface;
-mod shell_path;
+mod adapters;
+mod application;
+mod domain;
+mod ports;
 #[cfg(test)]
 mod shell_tests;
-mod skills;
-mod start;
-mod statusline;
-mod stream;
-mod subagents;
-mod supervisor;
-mod surface_link;
-mod sync_compact;
-mod sys_note;
-mod tell;
 #[cfg(test)]
 mod test_support;
-mod traffic;
-mod turn_archive;
-mod turn_done;
-mod turn_time;
-mod url;
-mod usage;
-mod view;
-mod view_state;
 
 /// 자동 sync 주기. 회수 임계(기본 600초)보다 훨씬 촘촘하되, 호출 비용
 /// (~0.10초)이 묻힐 만큼은 길게.
 const AUTO_SYNC_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
-use app_error::AppError;
-use ipc::*;
-use plugin::SupervisorPlugin;
-use request::{require_surface, session_for};
+#[cfg(test)]
+use adapters::driving::ipc::*;
+use application::plugin::SupervisorPlugin;
+use ports::host::HostCall;
 use serde_json::{Value, json};
-use supervisor::Supervisor;
-use surface_link::{HostCall, SendHost};
 use tasty_plugin_sdk::{
     HostHandle, IpcMethodCtx, IpcMethodError, Plugin, SurfaceCreateCtx, SurfaceResult,
 };
@@ -112,7 +47,7 @@ use tasty_plugin_sdk::{
 const PLUGIN_ID: &str = "com.tasty.agent-session";
 const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-impl Plugin for SupervisorPlugin<SdkHost, local::LocalSupervisor> {
+impl Plugin for SupervisorPlugin<SdkHost, adapters::driven::local::LocalSupervisor> {
     fn id(&self) -> &str {
         PLUGIN_ID
     }
@@ -145,9 +80,10 @@ impl Plugin for SupervisorPlugin<SdkHost, local::LocalSupervisor> {
         self.activity.spawn_poller(host.clone(), self.sup);
         let skills_host = host.clone();
         let skills_sup = self.sup;
-        skills::start(move |job| {
+        adapters::driven::skills::start(move |job| {
             let started = std::time::Instant::now();
-            let Some(found) = skills::for_session(&skills_sup, &job.session) else {
+            let Some(found) = adapters::driven::skills::for_session(&skills_sup, &job.session)
+            else {
                 return;
             };
             tracing::info!(
@@ -155,9 +91,9 @@ impl Plugin for SupervisorPlugin<SdkHost, local::LocalSupervisor> {
                 job.surface_id,
                 started.elapsed().as_millis()
             );
-            let items = commands::menu_items(job.agent_kind.as_deref(), &found);
-            skills::store(&job.session, found);
-            session_surface::patch(
+            let items = domain::commands::menu_items(job.agent_kind.as_deref(), &found);
+            adapters::driven::skills::store(&job.session, found);
+            application::session_surface::patch(
                 &skills_host,
                 job.surface_id,
                 &json!({ "type": "commands", "items": items }),
@@ -247,7 +183,7 @@ impl Plugin for SupervisorPlugin<SdkHost, local::LocalSupervisor> {
 
     fn handle_ipc_method(&mut self, ctx: IpcMethodCtx) -> Result<Value, IpcMethodError> {
         // `tell` 은 턴이 끝나야 답이 있다 — 답을 미뤄 worker 를 막지 않는다(`tell` 모듈).
-        let deferred = ipc::DEFERRED_METHODS
+        let deferred = adapters::driving::ipc::DEFERRED_METHODS
             .contains(&ctx.method.as_str())
             .then(|| ctx.defer())
             .flatten();
@@ -273,7 +209,7 @@ impl Plugin for SupervisorPlugin<SdkHost, local::LocalSupervisor> {
 #[derive(Clone)]
 struct SdkHost(HostHandle);
 
-impl surface_link::HostCall for SdkHost {
+impl ports::host::HostCall for SdkHost {
     fn call(&self, method: &str, params: Value) -> Result<Value, String> {
         self.0.call(method, params).map_err(|e| e.to_string())
     }
@@ -296,17 +232,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 를 부르지만(연결용), 우리는 그보다 먼저 locale 을 알아야 한다 —
     // 첫 화면이 그려지기 전에 채워져야 키가 그대로 노출되지 않는다.
     //
-    // 실패해도 죽지 않는다: `i18n::t` 가 키를 그대로 낸다.
+    // 실패해도 죽지 않는다: `domain::i18n::t` 가 키를 그대로 낸다.
     if let Ok(env) = tasty_plugin_sdk::PluginEnv::load() {
-        i18n::init(tasty_plugin_sdk::i18n::Translator::from_plugin_env(&env));
+        domain::i18n::init(tasty_plugin_sdk::i18n::Translator::from_plugin_env(&env));
     }
-    shell_path::warm();
+    adapters::driven::shell_path::warm();
     // 세션 쪽 포트의 실물은 여기서만 만든다 — 모듈과 워커는 plugin 이 든 이 핸들을 받는다.
     let ran = tasty_plugin_sdk::run(SupervisorPlugin::<SdkHost, _>::new(
-        local::LocalSupervisor::new(),
+        adapters::driven::local::LocalSupervisor::new(),
     ));
     // 호스트가 plugin 을 내리면 띄운 claude 자식도 함께 내린다 — 남기면 아무도 답을 안 읽는 프로세스가 된다.
-    local::LocalSupervisor::shutdown();
+    adapters::driven::local::LocalSupervisor::shutdown();
     ran?;
     Ok(())
 }
@@ -320,11 +256,15 @@ mod handler_tests {
     //! 그래서 `client` 시험 13건은 전부 *응답 파싱*만 재고 있었다.
 
     use super::*;
-    use crate::plugin::resolve_pick;
-    use crate::supervisor::fake::FakeSupervisor;
+    use crate::adapters::driving::navigation::resolve_pick;
+    use crate::ports::supervisor::fake::FakeSupervisor;
 
-    fn wire(id: u64, paths: &[&str], cancelled: bool) -> folder_pick::ResultWire {
-        folder_pick::ResultWire {
+    fn wire(
+        id: u64,
+        paths: &[&str],
+        cancelled: bool,
+    ) -> adapters::driving::folder_pick::ResultWire {
+        adapters::driving::folder_pick::ResultWire {
             request_id: id,
             paths: paths.iter().map(|s| (*s).to_string()).collect(),
             cancelled,
@@ -372,7 +312,7 @@ mod handler_tests {
     #[test]
     fn sleeping_stops_the_session_before_marking_the_tab() {
         let sup = FakeSupervisor::new();
-        let host = surface_link::tests_support::FakeHost::linked(1, "세션1");
+        let host = application::surface_link::tests_support::FakeHost::linked(1, "세션1");
 
         let out = handle_sleep(&host, &sup, &json!({ "surface_id": 1 })).expect("sleep");
 
@@ -388,13 +328,13 @@ mod handler_tests {
     #[test]
     fn a_failed_sleep_does_not_mark_the_tab() {
         let sup = FakeSupervisor::failing("데몬 없음");
-        let host = surface_link::tests_support::FakeHost::linked(1, "세션1");
+        let host = application::surface_link::tests_support::FakeHost::linked(1, "세션1");
 
         let r = handle_sleep(&host, &sup, &json!({ "surface_id": 1 }));
 
         assert!(r.is_err(), "데몬이 없는데 성공했다");
         assert_eq!(
-            surface_link::attention_of(&host, 1).expect("조회"),
+            application::surface_link::attention_of(&host, 1).expect("조회"),
             None,
             "실패했는데 표시가 켜졌다 — 자원을 문 탭이 자는 것으로 보인다"
         );
@@ -408,7 +348,7 @@ mod handler_tests {
     fn a_start_that_cannot_link_rolls_the_new_session_back() {
         let sup = FakeSupervisor::new();
         // 잇기가 실패하는 호스트(쓰기를 거절한다).
-        let host = surface_link::tests_support::FakeHost::write_only_failure();
+        let host = application::surface_link::tests_support::FakeHost::write_only_failure();
 
         let r = handle_start(&host, &sup, &json!({ "surface_id": 1, "agent": "cc" }));
 
@@ -424,19 +364,22 @@ mod handler_tests {
     #[test]
     fn sync_keeps_a_done_mark_and_clears_a_sleep_mark() {
         let sup = FakeSupervisor::new();
-        let host = surface_link::tests_support::FakeHost::linked(1, "세션1");
-        surface_link::mark_done(&host, 1).expect("표시");
+        let host = application::surface_link::tests_support::FakeHost::linked(1, "세션1");
+        application::surface_link::mark_done(&host, 1).expect("표시");
         handle_sync(&host, &sup, &mut Default::default()).expect("sync");
         assert_eq!(
-            surface_link::attention_of(&host, 1)
+            application::surface_link::attention_of(&host, 1)
                 .expect("조회")
                 .as_deref(),
             Some("completion"),
             "깨어 있는 세션의 완료 표시를 지웠다"
         );
-        surface_link::mark_reclaimed(&host, 1).expect("표시");
+        application::surface_link::mark_reclaimed(&host, 1).expect("표시");
         let out = handle_sync(&host, &sup, &mut Default::default()).expect("sync");
-        assert_eq!(surface_link::attention_of(&host, 1).expect("조회"), None);
+        assert_eq!(
+            application::surface_link::attention_of(&host, 1).expect("조회"),
+            None
+        );
         assert_eq!(out["cleared"], json!([1]));
     }
 
@@ -464,7 +407,7 @@ mod handler_tests {
     #[test]
     fn a_tab_started_session_asks_for_prompts() {
         let sup = FakeSupervisor::new();
-        let host = surface_link::tests_support::FakeHost::new();
+        let host = application::surface_link::tests_support::FakeHost::new();
         // 결과는 보지 않는다 — 이 시험이 재는 것은 spawn 에 실린 칸이고, 잇기의 성패는 다른 시험 몫이다.
         let _ = handle_start(&host, &sup, &json!({ "surface_id": 1, "agent": "cc" }));
         assert!(
@@ -478,17 +421,19 @@ mod handler_tests {
     fn sync_marks_a_sleeping_session_once() {
         let sup = FakeSupervisor::new();
         *sup.state.borrow_mut() = "stopped".into();
-        let host = surface_link::tests_support::FakeHost::linked(1, "세션1");
+        let host = application::surface_link::tests_support::FakeHost::linked(1, "세션1");
         let mut marked = std::collections::BTreeSet::new();
         handle_sync(&host, &sup, &mut marked).expect("sync");
         assert_eq!(
-            surface_link::attention_of(&host, 1).unwrap().as_deref(),
+            application::surface_link::attention_of(&host, 1)
+                .unwrap()
+                .as_deref(),
             Some("needs_input")
         );
-        surface_link::clear_reclaimed(&host, 1).expect("사용자가 읽었다");
+        application::surface_link::clear_reclaimed(&host, 1).expect("사용자가 읽었다");
         handle_sync(&host, &sup, &mut marked).expect("sync");
         assert_eq!(
-            surface_link::attention_of(&host, 1).unwrap(),
+            application::surface_link::attention_of(&host, 1).unwrap(),
             None,
             "읽은 표시를 되살렸다"
         );
@@ -497,7 +442,9 @@ mod handler_tests {
         *sup.state.borrow_mut() = "stopped".into();
         handle_sync(&host, &sup, &mut marked).expect("sync");
         assert_eq!(
-            surface_link::attention_of(&host, 1).unwrap().as_deref(),
+            application::surface_link::attention_of(&host, 1)
+                .unwrap()
+                .as_deref(),
             Some("needs_input"),
             "다시 잠들었는데 안 켰다"
         );
@@ -507,12 +454,12 @@ mod handler_tests {
     #[test]
     fn sync_keeps_the_mark_of_a_session_waiting_on_a_prompt() {
         let sup = FakeSupervisor::new();
-        let host = surface_link::tests_support::FakeHost::linked(1, "세션1");
+        let host = application::surface_link::tests_support::FakeHost::linked(1, "세션1");
         *sup.needs_input.borrow_mut() = Some(json!({ "request_id": "r", "kind": "permission" }));
-        surface_link::mark_reclaimed(&host, 1).expect("표시");
+        application::surface_link::mark_reclaimed(&host, 1).expect("표시");
         handle_sync(&host, &sup, &mut Default::default()).expect("sync");
         assert_eq!(
-            surface_link::attention_of(&host, 1)
+            application::surface_link::attention_of(&host, 1)
                 .expect("조회")
                 .as_deref(),
             Some("needs_input"),
@@ -524,7 +471,7 @@ mod handler_tests {
     #[test]
     fn status_carries_the_turn_state_at_the_top() {
         let sup = FakeSupervisor::new();
-        let host = surface_link::tests_support::FakeHost::linked(1, "세션1");
+        let host = application::surface_link::tests_support::FakeHost::linked(1, "세션1");
         let p = json!({ "surface_id": 1 });
         assert_eq!(
             handle_status(&host, &sup, &p).expect("status")["turn"],
@@ -547,17 +494,17 @@ mod handler_tests {
     #[test]
     fn tell_takes_the_text_either_way_but_not_twice() {
         assert_eq!(
-            request::tell_text(&json!({ "message": "가" })).expect("위치"),
+            application::request::tell_text(&json!({ "message": "가" })).expect("위치"),
             "가"
         );
         assert_eq!(
-            request::tell_text(&json!({ "text": "나" })).expect("플래그"),
+            application::request::tell_text(&json!({ "text": "나" })).expect("플래그"),
             "나"
         );
-        let twice =
-            request::tell_text(&json!({ "message": "가", "text": "나" })).expect_err("둘 다");
+        let twice = application::request::tell_text(&json!({ "message": "가", "text": "나" }))
+            .expect_err("둘 다");
         assert!(twice.to_string().contains("--text"), "{twice}");
-        let none = request::tell_text(&json!({ "text": "" })).expect_err("없음");
+        let none = application::request::tell_text(&json!({ "text": "" })).expect_err("없음");
         assert!(
             none.to_string().contains("agent-session tell"),
             "사용법이 없다: {}",
@@ -569,11 +516,11 @@ mod handler_tests {
     #[test]
     fn telling_a_deleted_session_names_the_stale_link() {
         let mut sup = FakeSupervisor::new();
-        sup.fail = Some(supervisor::ClientError::Daemon {
+        sup.fail = Some(ports::supervisor::ClientError::Daemon {
             kind: "not_found".into(),
             detail: "그런 세션이 없다".into(),
         });
-        let host = surface_link::tests_support::FakeHost::linked(7, "지운세션");
+        let host = application::surface_link::tests_support::FakeHost::linked(7, "지운세션");
         let e = handle_tell(&host, &sup, &json!({ "surface_id": 7, "text": "안녕" }))
             .expect_err("지워진 세션");
         let m = e.message;
@@ -590,13 +537,13 @@ mod handler_tests {
     #[test]
     fn telling_keeps_a_done_mark() {
         let sup = FakeSupervisor::new();
-        let host = surface_link::tests_support::FakeHost::linked(1, "세션1");
-        surface_link::mark_done(&host, 1).expect("표시");
+        let host = application::surface_link::tests_support::FakeHost::linked(1, "세션1");
+        application::surface_link::mark_done(&host, 1).expect("표시");
         let out =
             handle_tell(&host, &sup, &json!({ "surface_id": 1, "text": "안녕" })).expect("tell");
         assert_eq!(out["cleared"], false);
         assert_eq!(
-            surface_link::attention_of(&host, 1)
+            application::surface_link::attention_of(&host, 1)
                 .expect("조회")
                 .as_deref(),
             Some("completion")
@@ -607,15 +554,15 @@ mod handler_tests {
     #[test]
     fn telling_clears_the_sleep_mark() {
         let sup = FakeSupervisor::new();
-        let host = surface_link::tests_support::FakeHost::linked(1, "세션1");
-        surface_link::mark_reclaimed(&host, 1).expect("표시");
+        let host = application::surface_link::tests_support::FakeHost::linked(1, "세션1");
+        application::surface_link::mark_reclaimed(&host, 1).expect("표시");
 
         let out =
             handle_tell(&host, &sup, &json!({ "surface_id": 1, "text": "안녕" })).expect("tell");
 
         assert_eq!(out["cleared"], true);
         assert_eq!(
-            surface_link::attention_of(&host, 1).expect("조회"),
+            application::surface_link::attention_of(&host, 1).expect("조회"),
             None,
             "턴이 돌았는데 표시가 남았다"
         );
@@ -628,7 +575,7 @@ mod handler_tests {
     #[test]
     fn reading_output_asks_the_session_tied_to_this_surface() {
         let sup = FakeSupervisor::new();
-        let host = surface_link::tests_support::FakeHost::linked(1, "세션1");
+        let host = application::surface_link::tests_support::FakeHost::linked(1, "세션1");
 
         let out =
             handle_output(&host, &sup, &json!({ "surface_id": 1, "lines": 5 })).expect("output");
@@ -641,7 +588,7 @@ mod handler_tests {
     #[test]
     fn reading_output_on_an_unlinked_surface_is_an_error() {
         let sup = FakeSupervisor::new();
-        let host = surface_link::tests_support::FakeHost::new();
+        let host = application::surface_link::tests_support::FakeHost::new();
 
         let r = handle_output(&host, &sup, &json!({ "surface_id": 1 }));
 
@@ -663,12 +610,12 @@ mod handler_tests {
     #[test]
     fn a_session_another_tab_holds_is_shown_but_not_offered() {
         let rows = vec![
-            supervisor::SessionRow::for_test("free-1", "running", Some("cc")),
-            supervisor::SessionRow::for_test("taken-2", "running", Some("cc")),
+            ports::supervisor::SessionRow::for_test("free-1", "running", Some("cc")),
+            ports::supervisor::SessionRow::for_test("taken-2", "running", Some("cc")),
         ];
         let taken = [("taken-2".to_string(), 7u32)].into_iter().collect();
 
-        let (agents, all) = session_resolve::pick_for_form(&rows, &taken);
+        let (agents, all) = application::session_resolve::pick_for_form(&rows, &taken);
 
         // **둘 다 보인다** — 빼면 "어디 갔지" 가 된다.
         assert_eq!(all.len(), 2, "물린 세션이 목록에서 사라졌다");
@@ -696,8 +643,8 @@ mod handler_tests {
     #[test]
     fn the_form_can_start_a_session_and_tie_it_to_the_tab() {
         let sup = FakeSupervisor::new();
-        let host =
-            surface_link::tests_support::FakeHost::new().with_surfaces(vec![json!({ "id": 1 })]);
+        let host = application::surface_link::tests_support::FakeHost::new()
+            .with_surfaces(vec![json!({ "id": 1 })]);
 
         let p = crate::test_support::TestPlugin::default();
         let got = p.start_session_for(
@@ -716,7 +663,9 @@ mod handler_tests {
         );
         // 그리고 **탭에 이어져야** 한다 — 안 이으면 아무도 못 찾는다.
         assert_eq!(
-            surface_link::session_of_surface(&host, 1).ok().as_deref(),
+            application::surface_link::session_of_surface(&host, 1)
+                .ok()
+                .as_deref(),
             Some("새세션"),
             "띄우기만 하고 안 이었다"
         );
@@ -776,7 +725,7 @@ mod snapshot_wiring_tests {
             !code.iter().any(|l| l.contains("dashboard::snapshot()")),
             "늘 빈 객체를 내던 옛 스냅샷으로 되돌아갔다"
         );
-        // 상태줄 값은 스냅샷이 아니라 meta 로 저장 · 복원한다 — 짝이다(`surface_link::USAGE_META_KEY`).
+        // 상태줄 값은 스냅샷이 아니라 meta 로 저장 · 복원한다 — 짝이다(`application::surface_link::USAGE_META_KEY`).
         assert!(
             code.iter().any(|l| l.contains("surface_link::load_usage(")),
             "복원이 상태줄 값을 안 읽는다"
@@ -796,8 +745,8 @@ mod user_scenarios {
     //! 여기서는 **데몬도 호스트도 가짜**다. 실물 GUI 없이 도는 것이 목적이다.
 
     use super::*;
-    use crate::supervisor::fake::FakeSupervisor;
-    use surface_link::tests_support::FakeHost;
+    use crate::ports::supervisor::fake::FakeSupervisor;
+    use application::surface_link::tests_support::FakeHost;
 
     /// 폼이 내는 URL 을 **브라우저가 하듯** 되돌린다.
     ///
@@ -826,12 +775,13 @@ mod user_scenarios {
         let host = FakeHost::new();
 
         // 1) 이어진 것이 없으니 **시작 폼**이 나온다.
-        let form = view::render_start(&[], &[], &[], "", None);
+        let form = adapters::driving::view::render_start(&[], &[], &[], "", None);
         assert!(form.contains("에이전트 세션 시작"), "시작 폼이 아니다");
 
         // 2) agent 를 골라 제출한다 — 폼이 내는 URL 을 그대로 판다.
         let url = "about:blank?a=cc&agent-start=1";
-        let form = crate::url::parse_start(url).expect("시작 요청으로 안 읽혔다");
+        let form =
+            crate::adapters::driving::url::parse_start(url).expect("시작 요청으로 안 읽혔다");
         assert_eq!(form.agent, "cc");
         assert!(form.cwd.is_none(), "안 준 cwd 가 생겼다");
 
@@ -842,7 +792,7 @@ mod user_scenarios {
             .expect("세션이 안 떴다")
             .id;
         assert_eq!(
-            surface_link::session_of_surface(&host, 7).ok(),
+            application::surface_link::session_of_surface(&host, 7).ok(),
             Some(sid.clone()),
             "띄웠는데 탭에 안 이어졌다"
         );
@@ -867,7 +817,7 @@ mod user_scenarios {
     fn sending_one_message_reloads_the_document_only_once() {
         let host = FakeHost::new();
         let sup = FakeSupervisor::new();
-        let mut convo = crate::convo::Convo {
+        let mut convo = crate::domain::convo::Convo {
             session_id: Some("s1".into()),
             ..Default::default()
         };
@@ -875,7 +825,13 @@ mod user_scenarios {
         let before = host.set_url_calls();
         // 보내기 경로가 하는 일 그대로 — 보내고, 결과를 싣는다.
         crate::test_support::send(&sup, &mut convo, "hi");
-        session_surface::push(&host, &local::LocalSupervisor::new(), 7, &convo, false);
+        application::session_surface::push(
+            &host,
+            &adapters::driven::local::LocalSupervisor::new(),
+            7,
+            &convo,
+            false,
+        );
 
         assert_eq!(
             host.set_url_calls() - before,
@@ -892,7 +848,7 @@ mod user_scenarios {
     #[test]
     fn a_user_attaches_this_tab_to_a_session_that_is_already_running() {
         let host = FakeHost::new();
-        let att = crate::convo::Attachable {
+        let att = crate::domain::convo::Attachable {
             id: "aaaaaaaa-1111".into(),
             agent: "cc".into(),
             state: "running".into(),
@@ -904,7 +860,8 @@ mod user_scenarios {
             agent_session_name: None,
             remaining: Default::default(),
         };
-        let form = view::render_start(&[], std::slice::from_ref(&att), &[], "", None);
+        let form =
+            adapters::driving::view::render_start(&[], std::slice::from_ref(&att), &[], "", None);
 
         // 목록에 그 세션이 보이고, 누르면 **붙기 요청**이 된다.
         assert!(form.contains("aaaaaaaa"), "세션이 목록에 없다");
@@ -916,22 +873,22 @@ mod user_scenarios {
         // 제목과 표 사이에 생긴 새로고침·정리 단추를 먼저 집는다
         // (2026-10-02 에 실제로 그랬다).
         let url = href_from(&form, r##"href="#s=aaaaaaaa"##);
-        let id = crate::url::parse_attach(&url).expect("붙기로 안 읽혔다");
+        let id = crate::adapters::driving::url::parse_attach(&url).expect("붙기로 안 읽혔다");
         assert_eq!(id, att.id);
 
         // 붙기는 **시작이 아니다.** 이 단언이 없으면 두 표식이 같은 값이
         // 돼도 시나리오가 통과한다 — 폼과 파서가 같은 상수를 쓰므로
         // 자기들끼리는 계속 맞기 때문이다(변이로 드러났다).
         assert_eq!(
-            crate::url::parse_start(&url),
+            crate::adapters::driving::url::parse_start(&url),
             None,
             "붙기 요청이 새 세션을 띄운다 — 도는 세션이 둘로 늘어난다"
         );
 
         // 붙이면 그 탭이 그 세션을 든다.
-        surface_link::link(&host, 9, &id).expect("잇기 실패");
+        application::surface_link::link(&host, 9, &id).expect("잇기 실패");
         assert_eq!(
-            surface_link::session_of_surface(&host, 9).ok(),
+            application::surface_link::session_of_surface(&host, 9).ok(),
             Some(id),
             "붙였는데 안 이어졌다"
         );
@@ -940,15 +897,19 @@ mod user_scenarios {
     /// 시나리오 3 — **작업 폴더를 고른다**: 찾기 단추 → 피커 → 칸에 실린다.
     #[test]
     fn a_user_picks_a_working_folder_and_it_lands_in_the_field() {
-        let form = view::render_start(&[], &[], &[], "", None);
+        let form = adapters::driving::view::render_start(&[], &[], &[], "", None);
         let url = href_from(&form, r##"class="with-btn""##);
 
         // 찾기는 **시작이 아니다** — 눌러도 세션이 안 뜬다.
         assert_eq!(
-            crate::url::parse_browse(&url),
-            Some(crate::convo::PickField::Start)
+            crate::adapters::driving::url::parse_browse(&url),
+            Some(crate::domain::convo::PickField::Start)
         );
-        assert_eq!(crate::url::parse_start(&url), None, "찾기가 세션을 띄웠다");
+        assert_eq!(
+            crate::adapters::driving::url::parse_start(&url),
+            None,
+            "찾기가 세션을 띄웠다"
+        );
         // 표식 자체가 시작과 **달라야** 한다. 위 단언만으로는 부족하다 —
         // 찾기 URL 에는 agent(`a=`)가 없어 표식이 겹쳐도 parse_start 가
         // 우연히 None 을 낸다(변이로 드러났다).
@@ -959,17 +920,17 @@ mod user_scenarios {
 
         // 피커가 고른 파일의 **부모 폴더**가 작업 디렉토리다.
         let mut pending = std::collections::HashMap::from([(42u64, 7u32)]);
-        let wire = folder_pick::ResultWire {
+        let wire = adapters::driving::folder_pick::ResultWire {
             request_id: 42,
             paths: vec!["/w/proj/README.md".into()],
             cancelled: false,
         };
-        let (sid, dir) =
-            crate::plugin::resolve_pick(&mut pending, &wire).expect("폴더가 안 정해졌다");
+        let (sid, dir) = crate::adapters::driving::navigation::resolve_pick(&mut pending, &wire)
+            .expect("폴더가 안 정해졌다");
         assert_eq!((sid, dir.as_str()), (7, "/w/proj"));
 
         // 그 값이 **다시 그린 폼의 칸에** 실린다.
-        let again = view::render_start(&[], &[], &[], &dir, None);
+        let again = adapters::driving::view::render_start(&[], &[], &[], &dir, None);
         assert!(
             again.contains(r##"value="/w/proj""##),
             "고른 폴더가 칸에 안 실렸다"
@@ -985,8 +946,8 @@ mod user_scenarios {
         let host = FakeHost::linked(3, "sess-keep");
 
         // 저장 — 이어진 세션이 스냅샷에 실린다.
-        let linked = surface_link::session_of_surface(&host, 3).ok();
-        let snap = crate::convo::snapshot_of(linked.as_deref());
+        let linked = application::surface_link::session_of_surface(&host, 3).ok();
+        let snap = crate::domain::convo::snapshot_of(linked.as_deref());
         assert_eq!(snap["session_id"], "sess-keep", "세션이 스냅샷에 안 실렸다");
 
         // 복원 — 호스트가 돌려준 `data` 를 그대로 읽으면 그 세션이 나온다.
@@ -1010,7 +971,7 @@ mod user_scenarios {
 
         assert!(got.is_err(), "데몬이 없는데 세션 id 를 냈다");
         assert_eq!(
-            surface_link::session_of_surface(&host, 7).ok(),
+            application::surface_link::session_of_surface(&host, 7).ok(),
             None,
             "실패했는데 탭에 뭔가 이어졌다"
         );
@@ -1029,8 +990,8 @@ mod failure_layers {
     //! | 피커 | 취소·빈 결과 | 쳐 둔 값이 **안 지워진다** |
 
     use super::*;
-    use crate::supervisor::fake::FakeSupervisor;
-    use surface_link::tests_support::FakeHost;
+    use crate::ports::supervisor::fake::FakeSupervisor;
+    use application::surface_link::tests_support::FakeHost;
 
     /// 데몬 층 — 죽어 있으면 **세션도 잇기도 없다**.
     #[test]
@@ -1068,10 +1029,16 @@ mod failure_layers {
     /// 폼 층 — agent 가 없으면 **시작 요청이 아니다**.
     #[test]
     fn a_form_without_an_agent_is_not_a_start_request() {
-        assert_eq!(crate::url::parse_start("x?agent-start=1"), None);
-        assert_eq!(crate::url::parse_start("x?a=&agent-start=1"), None);
         assert_eq!(
-            crate::url::parse_start("x?a=%20%20&agent-start=1"),
+            crate::adapters::driving::url::parse_start("x?agent-start=1"),
+            None
+        );
+        assert_eq!(
+            crate::adapters::driving::url::parse_start("x?a=&agent-start=1"),
+            None
+        );
+        assert_eq!(
+            crate::adapters::driving::url::parse_start("x?a=%20%20&agent-start=1"),
             None,
             "공백만 들어왔다"
         );
@@ -1090,13 +1057,13 @@ mod failure_layers {
             (vec!["bare.txt"], false, "폴더도 부모도 아닌 경로"),
         ] {
             let mut pending = std::collections::HashMap::from([(1u64, 9u32)]);
-            let w = folder_pick::ResultWire {
+            let w = adapters::driving::folder_pick::ResultWire {
                 request_id: 1,
                 paths: paths.iter().map(|s| (*s).to_string()).collect(),
                 cancelled,
             };
             assert!(
-                crate::plugin::resolve_pick(&mut pending, &w).is_none(),
+                crate::adapters::driving::navigation::resolve_pick(&mut pending, &w).is_none(),
                 "{what} 인데 폴더를 정했다"
             );
             // 표는 비워야 한다 — 안 그러면 그 요청이 영영 남는다.
@@ -1129,7 +1096,7 @@ mod start_failure_tests {
         // 시작 흐름은 `start.rs` 에 있다 — 앞에 붙여 아래 `split` 이 그 파일을 자르지 않게 한다.
         let src = &format!(
             "{}{}",
-            include_str!("start.rs"),
+            include_str!("application/start.rs"),
             crate::test_support::wiring_source()
         );
         let prod = src.split("mod start_failure_tests").next().unwrap_or(src);
@@ -1159,7 +1126,7 @@ mod start_form_wiring_tests {
         // 시작 흐름은 `start.rs` 에 있다 — 앞에 붙여 아래 `split` 이 그 파일을 자르지 않게 한다.
         let src = &format!(
             "{}{}",
-            include_str!("start.rs"),
+            include_str!("application/start.rs"),
             crate::test_support::wiring_source()
         );
         let prod = src
@@ -1268,7 +1235,7 @@ mod send_worker_tests {
 
 #[cfg(test)]
 mod brief_tests {
-    use super::*;
+    use crate::application::start::session_brief;
 
     /// **세 가지를 다 담는다** — surface·세션·agent.
     ///
@@ -1287,7 +1254,7 @@ mod brief_tests {
     #[test]
     fn a_missing_cwd_leaves_no_empty_line() {
         let b = session_brief(7, "sess-abc", "cc", None);
-        let label = crate::i18n::t1("sup.brief.cwd", "");
+        let label = crate::domain::i18n::t1("sup.brief.cwd", "");
         assert!(!b.contains(label.trim_end()), "없는 폴더를 적었다:\n{b}");
     }
 
@@ -1318,7 +1285,7 @@ mod brief_tests {
         // 시작 흐름은 `start.rs` 에 있다 — 앞에 붙여 아래 `split` 이 그 파일을 자르지 않게 한다.
         let src = &format!(
             "{}{}",
-            include_str!("start.rs"),
+            include_str!("application/start.rs"),
             crate::test_support::wiring_source()
         );
         let prod = src.split("mod brief_tests").next().unwrap_or(src);
@@ -1441,7 +1408,7 @@ mod delete_wiring_tests {
             "IPC 라우팅이 없다 — 핸들러가 있어도 부를 수 없다"
         );
         assert!(
-            include_str!("ipc.rs")
+            include_str!("adapters/driving/ipc.rs")
                 .lines()
                 .filter(|l| !l.trim_start().starts_with("//"))
                 .any(|l| l.contains("sup.delete(")),
@@ -1496,7 +1463,7 @@ mod delete_wiring_tests {
     /// 호출돼야 한다.
     #[test]
     fn a_bulk_delete_keeps_going_after_a_failure() {
-        use crate::supervisor::fake::FakeSupervisor;
+        use crate::ports::supervisor::fake::FakeSupervisor;
         let sup = FakeSupervisor::new();
         sup.fail_delete_for("b");
         let ids = vec!["a".to_string(), "b".to_string(), "c".to_string()];
@@ -1513,7 +1480,7 @@ mod delete_wiring_tests {
     /// 빈 `session_id` 는 **요청 결함**이지 대상 없음이 아니다.
     #[test]
     fn an_empty_session_id_is_refused_before_the_daemon_sees_it() {
-        use crate::supervisor::fake::FakeSupervisor;
+        use crate::ports::supervisor::fake::FakeSupervisor;
         let sup = FakeSupervisor::default();
         for bad in [
             serde_json::json!({}),
@@ -1534,12 +1501,13 @@ mod delete_wiring_tests {
 mod adopt_tests {
     //! 시작 화면의 세션 id 칸(이어받기) — 기록 대조와 작업 폴더.
     use super::*;
-    use crate::supervisor::fake::FakeSupervisor;
+    use crate::ports::supervisor::fake::FakeSupervisor;
 
     const CONVO: &str = "6d1d8650-fea4-4b93-8291-a73ba3b23d8b";
 
-    fn host() -> surface_link::tests_support::FakeHost {
-        surface_link::tests_support::FakeHost::new().with_surfaces(vec![json!({ "id": 1 })])
+    fn host() -> application::surface_link::tests_support::FakeHost {
+        application::surface_link::tests_support::FakeHost::new()
+            .with_surfaces(vec![json!({ "id": 1 })])
     }
 
     fn row(id: &str, state: &str, resumable: bool) -> Value {
@@ -1567,7 +1535,9 @@ mod adopt_tests {
 
         assert_eq!(got.map(|s| s.id).as_deref(), Ok("f2e706b0"));
         assert_eq!(
-            surface_link::session_of_surface(&host, 1).ok().as_deref(),
+            application::surface_link::session_of_surface(&host, 1)
+                .ok()
+                .as_deref(),
             Some("f2e706b0"),
             "기존 기록을 탭에 안 이었다"
         );
@@ -1598,7 +1568,9 @@ mod adopt_tests {
 
         assert_eq!(got.map(|s| s.id).as_deref(), Ok("f2e706b0"));
         assert_eq!(
-            surface_link::session_of_surface(&host, 1).ok().as_deref(),
+            application::surface_link::session_of_surface(&host, 1)
+                .ok()
+                .as_deref(),
             Some("f2e706b0"),
             "연결된 기록을 탭에 안 이었다"
         );
@@ -1614,7 +1586,7 @@ mod adopt_tests {
     fn a_reused_record_is_not_stopped_when_tying_fails() {
         let sup = FakeSupervisor::new();
         sup.rows.borrow_mut().push(row("f2e706b0", "stopped", true));
-        let host = surface_link::tests_support::FakeHost::write_only_failure();
+        let host = application::surface_link::tests_support::FakeHost::write_only_failure();
 
         let got = crate::test_support::TestPlugin::default().start_session_for(
             &host,
@@ -1638,7 +1610,7 @@ mod adopt_tests {
     fn a_session_the_daemon_reused_is_not_stopped_when_tying_fails() {
         let sup = FakeSupervisor::new();
         sup.spawn_reused.set(true);
-        let host = surface_link::tests_support::FakeHost::write_only_failure();
+        let host = application::surface_link::tests_support::FakeHost::write_only_failure();
 
         let got = crate::test_support::TestPlugin::default().start_session_for(
             &host,
@@ -1710,7 +1682,7 @@ mod adopt_tests {
         let mut p = crate::test_support::TestPlugin::default();
         p.convos.insert(
             1,
-            crate::convo::Convo {
+            crate::domain::convo::Convo {
                 session_id: Some("f2e706b0".into()),
                 ..Default::default()
             },

@@ -1,14 +1,16 @@
 //! 시험이 함께 쓰는 plugin 도구 — 가짜 호스트를 든 plugin 과, 배선 시험이 읽는 제품 소스.
 
-use crate::plugin::SupervisorPlugin;
+use crate::application::plugin::SupervisorPlugin;
 
 /// 시험이 쓰는 plugin — 워커로 옮길 수 있는 가짜 호스트와, 표를 처음 쓸 때 여는 실물 데몬 핸들.
-pub(crate) type TestPlugin =
-    SupervisorPlugin<crate::surface_link::tests_support::SharedHost, crate::local::LocalSupervisor>;
+pub(crate) type TestPlugin = SupervisorPlugin<
+    crate::application::surface_link::tests_support::SharedHost,
+    crate::adapters::driven::local::LocalSupervisor,
+>;
 
 impl Default for TestPlugin {
     fn default() -> Self {
-        Self::new(crate::local::LocalSupervisor::new())
+        Self::new(crate::adapters::driven::local::LocalSupervisor::new())
     }
 }
 
@@ -34,10 +36,10 @@ pub(crate) fn wiring_source() -> &'static str {
     SRC.get_or_init(|| {
         [
             include_str!("main.rs"),
-            include_str!("plugin.rs"),
-            include_str!("navigation.rs"),
-            include_str!("turn_done.rs"),
-            include_str!("ipc.rs"),
+            include_str!("application/plugin.rs"),
+            include_str!("adapters/driving/navigation.rs"),
+            include_str!("application/turn_done.rs"),
+            include_str!("adapters/driving/ipc.rs"),
         ]
         .iter()
         // 남은 표지(시험 전용 선언 · `use`)는 지운다 — 배선 시험이 표지에서 자르면 그 뒤가 빠진다.
@@ -58,25 +60,25 @@ pub(crate) fn wiring_source() -> &'static str {
 ///
 /// 남기는 이유: `begin_turn` → 왕복 → `finish_turn` 이 **한 줄로** 맞물리는지
 /// 보는 자리가 있어야 한다. 워커 경로는 스레드라 시험이 그 순서를 못 본다.
-pub(crate) fn send<S: crate::supervisor::Supervisor>(
+pub(crate) fn send<S: crate::ports::supervisor::Supervisor>(
     sup: &S,
-    convo: &mut crate::convo::Convo,
+    convo: &mut crate::domain::convo::Convo,
     text: &str,
 ) {
     let Some(session) = convo.session_id.clone() else {
-        convo.turns.push(crate::convo::Turn {
+        convo.turns.push(crate::domain::convo::Turn {
             sent: text.to_string(),
             got: String::new(),
-            error: Some(crate::i18n::t("sup.err.tab_has_no_session")),
+            error: Some(crate::domain::i18n::t("sup.err.tab_has_no_session")),
             pending: false,
             at: None,
         });
         return;
     };
-    let at = crate::convo::begin_turn(convo, text);
+    let at = crate::domain::convo::begin_turn(convo, text);
     let got = sup
         .send_input(&session, text)
-        .map(|v| crate::convo::answer_of(&v))
+        .map(|v| crate::domain::convo::answer_of(&v))
         .map_err(|e| e.to_string());
-    crate::convo::finish_turn(convo, at, got);
+    crate::domain::convo::finish_turn(convo, at, got);
 }

@@ -7,12 +7,12 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::app_error::AppError;
-use crate::convo::Convo;
-use crate::convo::Turn;
-use crate::local::LocalSupervisor;
-use crate::plugin::SupervisorPlugin;
-use crate::surface_link::tests_support::SharedHost;
+use crate::adapters::driven::local::LocalSupervisor;
+use crate::application::app_error::AppError;
+use crate::application::plugin::SupervisorPlugin;
+use crate::application::surface_link::tests_support::SharedHost;
+use crate::domain::convo::Convo;
+use crate::domain::convo::Turn;
 
 type Plugin = SupervisorPlugin<SharedHost, LocalSupervisor>;
 
@@ -62,7 +62,7 @@ fn wait_invoked(host: &SharedHost, method: &str) -> Vec<Value> {
 fn a_due_retry_opens_a_turn_and_the_worker_reports_its_end() {
     let (mut p, host) = plugin("retry");
     let mut c = linked("s-retry");
-    c.retry.pending = Some(crate::retry_429::Pending {
+    c.retry.pending = Some(crate::domain::retry_429::Pending {
         text: "다시 보낼 말".into(),
         due: Instant::now() - Duration::from_secs(1),
     });
@@ -86,7 +86,7 @@ fn a_due_retry_opens_a_turn_and_the_worker_reports_its_end() {
 fn a_retry_that_is_not_due_stays_parked() {
     let (mut p, host) = plugin("retry-wait");
     let mut c = linked("s-wait");
-    c.retry.pending = Some(crate::retry_429::Pending {
+    c.retry.pending = Some(crate::domain::retry_429::Pending {
         text: "나중".into(),
         due: Instant::now() + Duration::from_secs(60),
     });
@@ -124,7 +124,7 @@ fn tell_later_without_a_host_says_so() {
     let got = rx.try_recv().expect("답을 미뤘다");
     assert_eq!(
         got.expect_err("호스트 없이 성공했다").to_string(),
-        crate::i18n::t("sup.err.worker_spawn")
+        crate::domain::i18n::t("sup.err.worker_spawn")
     );
 }
 
@@ -172,7 +172,8 @@ fn clear_done_empties_the_tab_or_keeps_it_with_the_reason() {
 /// compact 가 끝나면 진행을 거두고 다음 턴 끝에서 바닥값을 보게 한다. 실패면 사유를 남기고 멈춘다.
 #[test]
 fn sync_done_settles_the_compact_phase() {
-    use crate::sync_compact::{Mode, Phase};
+    use crate::application::sync_compact::Phase;
+    use crate::domain::sync_rules::Mode;
     let (mut p, _host) = plugin("sync");
     let mut c = linked("s-sync");
     c.sync.phase = Phase::Compacting { mode: Mode::Manual };

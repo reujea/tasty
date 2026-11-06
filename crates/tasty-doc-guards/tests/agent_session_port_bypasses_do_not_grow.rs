@@ -39,7 +39,7 @@ struct Rule {
 }
 
 const MAIN: &str = "crates/tasty-plugin-agent-session/src/main.rs";
-const IPC: &str = "crates/tasty-plugin-agent-session/src/ipc.rs";
+const IPC: &str = "crates/tasty-plugin-agent-session/src/adapters/driving/ipc.rs";
 
 /// 기준값은 2026-11-05 측정값이다. 줄면 그 값으로 낮춘다. 올리지 않는다.
 const RULES: &[Rule] = &[
@@ -190,7 +190,7 @@ fn port_bypasses_stay_at_the_baseline() {
 }
 
 /// 데몬 핸들 실물이 정의된 파일 — `Default` 를 갖지 않는지 본다.
-const LOCAL: &str = "crates/tasty-plugin-agent-session/src/local.rs";
+const LOCAL: &str = "crates/tasty-plugin-agent-session/src/adapters/driven/local.rs";
 
 /// 한 파일의 제품 코드에서 `LocalSupervisor` 에 `Default` 를 주는 자리(줄 번호, 원문).
 ///
