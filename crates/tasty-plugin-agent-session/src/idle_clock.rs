@@ -15,7 +15,7 @@ use std::time::Instant;
 use serde_json::{Value, json};
 
 use crate::agents::CacheTtl;
-use crate::session_surface::Convo;
+use crate::convo::Convo;
 use crate::surface_link::SendHost;
 use crate::sync_compact::{Knobs, cache_ttl, idle_wait, rest_since};
 

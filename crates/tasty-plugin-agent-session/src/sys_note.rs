@@ -8,7 +8,7 @@
 //! 자리를 그만큼 당기고([`shift`]), 대화를 비우면 함께 지운다(`clear::reset`). 플러그인이 다시 뜨면
 //! 대화 기록(jsonl)에서 턴을 다시 채우는데 시스템 줄은 거기서 오지 않는다 — 메모리에만 있다.
 
-use crate::session_surface::Convo;
+use crate::convo::Convo;
 use crate::sync_compact::Mode;
 
 /// 시스템 줄 하나.
@@ -94,7 +94,7 @@ pub fn message(c: &Convo, i: usize) -> Option<serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session_surface::Turn;
+    use crate::convo::Turn;
 
     fn turn() -> Turn {
         Turn {

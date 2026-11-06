@@ -16,7 +16,7 @@
 
 use serde_json::{Value, json};
 
-use crate::session_surface::Convo;
+use crate::convo::Convo;
 use crate::surface_link::HostCall;
 use crate::sync_compact::Mode;
 

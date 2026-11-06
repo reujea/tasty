@@ -242,8 +242,8 @@ mod tests {
             body.contains("commands::shown_answer("),
             "턴 끝이 커맨드 답을 안 거친다"
         );
-        let page = crate::session_surface::render(
-            &crate::session_surface::Convo {
+        let page = crate::view::render(
+            &crate::convo::Convo {
                 session_id: Some("s".into()),
                 ..Default::default()
             },

@@ -37,9 +37,9 @@ use tasty_plugin_agent_common::tail::{TailPoll, TailState};
 use serde_json::Value;
 
 use crate::agent_log::{BgTasks, MainLog, Steps};
-use crate::session_surface::Convo;
+use crate::convo::Convo;
 #[cfg(test)]
-use crate::session_surface::escape;
+use crate::html::escape;
 use crate::supervisor::Supervisor;
 use crate::surface_link::SendHost;
 
@@ -197,9 +197,9 @@ pub enum Click {
 
 /// **하위 에이전트 링크를 눌렀나.**
 pub fn parse(url: &str) -> Option<Click> {
-    let q = crate::session_surface::query_of(url)?;
+    let q = crate::url::query_of(url)?;
     let fields: Vec<&str> = q.split('&').collect();
-    let has = |m| crate::session_surface::has_mark(&fields, m);
+    let has = |m| crate::url::has_mark(&fields, m);
     if has(RELOAD_MARK) {
         Some(Click::Reload)
     } else if has(CLOSE_MARK) {
@@ -443,7 +443,7 @@ fn elapsed(secs: i64) -> String {
     }
 }
 
-/// 패널 모양 — 문서에 한 번 싣는다(`session_surface::render`).
+/// 패널 모양 — 문서에 한 번 싣는다(`view::render`).
 ///
 /// 패널은 창 오른쪽에 붙고, 열려 있는 동안 본문이 그 너비만큼 비켜선다 — 덮으면 대화의 오른쪽
 /// 끝과 입력칸이 가린다. 좁은 창에서는 본문을 너무 깎지 않게 너비를 창의 40% 로 묶는다.
@@ -849,7 +849,7 @@ pub fn click<H: crate::surface_link::HostCall, S: Supervisor>(
 pub fn refresh_due<H: crate::surface_link::HostCall, S: Supervisor>(
     host: &H,
     sup: &S,
-    convos: &mut crate::session_surface::Convos,
+    convos: &mut crate::convo::Convos,
     now: Instant,
 ) {
     for (&sid, c) in convos.iter_mut() {
@@ -868,7 +868,7 @@ pub fn refresh_due<H: crate::surface_link::HostCall, S: Supervisor>(
 pub fn by_ipc<H: crate::surface_link::HostCall, S: Supervisor>(
     host: &H,
     sup: &S,
-    convos: &mut crate::session_surface::Convos,
+    convos: &mut crate::convo::Convos,
     sid: u32,
 ) -> Option<Value> {
     let c = convos.get_mut(&sid)?;
@@ -1128,7 +1128,7 @@ mod tests {
     #[test]
     fn only_a_due_tab_whose_view_changed_is_patched() {
         let dir = scratch();
-        let mut convos = crate::session_surface::Convos::new();
+        let mut convos = crate::convo::Convos::new();
         for sid in [1, 2] {
             let mut c = Convo {
                 session_id: Some(format!("s{sid}")),
@@ -1422,7 +1422,7 @@ mod tests {
     #[test]
     fn a_background_task_line_is_patched_on_the_next_read() {
         let dir = scratch();
-        let mut convos = crate::session_surface::Convos::new();
+        let mut convos = crate::convo::Convos::new();
         let mut c = Convo {
             session_id: Some("s".into()),
             ..Convo::default()
@@ -1480,7 +1480,7 @@ mod tests {
         let main = crate::test_support::wiring_source();
         assert!(main.contains("subagents::parse(url)"));
         assert!(main.contains("subagents::click("));
-        let surface = include_str!("session_surface.rs");
+        let surface = include_str!("view.rs");
         let render = &surface[surface.find("fn render(").unwrap()..];
         assert!(include_str!("client.rs").contains("crate::subagents::state(c)"));
         assert!(render.contains("crate::subagents::STYLE"));

@@ -13,8 +13,7 @@
 //! 턴을 빈 답으로 닫고, 대화 기록 꼬리(`catch_up`)로 답을 채우게 한 뒤 대기열을 보낸다. 회수된 세션도 턴이
 //! 없으므로 같은 길로 바쁨이 풀린다 — 중지 단추가 듣지 않던 상태가 사라진다.
 
-use crate::session_surface::{self, Convo};
-use crate::surface_link::SendHost;
+use crate::convo::Convo;
 
 /// 이 주기의 판정을 반영하고, 닫을 때가 됐으면 `true`.
 ///
@@ -33,7 +32,7 @@ pub fn close(convo: &mut Convo) -> Vec<usize> {
     let ats = std::mem::take(&mut convo.overdue);
     for &at in &ats {
         convo.overdue.push(at);
-        session_surface::finish_turn(convo, at, Ok(String::new()));
+        crate::convo::finish_turn(convo, at, Ok(String::new()));
     }
     convo.overdue_idle_polls = 0;
     convo.catch_up_on_finish = true;
@@ -72,7 +71,7 @@ pub fn force_stop(convo: &mut Convo) -> Vec<usize> {
     for &at in &pending {
         // `finish_turn` 은 중지 표시가 있으면 실패를 "중지했다" 로 적는다 — 자리마다 다시 켠다.
         convo.stop_requested = true;
-        session_surface::finish_turn(convo, at, Err(String::new()));
+        crate::convo::finish_turn(convo, at, Err(String::new()));
     }
     convo.overdue.clear();
     convo.overdue_idle_polls = 0;
@@ -80,41 +79,10 @@ pub fn force_stop(convo: &mut Convo) -> Vec<usize> {
     pending
 }
 
-impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
-    crate::SupervisorPlugin<H, S>
-{
-    /// 활동 폴링마다 — 데몬은 끝났다는데 탭이 기다리는 overdue 턴을 닫는다.
-    pub(crate) fn close_stale_overdue(&mut self, host: &impl SendHost) {
-        let mut closed = Vec::new();
-        for (&sid, c) in self.convos.iter_mut() {
-            let active = self.activity.daemon_active(c);
-            if note_poll(c, active) {
-                closed.push((sid, close(c)));
-            }
-        }
-        let note = crate::i18n::t("sup.chat.overdue_recovered");
-        for (sid, ats) in closed {
-            tracing::info!(
-                "[agent_session] surface={sid}: 데몬은 턴이 끝났는데 탭이 기다리던 턴 {ats:?} 을 닫고 기록에서 답을 읽는다"
-            );
-            for at in ats {
-                session_surface::patch(
-                    host,
-                    sid,
-                    &session_surface::finish_msg(at, &Ok(note.clone())),
-                );
-            }
-            if let Some(c) = self.convos.get(&sid) {
-                self.activity.refresh_status(host, sid, c);
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session_surface::Turn;
+    use crate::convo::Turn;
 
     fn convo_overdue() -> Convo {
         let mut c = Convo {
@@ -168,7 +136,7 @@ mod tests {
         // U-B37-2 · U-B37-3
         let mut c = convo_overdue();
         assert!(
-            !session_surface::waits_for_own_turn(&c),
+            !crate::convo::waits_for_own_turn(&c),
             "overdue 턴만 남았으면 뒤에 시작하는 턴은 이 탭의 것이 아니다"
         );
         c.turns.push(Turn {
@@ -179,7 +147,7 @@ mod tests {
             error: None,
         });
         assert!(
-            session_surface::waits_for_own_turn(&c),
+            crate::convo::waits_for_own_turn(&c),
             "overdue 가 아닌 대기 턴은 그대로 이 탭의 것"
         );
     }

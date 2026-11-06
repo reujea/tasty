@@ -18,7 +18,7 @@
 
 use serde_json::{Value, json};
 
-use crate::session_surface::Convo;
+use crate::convo::Convo;
 use crate::surface_link::HostCall;
 
 /// 대화 탭의 claude 대화 id 를 남기는 surface meta 키 — 읽는 곳은 없다(사람과 진단용 표지).

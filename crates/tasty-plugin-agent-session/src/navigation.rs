@@ -73,17 +73,17 @@ impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
         }
 
         // 기존 세션에 붙기 — 새로 띄우지 않는다.
-        if let Some(id) = session_surface::parse_attach(url) {
+        if let Some(id) = crate::url::parse_attach(url) {
             self.attach_from_form(&host, sid, &id);
             return;
         }
 
         // 폴더 찾기 — host 피커를 연다. 답은 `on_event` 로 비동기로 온다.
-        if let Some(target) = session_surface::parse_browse(url) {
+        if let Some(target) = crate::url::parse_browse(url) {
             // 답을 어느 칸에 넣을지 기억한다 — 답에는 요청 id 만 온다. 연결 탭의 칸만 시작 폴더를 준다.
             let start = self.convos.get_mut(&sid).and_then(|c| {
                 c.pick_target = target;
-                (target == session_surface::PickField::Start && !c.cwd_pick.is_empty())
+                (target == crate::convo::PickField::Start && !c.cwd_pick.is_empty())
                     .then(|| c.cwd_pick.clone())
             });
             match host.call(
@@ -118,7 +118,7 @@ impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
         // 폴더 단추 — **시작하지 않는다.** 값만 받아 폼을 다시 그린다.
         // 이 갈래가 없으면 webview 는 폼에서 떠난 채 아무것도 안 그려
         // 빈 화면이 된다(같은 축을 `action=""` 로 한 번 밟았다).
-        if let Some(c) = session_surface::parse_cwd_pick(url) {
+        if let Some(c) = crate::url::parse_cwd_pick(url) {
             if let Some(convo) = self.convos.get_mut(&sid) {
                 convo.cwd_pick = c;
             }
@@ -138,7 +138,7 @@ impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
         // 데몬이 정본이고 이 화면은 열 때 받은 값을 들고 있다. 다른
         // 곳에서 세션이 생기거나 사라져도 **이 탭은 모른다** — 그때
         // 쓰는 단추다.
-        if session_surface::parse_refresh(url) {
+        if crate::url::parse_refresh(url) {
             self.refresh_attachable(sid);
             if let Some(c) = self.convos.get(&sid) {
                 session_surface::push(&host, &self.sup, sid, c, false);
@@ -146,7 +146,7 @@ impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
             return;
         }
 
-        if let Some((ids, confirmed)) = session_surface::parse_delete_many(url) {
+        if let Some((ids, confirmed)) = crate::url::parse_delete_many(url) {
             if !confirmed {
                 return;
             }
@@ -170,12 +170,12 @@ impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
         }
 
         // 시작 폼 — 세션이 없는 탭은 이 폼을 그린다.
-        if let Some(form) = session_surface::parse_start(url) {
+        if let Some(form) = crate::url::parse_start(url) {
             self.start_from_form(&host, sid, &form);
             return;
         }
 
-        let Some(text) = session_surface::parse_input(url) else {
+        let Some(text) = crate::url::parse_input(url) else {
             return;
         };
 
@@ -273,7 +273,7 @@ impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
         };
         // 연결 탭의 칸은 다시 그릴 때마다 되싣는다(`cwd_pick`). 관리 탭의 칸은 한 번만 싣는다 —
         // 남겨 두면 다음에 다시 그릴 때마다 사용자가 고친 값을 덮는다.
-        if c.pick_target == session_surface::PickField::Start {
+        if c.pick_target == crate::convo::PickField::Start {
             c.cwd_pick = dir;
             session_surface::push(&host, &self.sup, sid, c, false);
         } else {

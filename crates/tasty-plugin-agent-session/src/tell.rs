@@ -202,7 +202,7 @@ pub fn queued_behind_question(sid: u32, session: &str) -> Value {
 }
 
 /// 탭이 물음(권한 요청 · `AskUserQuestion`)에 답을 기다리는가 — 그동안 보낸 말은 물음을 풀지 못한다.
-pub fn waits_on_question(c: &crate::session_surface::Convo) -> bool {
+pub fn waits_on_question(c: &crate::convo::Convo) -> bool {
     c.needs_input.is_some() || c.hookless.ask.is_some()
 }
 
@@ -313,7 +313,7 @@ mod tests {
     /// 물음을 기다리는 탭 — 권한 요청(데몬 `needs_input`)도 `AskUserQuestion`(hookless)도 같은 축이다.
     #[test]
     fn a_tab_waiting_on_a_question_is_told_apart() {
-        let mut c = crate::session_surface::Convo::default();
+        let mut c = crate::convo::Convo::default();
         assert!(!waits_on_question(&c), "물음이 없는데 기다린다고 했다");
         c.hookless.ask = Some("tu1".into());
         assert!(waits_on_question(&c), "AskUserQuestion 대기를 놓쳤다");

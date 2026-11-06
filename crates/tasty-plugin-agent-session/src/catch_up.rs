@@ -18,7 +18,9 @@
 //! 꼬리를 바꾼다. 기록 쪽 답 글이 화면보다 짧으면 바꾸지 않는다 — 화면에 있는 글을 잃지 않는다.
 use serde_json::{Value, json};
 
-use crate::session_surface::{Convo, Convos, Turn};
+use crate::convo::Convo;
+use crate::convo::Convos;
+use crate::convo::Turn;
 use crate::surface_link::SendHost;
 use crate::turn_archive::Limits;
 
@@ -74,7 +76,7 @@ pub fn spawn<S: crate::supervisor::Supervisor + Send + 'static>(
             let params = json!({
                 "surface_id": surface_id,
                 "session": session,
-                "snapshot": crate::session_surface::snapshot_with_turns(Some(&session), &l.turns),
+                "snapshot": crate::convo::snapshot_with_turns(Some(&session), &l.turns),
             });
             if let Err(e) = host.self_invoke(METHOD, params) {
                 tracing::debug!("기록 꼬리를 넘기지 못했다(plugin 이 내려가는 중): {e}");
@@ -104,7 +106,7 @@ pub fn apply(convos: &mut Convos, params: &Value) -> Option<u32> {
     {
         return None;
     }
-    let hist = crate::session_surface::turns_from_snapshot(field("snapshot")?);
+    let hist = crate::convo::turns_from_snapshot(field("snapshot")?);
     let changed = merge_tail(&mut convo.turns, &hist);
     if changed {
         tracing::info!("[agent_session] surface={sid}: 빠진 답을 대화 기록 꼬리로 채웠다");
@@ -237,7 +239,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let snap = crate::session_surface::snapshot_with_turns(Some("s"), &[t("b", "B")]);
+        let snap = crate::convo::snapshot_with_turns(Some("s"), &[t("b", "B")]);
         let p = json!({ "surface_id": 3, "session": "s", "snapshot": snap });
         assert_eq!(apply(&mut convos, &p), None);
         convos.get_mut(&3).unwrap().turns[0].pending = false;

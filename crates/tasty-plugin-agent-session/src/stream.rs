@@ -40,7 +40,10 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
-use crate::session_surface::{self, Convo, Convos, Turn};
+use crate::convo::Convo;
+use crate::convo::Convos;
+use crate::convo::Turn;
+use crate::session_surface;
 use crate::surface_link::HostCall;
 use crate::surface_link::SendHost;
 
@@ -194,7 +197,7 @@ impl Streams {
             // 맥락 턴도 이 탭의 것이다 — 그 답을 "에이전트가 이어서" 로 붙이면 안 된다.
             let mut open = || Cur {
                 own: convo.own_turns.claim(std::time::Instant::now())
-                    || session_surface::waits_for_own_turn(convo)
+                    || crate::convo::waits_for_own_turn(convo)
                     || convo.briefing
                     || convo.clearing
                     || convo.sync.compacting(),
@@ -247,7 +250,7 @@ impl Streams {
                     // 그 답은 여기만 갖고 있다.
                     if done.own && !convo.overdue.is_empty() {
                         let got = answer_of_finished(&done, ev);
-                        if let Some(at) = session_surface::settle_overdue(convo, got.clone()) {
+                        if let Some(at) = crate::convo::settle_overdue(convo, got.clone()) {
                             tracing::info!(
                                 "[agent_session] surface={sid}: 상한을 넘긴 턴 {at} 의 답을 구독으로 받았다"
                             );
@@ -647,7 +650,7 @@ impl HostCall for RecordingHost {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session_surface::Convo;
+    use crate::convo::Convo;
 
     fn convos_with(session: &str, pending: bool) -> Convos {
         let mut turns = Vec::new();
@@ -685,7 +688,7 @@ mod tests {
             convos_with("s1", true),
         );
         feed(&mut s, &h, &mut c, json!({"phase":"started"}));
-        assert!(session_surface::mark_overdue(c.get_mut(&7).unwrap(), 0));
+        assert!(crate::convo::mark_overdue(c.get_mut(&7).unwrap(), 0));
         feed(&mut s, &h, &mut c, json!({"phase":"output","text":"late"}));
         let grown = feed(&mut s, &h, &mut c, json!({"phase":"finished","ok":true}));
         assert_eq!(grown, vec![7]);
@@ -713,7 +716,7 @@ mod tests {
             convos_with("s1", true),
         );
         feed(&mut s, &h, &mut c, json!({"phase":"started"}));
-        session_surface::mark_overdue(c.get_mut(&7).unwrap(), 0);
+        crate::convo::mark_overdue(c.get_mut(&7).unwrap(), 0);
         feed(
             &mut s,
             &h,
@@ -800,8 +803,8 @@ mod tests {
             convos_with("s1", false),
         );
         if let Some(cv) = c.get_mut(&7) {
-            let at = session_surface::begin_turn(cv, "q");
-            session_surface::finish_turn(cv, at, Ok("a".into()));
+            let at = crate::convo::begin_turn(cv, "q");
+            crate::convo::finish_turn(cv, at, Ok("a".into()));
         }
         feed(&mut s, &h, &mut c, json!({"phase":"started"}));
         feed(&mut s, &h, &mut c, json!({"phase":"output","text":"a"}));
@@ -1224,7 +1227,7 @@ mod tests {
 #[cfg(test)]
 mod hookless_finish_tests {
     use super::hook_of_finished;
-    use crate::session_surface::Convo;
+    use crate::convo::Convo;
     use serde_json::json;
 
     #[test]

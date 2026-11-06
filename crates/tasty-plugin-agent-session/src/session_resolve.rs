@@ -185,13 +185,13 @@ pub fn adopted_cwd(
 pub fn pick_for_form(
     rows: &[crate::supervisor::SessionRow],
     taken: &std::collections::BTreeMap<String, u32>,
-) -> (Vec<String>, Vec<crate::session_surface::Attachable>) {
+) -> (Vec<String>, Vec<crate::convo::Attachable>) {
     let mut agents: Vec<String> = rows.iter().filter_map(|r| r.agent_name.clone()).collect();
     agents.sort();
     agents.dedup();
     let all = rows
         .iter()
-        .map(|r| crate::session_surface::Attachable {
+        .map(|r| crate::convo::Attachable {
             id: r.id.clone(),
             state: r.state.clone(),
             agent: r.agent_name.clone().unwrap_or_default(),
@@ -215,7 +215,7 @@ pub fn pick_for_form(
 pub fn form_choices(
     h: &impl crate::surface_link::HostCall,
     sup: &impl crate::supervisor::Supervisor,
-) -> (Vec<String>, Vec<crate::session_surface::Attachable>) {
+) -> (Vec<String>, Vec<crate::convo::Attachable>) {
     // 이미 다른 탭이 든 세션은 뺀다 — surface 는 세션 하나만 들 수
     // 있어(`surface.meta` 가 1:1) 물린 것을 고르면 앞 탭의 짝이
     // 조용히 끊긴다.

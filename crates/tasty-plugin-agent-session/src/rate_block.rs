@@ -177,7 +177,7 @@ impl Blocks {
 }
 
 /// 탭이 쓰는 agent 프로필 — 아직 모르면 빈 이름 하나로 묶는다.
-pub fn profile_of(c: &crate::session_surface::Convo) -> &str {
+pub fn profile_of(c: &crate::convo::Convo) -> &str {
     c.agent_name.as_deref().unwrap_or_default()
 }
 

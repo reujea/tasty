@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use crate::session_surface::Convo;
+use crate::convo::Convo;
 use crate::surface_link::SendHost;
 
 /// 설정 키 — 호스트도 같은 키를 읽어 WebView 를 내린다(`webview_kind::RELEASE_HIDDEN_KEY`).
@@ -33,14 +33,14 @@ pub struct ViewState {
 
 /// 쓰던 글 표식이면 그 글.
 pub fn parse(url: &str) -> Option<String> {
-    let q = crate::session_surface::query_of(url)?;
+    let q = crate::url::query_of(url)?;
     let mut fields = q.split('&');
     let head = fields.next()?;
     head.strip_prefix(VIEW_MARK)?.strip_prefix('=')?;
     Some(
         fields
             .find_map(|kv| kv.strip_prefix("d="))
-            .map(crate::session_surface::percent_decode)
+            .map(crate::url::percent_decode)
             .unwrap_or_default(),
     )
 }

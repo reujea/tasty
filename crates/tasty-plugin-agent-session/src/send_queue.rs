@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::session_surface::Convo;
+use crate::convo::Convo;
 
 /// 쌓인 말을 이을 때의 구분 — 빈 줄 하나.
 const JOIN: &str = "\n\n";
@@ -147,9 +147,9 @@ pub fn remove_for(session_id: &str) {
 
 /// 제출 URL 의 번호(`agent-send=<n>`) — 페이지가 대기 칸에 단 것과 같은 값이다.
 pub fn parse_nonce(url: &str) -> Option<u64> {
-    let q = crate::session_surface::query_of(url)?;
+    let q = crate::url::query_of(url)?;
     q.split('&').find_map(|kv| {
-        let rest = kv.strip_prefix(crate::session_surface::FRAG_MARK)?;
+        let rest = kv.strip_prefix(crate::url::FRAG_MARK)?;
         let v = rest
             .strip_prefix('=')
             .or_else(|| rest.strip_prefix("%3D"))
@@ -162,17 +162,12 @@ pub fn parse_nonce(url: &str) -> Option<u64> {
 pub fn queue_html(queued: &[String]) -> String {
     let items: String = queued
         .iter()
-        .map(|q| {
-            format!(
-                r#"<div class="q">{}</div>"#,
-                crate::session_surface::escape(q)
-            )
-        })
+        .map(|q| format!(r#"<div class="q">{}</div>"#, crate::html::escape(q)))
         .collect();
     format!(
         r#"<div id="queue"{hidden}><div class="qh">{label}</div>{items}</div>"#,
         hidden = if queued.is_empty() { " hidden" } else { "" },
-        label = crate::session_surface::escape(&crate::i18n::t("sup.chat.queued_label")),
+        label = crate::html::escape(&crate::i18n::t("sup.chat.queued_label")),
     )
 }
 
@@ -309,7 +304,7 @@ mod tests {
         for (name, src) in [
             ("main.rs", crate::test_support::wiring_source()),
             ("start.rs", include_str!("start.rs")),
-            ("retry_429.rs", include_str!("retry_429.rs")),
+            ("retry_resend.rs", include_str!("retry_resend.rs")),
             ("clear.rs", include_str!("clear.rs")),
             ("add_dir.rs", include_str!("add_dir.rs")),
         ] {

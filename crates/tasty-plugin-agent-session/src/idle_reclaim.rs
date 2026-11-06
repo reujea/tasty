@@ -5,7 +5,7 @@
 //! 좌표는 남으므로 다음 입력이 `--resume` 으로 다시 띄운다. 행은 다시 뜰 때까지 `reclaimed` 를 실어,
 //! 활동 폴링이 탭의 `SyncState::reclaimed` 를 켜 둔다 — 회수된 세션에는 현행화를 다시 열지 않는다.
 
-use crate::session_surface::Convo;
+use crate::convo::Convo;
 use crate::surface_link;
 use crate::surface_link::SendHost;
 

@@ -53,9 +53,11 @@ mod tests {
     /// 보낸 턴의 시각이 문서 상태에 실리고, 스냅샷을 거쳐 복원해도 남는다(재기동 뒤에도 같은 시각).
     #[test]
     fn a_sent_turn_keeps_its_time_through_render_snapshot_and_restore() {
-        use crate::session_surface::{
-            Convo, begin_turn, render, snapshot_with_turns, turns_from_snapshot,
-        };
+        use crate::convo::Convo;
+        use crate::convo::begin_turn;
+        use crate::convo::snapshot_with_turns;
+        use crate::convo::turns_from_snapshot;
+        use crate::view::render;
         let mut c = Convo {
             session_id: Some("s".into()),
             ..Default::default()

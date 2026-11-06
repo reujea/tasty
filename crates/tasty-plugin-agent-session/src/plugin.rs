@@ -53,7 +53,7 @@ pub(crate) struct SupervisorPlugin<H, S> {
     /// `on_start` 에서 받아 둔다 — `create_surface` 는 host 를 안 준다(SDK 계약).
     pub(crate) host: Option<H>,
     /// `agent_session` surface 별 대화 기록.
-    pub(crate) convos: session_surface::Convos,
+    pub(crate) convos: crate::convo::Convos,
     /// `file_picker.trigger` 로 보낸 요청 id → 그 요청을 낸 surface.
     ///
     /// ⚠️ 답(`file_picker.result`)에는 **surface 가 안 실려 온다** —
@@ -120,7 +120,7 @@ impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
 {
     /// 대화 탭의 조작 링크(중지 · 비우기 · 이전 대화)면 처리하고 `true` — 아니면 `false`(다른 갈래가 본다).
     pub(crate) fn tab_control(&mut self, host: &impl SendHost, sid: u32, url: &str) -> bool {
-        if session_surface::parse_stop(url) {
+        if crate::url::parse_stop(url) {
             self.stop_from_tab(host, sid);
         } else if clear::parse_click(url) {
             self.clear_from_tab(host, sid, None);
@@ -128,7 +128,7 @@ impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
             // 입력칸에 친 `/add-dir` — 데몬의 세션별 추가 폴더로 간다.
         } else if self.clear_typed(host, sid, url) {
             // 입력칸에 친 `/clear` — 말이 아니라 비우기다.
-        } else if session_surface::parse_older(url) {
+        } else if crate::url::parse_older(url) {
             if let Some(c) = self.convos.get_mut(&sid) {
                 turn_archive::expand_older(host, &self.sup, sid, c);
             }
@@ -220,7 +220,7 @@ impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
             return;
         };
         let at = match self.convos.get_mut(&sid) {
-            Some(c) => session_surface::begin_turn(c, &text),
+            Some(c) => crate::convo::begin_turn(c, &text),
             None => return,
         };
         // 대기열에 있던 `tell` 은 이 턴에 실렸다 — 이 턴의 답으로 답한다.
@@ -249,7 +249,7 @@ impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
                 // 그 답은 구독(`stream`)이 받아 이 자리에 붙인다.
                 // `raw` 는 이 턴을 기다리는 `tell` 에 그대로 돌려준다 — 탭 없는 길과 모양이 같다.
                 let (ok, overdue, body, raw) = match sup.send_input(&session, &text) {
-                    Ok(v) => (true, false, session_surface::answer_of(&v), v),
+                    Ok(v) => (true, false, crate::convo::answer_of(&v), v),
                     Err(e @ supervisor::ClientError::TimedOut(_)) => {
                         (false, true, e.to_string(), Value::Null)
                     }
@@ -267,7 +267,7 @@ impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
             //  워커를 못 띄우면 **그 턴이 영영 대기로 남는다**. 조용히
             // 두지 않고 그 자리에 사유를 적는다.
             if let Some(c) = self.convos.get_mut(&sid) {
-                session_surface::finish_turn(c, at, Err(crate::i18n::t("sup.err.worker_spawn")));
+                crate::convo::finish_turn(c, at, Err(crate::i18n::t("sup.err.worker_spawn")));
             }
             if let Some(c) = self.convos.get(&sid) {
                 session_surface::push(host, &self.sup, sid, c, false);
@@ -302,7 +302,7 @@ impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
             .map(|c| c.queued.as_slice())
             .unwrap_or(&[]);
         send_queue::with_queued(
-            session_surface::snapshot_with_turns(linked.as_deref(), turns),
+            crate::convo::snapshot_with_turns(linked.as_deref(), turns),
             queued,
         )
     }
@@ -498,7 +498,7 @@ impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
         //
         // ⚠️ 여기서 안 읽으면 저장은 되는데 **화면에 안 나온다** — 저장과
         // 가시성은 다른 축이다(spec 완료조건 2번).
-        let turns = session_surface::turns_from_snapshot(params);
+        let turns = crate::convo::turns_from_snapshot(params);
         // 디스크로 옮겼던 턴 수 — 파일이 정본이다(스냅샷에 수를 따로 적으면 둘이 갈린다).
         let archived = session
             .as_deref()
@@ -545,7 +545,7 @@ impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
         } else {
             Vec::new()
         };
-        let convo = session_surface::Convo {
+        let convo = crate::convo::Convo {
             // 메모리 절약은 지금 설정으로 시작한다 — 꺼짐으로 그린 첫 문서에 켜짐 메시지(`view.save`)가 처리기보다
             // 먼저 닿으면 사라져, 그 문서는 쓰던 글을 끝내 안 보낸다(VM 실측 2026-11-04).
             view: view_state::ViewState {

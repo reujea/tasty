@@ -8,9 +8,10 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::app_error::AppError;
+use crate::convo::Convo;
+use crate::convo::Turn;
 use crate::local::LocalSupervisor;
 use crate::plugin::SupervisorPlugin;
-use crate::session_surface::{Convo, Turn};
 use crate::surface_link::tests_support::SharedHost;
 
 type Plugin = SupervisorPlugin<SharedHost, LocalSupervisor>;

@@ -49,7 +49,7 @@ impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
                 "[agent_session] surface={sid}: 턴 {at} 이 상한을 넘겼다 — 답은 구독으로 받는다 ({text})"
             );
             if let Some(c) = self.convos.get_mut(&sid)
-                && session_surface::mark_overdue(c, at)
+                && crate::convo::mark_overdue(c, at)
             {
                 session_surface::patch(host, sid, &session_surface::overdue_msg(at));
             }
@@ -91,7 +91,7 @@ impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
         }
         let mut stopped = false;
         if let Some(c) = self.convos.get_mut(&sid) {
-            session_surface::finish_turn(c, at, got.clone());
+            crate::convo::finish_turn(c, at, got.clone());
             stopped = c.stopped.contains(&at);
         }
         self.note_turn_for_retry(sid, sent.as_deref(), &got, stopped);

@@ -496,7 +496,7 @@ mod tests {
             judge.find("gap_since(").unwrap()
                 < judge.find("c.sync.last_result = Some(now);").unwrap()
         );
-        let begin = body(include_str!("session_surface.rs"), "pub fn begin_turn(");
+        let begin = body(include_str!("convo.rs"), "pub fn begin_turn(");
         assert!(begin.contains("convo.cache.command = crate::cache_watch::command_of(text);"));
         let watch = body(include_str!("cache_watch.rs"), "pub(crate) fn watch_cache(");
         assert!(watch.contains("c.cache.shown = None;"));

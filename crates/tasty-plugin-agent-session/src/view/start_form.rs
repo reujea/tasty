@@ -7,6 +7,7 @@
 
 use super::table::{self, Col};
 use super::*;
+use crate::convo::{Attachable, PickField};
 
 /// 세션이 없는 탭 — agent 를 골라 시작하는 폼. 받아 둔 모델 없이 그린다 — 시험이 쓰는 모양이다.
 #[cfg(test)]

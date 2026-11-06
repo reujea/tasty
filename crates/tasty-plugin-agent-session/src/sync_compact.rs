@@ -44,7 +44,8 @@ use std::time::{Duration, Instant};
 use crate::app_error::AppError;
 use serde_json::{Value, json};
 
-use crate::session_surface::{self, Convo};
+use crate::convo::Convo;
+use crate::session_surface;
 use crate::surface_link::HostCall;
 use crate::surface_link::SendHost;
 use crate::usage::Usage;
@@ -1238,7 +1239,7 @@ impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session_surface::Turn;
+    use crate::convo::Turn;
 
     fn at(secs: u64) -> Instant {
         // 기준 시각에서 secs 뒤 — 시험마다 같은 기준을 쓴다.
@@ -2081,10 +2082,10 @@ mod tests {
             prompt: "p".into(),
             mode: Mode::Idle,
         };
-        session_surface::begin_turn(&mut c, "p");
+        crate::convo::begin_turn(&mut c, "p");
         assert!(c.sync.idle_spent, "현행화 턴이 유휴 표시를 풀었다");
         c.sync.phase = Phase::Idle;
-        session_surface::begin_turn(&mut c, "다음 일");
+        crate::convo::begin_turn(&mut c, "다음 일");
         assert!(
             !c.sync.idle_spent,
             "사람의 말이 유휴 현행화를 다시 열지 않았다"

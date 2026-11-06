@@ -126,9 +126,13 @@ mod tests {
         // 각 파일의 시험 모듈 앞까지만 — 시험 본문의 한국어는 단언 문면이다.
         let prod: String = [
             include_str!("session_surface.rs"),
-            include_str!("session_surface/start_form.rs"),
-            include_str!("session_surface/start_style.rs"),
-            include_str!("session_surface/table.rs"),
+            include_str!("view.rs"),
+            include_str!("convo.rs"),
+            include_str!("url.rs"),
+            include_str!("html.rs"),
+            include_str!("view/start_form.rs"),
+            include_str!("view/start_style.rs"),
+            include_str!("view/table.rs"),
             include_str!("manage/view.rs"),
         ]
         .iter()

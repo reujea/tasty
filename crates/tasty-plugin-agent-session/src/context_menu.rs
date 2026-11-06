@@ -7,7 +7,8 @@
 //! 복사는 호스트가 하고, 고른 결과(`webview.context_menu_selected`)가 이 plugin 에 온다. 호스트 토스트는
 //! 겹친 webview 를 통째로 숨기므로 쓰지 않고, 우클릭한 자리에 "복사함" 을 잠깐 띄운다.
 
-use crate::session_surface::{has_mark, query_of};
+use crate::url::has_mark;
+use crate::url::query_of;
 
 const MARK: &str = "agent-ctx";
 

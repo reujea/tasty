@@ -208,7 +208,7 @@ impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
         &mut self,
         host: &impl SendHost,
         sid: u32,
-        form: &session_surface::StartForm,
+        form: &crate::url::StartForm,
     ) {
         let h = host;
         let sup = self.sup;
@@ -225,7 +225,7 @@ impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
         }});
         match self.start_session_for(&h, &sup, sid, &form.agent, &params) {
             Ok(s) => {
-                let convo = session_surface::Convo {
+                let convo = crate::convo::Convo {
                     session_id: Some(s.id),
                     start_warning: (!s.warnings.is_empty()).then(|| s.warnings.join("\n")),
                     ..Default::default()
@@ -275,7 +275,7 @@ impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
             self.open_session_surface(sid, &serde_json::json!({}), false);
             return;
         }
-        let convo = session_surface::Convo {
+        let convo = crate::convo::Convo {
             session_id: Some(session_id.to_string()),
             ..Default::default()
         };

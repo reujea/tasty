@@ -22,8 +22,9 @@
 //! 리셋 시각은 유닉스 초로 싣고(`<time data-ts>`) 페이지가 **보는 사람의 현지 시각**으로 바꾼다
 //! ([`script_html`]) — plugin 에는 시간대를 아는 수단이 없다.
 
+use crate::convo::Convo;
 use crate::session_info::Proc;
-use crate::session_surface::{self, Convo};
+use crate::session_surface;
 use crate::usage::Usage;
 use serde_json::{Value, json};
 
@@ -84,9 +85,9 @@ fn copy_marked<H: crate::surface_link::HostCall>(
     cls: &str,
     text: Option<&str>,
 ) -> bool {
-    let ours = session_surface::query_of(url).is_some_and(|q| {
+    let ours = crate::url::query_of(url).is_some_and(|q| {
         let fields: Vec<&str> = q.split('&').collect();
-        session_surface::has_mark(&fields, mark)
+        crate::url::has_mark(&fields, mark)
     });
     if !ours {
         return false;
@@ -122,9 +123,9 @@ fn full_cwd(convo: &Convo) -> Option<&str> {
 
 /// 접기 단추를 눌렀나.
 pub fn parse_toggle(url: &str) -> bool {
-    session_surface::query_of(url).is_some_and(|q| {
+    crate::url::query_of(url).is_some_and(|q| {
         let fields: Vec<&str> = q.split('&').collect();
-        session_surface::has_mark(&fields, FOLD_MARK)
+        crate::url::has_mark(&fields, FOLD_MARK)
     })
 }
 
@@ -621,10 +622,10 @@ pub(crate) fn render_html(convo: &Convo, busy: bool) -> String {
 
 #[cfg(test)]
 pub(crate) fn html_of(v: &Value) -> String {
-    use crate::session_surface::escape;
+    use crate::html::escape;
     let s = |x: &Value| escape(x.as_str().unwrap_or_default());
     fn tok_html(k: &Value) -> String {
-        use crate::session_surface::escape;
+        use crate::html::escape;
         let s = |x: &Value| escape(x.as_str().unwrap_or_default());
         let title = k["title"]
             .as_str()

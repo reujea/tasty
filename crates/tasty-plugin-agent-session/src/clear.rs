@@ -28,10 +28,14 @@ use serde_json::{Value, json};
 
 use crate::app_error::AppError;
 
+use crate::convo::Convo;
+use crate::html::escape;
 use crate::request::session_for;
-use crate::session_surface::{self, Convo, escape, has_mark, query_of};
+use crate::session_surface;
 use crate::surface_link::SendHost;
 use crate::tell::{self, Reply};
+use crate::url::has_mark;
+use crate::url::query_of;
 use crate::{i18n, turn_archive};
 
 /// 워커가 `/clear` 턴을 끝내고 되던지는 자기 호출.
@@ -268,7 +272,7 @@ impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
 {
     /// 입력칸에 친 `/clear` 면 비우고 `true` — 페이지가 대기 칸에 올린 임시 항목을 거둔다.
     pub(crate) fn clear_typed(&mut self, host: &impl SendHost, sid: u32, url: &str) -> bool {
-        if !session_surface::parse_input(url).is_some_and(|t| is_command(&t)) {
+        if !crate::url::parse_input(url).is_some_and(|t| is_command(&t)) {
             return false;
         }
         if let Some(c) = self.convos.get(&sid) {
@@ -407,7 +411,7 @@ mod tests {
             cwd_pick: "/w".into(),
             ..Default::default()
         };
-        crate::session_surface::begin_turn(&mut c, "hi");
+        crate::convo::begin_turn(&mut c, "hi");
         c.older.push(c.turns[0].clone());
         reset(&mut c);
         assert!(c.turns.is_empty() && c.older.is_empty());

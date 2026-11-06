@@ -28,7 +28,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::session_surface::Turn;
+use crate::convo::Turn;
 use crate::supervisor::Supervisor;
 use crate::surface_link::SendHost;
 use crate::turn_archive::{self, Limits};
@@ -365,7 +365,7 @@ pub fn load_in_background<S: Supervisor + Send + 'static>(
                 "surface_id": surface_id,
                 "session": session,
                 "archived": l.archived,
-                "snapshot": crate::session_surface::snapshot_with_turns(Some(&session), &l.turns),
+                "snapshot": crate::convo::snapshot_with_turns(Some(&session), &l.turns),
             });
             if let Err(e) = host.self_invoke(METHOD, params) {
                 tracing::debug!("이전 턴을 넘기지 못했다(plugin 이 내려가는 중): {e}");
@@ -380,7 +380,7 @@ pub fn load_in_background<S: Supervisor + Send + 'static>(
 ///
 /// 그 사이 탭에 턴이 생겼거나(사용자가 보냈다 · 에이전트가 이어 갔다) 다른 세션으로 바뀌었으면
 /// 싣지 않는다 — 앞에 끼우면 화면 순서와 턴 자리가 어긋난다.
-pub fn apply_loaded(convos: &mut crate::session_surface::Convos, params: &Value) -> Option<u32> {
+pub fn apply_loaded(convos: &mut crate::convo::Convos, params: &Value) -> Option<u32> {
     let field = |k: &str| {
         params
             .pointer(&format!("/params/{k}"))
@@ -395,7 +395,7 @@ pub fn apply_loaded(convos: &mut crate::session_surface::Convos, params: &Value)
     {
         return None;
     }
-    convo.turns = crate::session_surface::turns_from_snapshot(field("snapshot")?);
+    convo.turns = crate::convo::turns_from_snapshot(field("snapshot")?);
     convo.archived = field("archived").and_then(Value::as_u64).unwrap_or(0) as usize;
     (!convo.turns.is_empty() || convo.archived != 0).then_some(sid)
 }
@@ -592,7 +592,8 @@ mod tests {
     /// 뒤에서 읽은 턴은 **아직 빈 탭에만** 실린다 — 그 사이 턴이 생겼거나 세션이 바뀌었으면 버린다.
     #[test]
     fn loaded_turns_fill_only_a_still_empty_tab() {
-        use crate::session_surface::{Convo, Convos};
+        use crate::convo::Convo;
+        use crate::convo::Convos;
         let turn = |s: &str| Turn {
             sent: s.into(),
             got: "답".into(),
@@ -602,7 +603,7 @@ mod tests {
         };
         let msg = |sid: u32, session: &str| {
             json!({ "surface_id": sid, "session": session, "archived": 3,
-                    "snapshot": crate::session_surface::snapshot_with_turns(Some(session), &[turn("이전 말")]) })
+                    "snapshot": crate::convo::snapshot_with_turns(Some(session), &[turn("이전 말")]) })
         };
         let mut c: Convos = Default::default();
         c.insert(

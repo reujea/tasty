@@ -26,7 +26,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use crate::session_surface::{Convo, Turn};
+use crate::convo::Convo;
+use crate::convo::Turn;
 use crate::surface_link::HostCall;
 
 /// plugin 설정의 저장 키 — 매니페스트 `[[contributes.settings_pages.items]]` 의 `storage_key`.
@@ -232,7 +233,7 @@ pub fn trim_msg(cut: usize, archived: usize, remaining: usize) -> serde_json::Va
 pub fn enforce_on_tab<H: crate::surface_link::HostCall>(
     host: &H,
     sid: u32,
-    c: &mut crate::session_surface::Convo,
+    c: &mut crate::convo::Convo,
 ) {
     let limits = read_limits(host);
     let cut = apply(c, limits, data_dir().as_deref());
@@ -256,7 +257,7 @@ pub fn expand_older<H: crate::surface_link::HostCall, S: crate::supervisor::Supe
     host: &H,
     sup: &S,
     sid: u32,
-    c: &mut crate::session_surface::Convo,
+    c: &mut crate::convo::Convo,
 ) {
     let path = c
         .session_id

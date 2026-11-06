@@ -4,10 +4,11 @@ use serde_json::Value;
 
 use super::{Note, PROFILE_DELETE, PROFILE_SAVE, ROLE_ADD, ROLE_DELETE, ROLE_SCAN, Tab};
 use crate::agents::{self, AgentProfile};
+use crate::convo::PickField;
+use crate::html::escape;
 use crate::i18n::t;
 use crate::roles::Role;
-use crate::session_surface::table::{self, Col};
-use crate::session_surface::{self, PickField, escape};
+use crate::view::table::{self, Col};
 
 /// 연결 탭의 역할 칸 — 늘 그린다. 명부가 비면 회색 안내와 역할 관리 탭으로 가는 단추를 둔다.
 pub fn role_picker(roles: &[Role]) -> String {
@@ -93,7 +94,7 @@ fn folder_input(id: &str, form: &str, field: PickField, picked: Option<&str>) ->
     };
     format!(
         r##"<div class="with-btn"><input id="{id}" name="{id}" autocomplete="off" class="mono"{picked}><a class="btn" href="#{mark}=1&amp;pf={pf}" data-draft="{form}">{browse}</a></div>"##,
-        mark = session_surface::BROWSE_MARK,
+        mark = crate::url::BROWSE_MARK,
         pf = field.param(),
         browse = escape(&t("sup.form.browse")),
     )

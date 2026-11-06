@@ -37,7 +37,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value, json};
 
-use crate::session_surface::{self, Convos};
+use crate::convo::Convos;
+use crate::session_surface;
 use crate::supervisor::Supervisor;
 use crate::surface_link::HostCall;
 use crate::surface_link::SendHost;
@@ -208,7 +209,7 @@ impl Activity {
     }
 
     /// 데몬이 이 탭 세션의 턴을 돈다고 했나(`turn_active`) — 탭이 기다리는 턴과 별개다.
-    pub fn daemon_active(&self, convo: &session_surface::Convo) -> bool {
+    pub fn daemon_active(&self, convo: &crate::convo::Convo) -> bool {
         convo
             .session_id
             .as_deref()
@@ -222,7 +223,7 @@ impl Activity {
     /// "지금 자식을 내리면 잃는 것이 있는가" 와 같은 질문이라 탭 표시 · 상태줄 · 정지 전 질의 ·
     /// 유휴 현행화 · 회수 · 작업 폴더 변경이 이 값 하나를 쓴다. 입력을 보낼지만 정하는 자리는
     /// [`Self::turn_busy`] 를 쓴다 — 끝나지 않는 작업(개발 서버 등)이 대화를 막지 않게.
-    pub fn is_busy(&self, convo: &session_surface::Convo) -> bool {
+    pub fn is_busy(&self, convo: &crate::convo::Convo) -> bool {
         self.turn_busy(convo)
             || convo
                 .session_id
@@ -231,7 +232,7 @@ impl Activity {
     }
 
     /// 턴이 도는가 — 좁은 판정. 새 입력을 보내면 그 턴 뒤에 쌓여야 하는가만 본다.
-    pub fn turn_busy(&self, convo: &session_surface::Convo) -> bool {
+    pub fn turn_busy(&self, convo: &crate::convo::Convo) -> bool {
         convo.turns.iter().any(|t| t.pending)
             || convo.briefing
             || convo.clearing
@@ -243,7 +244,7 @@ impl Activity {
     }
 
     /// 상태줄을 지금 값으로 다시 그린다 — 턴 수가 바뀌는 자리(보냄·답·이어진 턴)가 부른다.
-    pub fn refresh_status<H: HostCall>(&self, host: &H, sid: u32, convo: &session_surface::Convo) {
+    pub fn refresh_status<H: HostCall>(&self, host: &H, sid: u32, convo: &crate::convo::Convo) {
         session_surface::patch(host, sid, &status_msg(convo, self.is_busy(convo)));
     }
 }
@@ -252,15 +253,15 @@ impl Activity {
 ///
 /// 스크립트 쪽에서 칸을 하나씩 고치면 상태줄의 규칙(무엇을 어떤 색으로)이
 /// 두 벌이 된다. `status_line` 하나가 문서 첫 적재와 이 갱신을 같이 그린다.
-fn status_msg(convo: &session_surface::Convo, busy: bool) -> Value {
-    serde_json::json!({ "type": "status.set", "status": session_surface::status_line(convo, busy) })
+fn status_msg(convo: &crate::convo::Convo, busy: bool) -> Value {
+    serde_json::json!({ "type": "status.set", "status": crate::view::status_line(convo, busy) })
 }
 
 /// 표시를 켤 것인가 — 세션이 턴을 돌고 있고, **이 탭이 기다리는 턴이 없을 때**.
 ///
 /// 이 탭이 보낸 턴을 기다리는 중이면 그 턴 자리에 이미 진행 표시가 돈다.
 /// 둘을 함께 켜면 같은 사실을 두 번 말한다.
-fn wants_indicator(convo: &session_surface::Convo, working: &BTreeSet<String>) -> bool {
+fn wants_indicator(convo: &crate::convo::Convo, working: &BTreeSet<String>) -> bool {
     convo
         .session_id
         .as_deref()
@@ -317,7 +318,7 @@ const STALL_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(300);
 /// 소식이 없을 수 있어, 이 hook 은 "멈췄을 수 있다" 이지 "멈췄다" 가 아니다. 칸이 없으면 턴이 안
 /// 도는 것이므로 다음 턴을 위해 표시를 거둔다. 한 턴에 한 번, 같은 탭에는 300초에 한 번까지다.
 pub(crate) fn stall_event(
-    convo: &mut session_surface::Convo,
+    convo: &mut crate::convo::Convo,
     quiet: Option<u64>,
     now: std::time::Instant,
 ) -> bool {
@@ -346,7 +347,7 @@ pub fn row_html() -> String {
     format!(
         r#"<style>.act{{padding:0 16px 8px;color:#7d8694}}.act[hidden]{{display:none}}.sent.auto{{color:#5a6070;font-style:italic}}.sent.auto::before{{content:"\21BB  ";color:#5a6070}}</style>
 <div id="act" class="act" hidden><span class="spin"></span><span class="think">{}…</span></div>"#,
-        session_surface::escape(&crate::i18n::t("sup.chat.working"))
+        crate::html::escape(&crate::i18n::t("sup.chat.working"))
     )
 }
 
@@ -447,10 +448,7 @@ impl HostCall for RecordingHost {
 ///
 /// 탭의 진행 표시와 **같은 판정**(`Activity::is_busy`)을 쓴다 — 화면이 "일하는 중" 이라고 보이는 탭이 곧
 /// 내리면 답을 잃는 탭이다. 바쁜 탭의 surface id 를 싣는다.
-pub fn busy_report(
-    activity: &Activity,
-    convos: &crate::session_surface::Convos,
-) -> serde_json::Value {
+pub fn busy_report(activity: &Activity, convos: &crate::convo::Convos) -> serde_json::Value {
     let mut busy: Vec<u32> = convos
         .iter()
         .filter(|(_, c)| activity.is_busy(c))
@@ -473,7 +471,8 @@ pub fn busy_report(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session_surface::{Convo, Turn};
+    use crate::convo::Convo;
+    use crate::convo::Turn;
     use std::collections::HashMap;
 
     fn convo(session: &str, pending: bool) -> Convo {
@@ -514,8 +513,8 @@ mod tests {
     /// 호스트가 묻는 바쁨 — 도는 턴 · 비우기 중인 탭만 잡고 그 surface 를 싣는다.
     #[test]
     fn the_busy_report_names_the_tabs_with_work_in_flight() {
-        let mut convos = crate::session_surface::Convos::default();
-        let mut idle = crate::session_surface::Convo {
+        let mut convos = crate::convo::Convos::default();
+        let mut idle = crate::convo::Convo {
             session_id: Some("a".into()),
             ..Default::default()
         };
@@ -523,15 +522,15 @@ mod tests {
         let r = busy_report(&Activity::default(), &convos);
         assert_eq!(r["busy"], false);
         assert!(r["reason"].is_null());
-        let mut running = crate::session_surface::Convo {
+        let mut running = crate::convo::Convo {
             session_id: Some("b".into()),
             ..Default::default()
         };
-        crate::session_surface::begin_turn(&mut running, "hi");
+        crate::convo::begin_turn(&mut running, "hi");
         convos.insert(9, running);
         convos.insert(
             5,
-            crate::session_surface::Convo {
+            crate::convo::Convo {
                 session_id: Some("c".into()),
                 clearing: true,
                 ..Default::default()
@@ -622,7 +621,7 @@ mod tests {
 
         // 세션이 풀려 데몬을 안 물은 주기 — 탭이 기다리던 턴만으로 바빴다가 끝난다.
         let mut local = Convo::default();
-        crate::session_surface::begin_turn(&mut local, "hi");
+        crate::convo::begin_turn(&mut local, "hi");
         convos.insert(7007, local);
         act.apply(&host, &convos, &json!({}));
         convos.insert(7007, Convo::default());

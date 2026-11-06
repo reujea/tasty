@@ -108,10 +108,7 @@ pub(crate) fn elapsed(secs: i64) -> String {
 ///
 /// 폼은 plugin 루프에서 그려지므로 **파일마다 이어 읽는다**([`cached_name`]). 처음 한 번은
 /// 기록 전체를 훑지만(85MB 에 0.1초 남짓), 그 뒤로는 덧붙은 만큼만 읽는다.
-pub fn fill_names(
-    rows: &mut [crate::session_surface::Attachable],
-    profiles: &[crate::agents::AgentProfile],
-) {
+pub fn fill_names(rows: &mut [crate::convo::Attachable], profiles: &[crate::agents::AgentProfile]) {
     for a in rows.iter_mut().filter(|a| a.agent_session_name.is_none()) {
         let Some(id) = a.agent_session_id.as_deref() else {
             continue;
@@ -379,7 +376,7 @@ mod tests {
             .into(),
             ..Default::default()
         };
-        let row = |id: &str, name: Option<&str>| crate::session_surface::Attachable {
+        let row = |id: &str, name: Option<&str>| crate::convo::Attachable {
             id: "s".into(),
             state: "stopped".into(),
             agent: "dev".into(),

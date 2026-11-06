@@ -46,3 +46,37 @@ pub(crate) fn wiring_source() -> &'static str {
         .join("\n")
     })
 }
+
+/// 입력 하나를 에이전트에게 보내고 대화에 붙인다(**동기**).
+///
+/// 회수된 세션이면 그쪽이 자동 재개하므로 여기서 `resume` 을 먼저 부르지
+/// 않는다 — 같은 검사를 두 곳에 두면 한쪽이 죽은 조건이 된다.
+///
+/// ⚠️ **화면 경로는 이것을 안 쓴다**(0.1.23 부터 워커가 맡는다) — 그래서
+/// `cfg(test)` 다. 제품에 두면 `-D dead-code` 가 잡고, 그 린트를 끄면
+/// 진짜 죽은 코드가 묻힌다.
+///
+/// 남기는 이유: `begin_turn` → 왕복 → `finish_turn` 이 **한 줄로** 맞물리는지
+/// 보는 자리가 있어야 한다. 워커 경로는 스레드라 시험이 그 순서를 못 본다.
+pub(crate) fn send<S: crate::supervisor::Supervisor>(
+    sup: &S,
+    convo: &mut crate::convo::Convo,
+    text: &str,
+) {
+    let Some(session) = convo.session_id.clone() else {
+        convo.turns.push(crate::convo::Turn {
+            sent: text.to_string(),
+            got: String::new(),
+            error: Some(crate::i18n::t("sup.err.tab_has_no_session")),
+            pending: false,
+            at: None,
+        });
+        return;
+    };
+    let at = crate::convo::begin_turn(convo, text);
+    let got = sup
+        .send_input(&session, text)
+        .map(|v| crate::convo::answer_of(&v))
+        .map_err(|e| e.to_string());
+    crate::convo::finish_turn(convo, at, got);
+}

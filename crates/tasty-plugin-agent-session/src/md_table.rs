@@ -189,7 +189,7 @@ mod tests {
             app.contains("<${Answer} cls=${t.error != null"),
             "이전 대화가 표를 거치지 않는다"
         );
-        let page = include_str!("session_surface.rs");
+        let page = include_str!("view.rs");
         assert!(
             page.contains("h.push_str(&crate::md_table::script_html());"),
             "표 스크립트를 안 싣는다"

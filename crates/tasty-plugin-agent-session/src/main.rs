@@ -36,10 +36,12 @@ mod clear;
 mod client;
 mod commands;
 mod context_menu;
+mod convo;
 mod copy_from;
 mod folder_pick;
 mod history;
 mod hookless;
+mod html;
 mod i18n;
 mod idle_clock;
 mod idle_reclaim;
@@ -52,6 +54,7 @@ mod messages;
 mod models;
 mod navigation;
 mod overdue;
+mod overdue_close;
 mod own_turns;
 mod plugin;
 mod prompts;
@@ -60,6 +63,7 @@ mod rate_meter;
 mod remaining;
 mod request;
 mod retry_429;
+mod retry_resend;
 mod roles;
 mod send_queue;
 mod session_info;
@@ -85,7 +89,9 @@ mod traffic;
 mod turn_archive;
 mod turn_done;
 mod turn_time;
+mod url;
 mod usage;
+mod view;
 mod view_state;
 
 /// 자동 sync 주기. 회수 임계(기본 600초)보다 훨씬 촘촘하되, 호출 비용
@@ -820,12 +826,12 @@ mod user_scenarios {
         let host = FakeHost::new();
 
         // 1) 이어진 것이 없으니 **시작 폼**이 나온다.
-        let form = session_surface::render_start(&[], &[], &[], "", None);
+        let form = view::render_start(&[], &[], &[], "", None);
         assert!(form.contains("에이전트 세션 시작"), "시작 폼이 아니다");
 
         // 2) agent 를 골라 제출한다 — 폼이 내는 URL 을 그대로 판다.
         let url = "about:blank?a=cc&agent-start=1";
-        let form = session_surface::parse_start(url).expect("시작 요청으로 안 읽혔다");
+        let form = crate::url::parse_start(url).expect("시작 요청으로 안 읽혔다");
         assert_eq!(form.agent, "cc");
         assert!(form.cwd.is_none(), "안 준 cwd 가 생겼다");
 
@@ -861,14 +867,14 @@ mod user_scenarios {
     fn sending_one_message_reloads_the_document_only_once() {
         let host = FakeHost::new();
         let sup = FakeSupervisor::new();
-        let mut convo = session_surface::Convo {
+        let mut convo = crate::convo::Convo {
             session_id: Some("s1".into()),
             ..Default::default()
         };
 
         let before = host.set_url_calls();
         // 보내기 경로가 하는 일 그대로 — 보내고, 결과를 싣는다.
-        session_surface::send(&sup, &mut convo, "hi");
+        crate::test_support::send(&sup, &mut convo, "hi");
         session_surface::push(&host, &local::LocalSupervisor::new(), 7, &convo, false);
 
         assert_eq!(
@@ -886,7 +892,7 @@ mod user_scenarios {
     #[test]
     fn a_user_attaches_this_tab_to_a_session_that_is_already_running() {
         let host = FakeHost::new();
-        let att = session_surface::Attachable {
+        let att = crate::convo::Attachable {
             id: "aaaaaaaa-1111".into(),
             agent: "cc".into(),
             state: "running".into(),
@@ -898,7 +904,7 @@ mod user_scenarios {
             agent_session_name: None,
             remaining: Default::default(),
         };
-        let form = session_surface::render_start(&[], std::slice::from_ref(&att), &[], "", None);
+        let form = view::render_start(&[], std::slice::from_ref(&att), &[], "", None);
 
         // 목록에 그 세션이 보이고, 누르면 **붙기 요청**이 된다.
         assert!(form.contains("aaaaaaaa"), "세션이 목록에 없다");
@@ -910,14 +916,14 @@ mod user_scenarios {
         // 제목과 표 사이에 생긴 새로고침·정리 단추를 먼저 집는다
         // (2026-10-02 에 실제로 그랬다).
         let url = href_from(&form, r##"href="#s=aaaaaaaa"##);
-        let id = session_surface::parse_attach(&url).expect("붙기로 안 읽혔다");
+        let id = crate::url::parse_attach(&url).expect("붙기로 안 읽혔다");
         assert_eq!(id, att.id);
 
         // 붙기는 **시작이 아니다.** 이 단언이 없으면 두 표식이 같은 값이
         // 돼도 시나리오가 통과한다 — 폼과 파서가 같은 상수를 쓰므로
         // 자기들끼리는 계속 맞기 때문이다(변이로 드러났다).
         assert_eq!(
-            session_surface::parse_start(&url),
+            crate::url::parse_start(&url),
             None,
             "붙기 요청이 새 세션을 띄운다 — 도는 세션이 둘로 늘어난다"
         );
@@ -934,19 +940,15 @@ mod user_scenarios {
     /// 시나리오 3 — **작업 폴더를 고른다**: 찾기 단추 → 피커 → 칸에 실린다.
     #[test]
     fn a_user_picks_a_working_folder_and_it_lands_in_the_field() {
-        let form = session_surface::render_start(&[], &[], &[], "", None);
+        let form = view::render_start(&[], &[], &[], "", None);
         let url = href_from(&form, r##"class="with-btn""##);
 
         // 찾기는 **시작이 아니다** — 눌러도 세션이 안 뜬다.
         assert_eq!(
-            session_surface::parse_browse(&url),
-            Some(session_surface::PickField::Start)
+            crate::url::parse_browse(&url),
+            Some(crate::convo::PickField::Start)
         );
-        assert_eq!(
-            session_surface::parse_start(&url),
-            None,
-            "찾기가 세션을 띄웠다"
-        );
+        assert_eq!(crate::url::parse_start(&url), None, "찾기가 세션을 띄웠다");
         // 표식 자체가 시작과 **달라야** 한다. 위 단언만으로는 부족하다 —
         // 찾기 URL 에는 agent(`a=`)가 없어 표식이 겹쳐도 parse_start 가
         // 우연히 None 을 낸다(변이로 드러났다).
@@ -967,7 +969,7 @@ mod user_scenarios {
         assert_eq!((sid, dir.as_str()), (7, "/w/proj"));
 
         // 그 값이 **다시 그린 폼의 칸에** 실린다.
-        let again = session_surface::render_start(&[], &[], &[], &dir, None);
+        let again = view::render_start(&[], &[], &[], &dir, None);
         assert!(
             again.contains(r##"value="/w/proj""##),
             "고른 폴더가 칸에 안 실렸다"
@@ -984,7 +986,7 @@ mod user_scenarios {
 
         // 저장 — 이어진 세션이 스냅샷에 실린다.
         let linked = surface_link::session_of_surface(&host, 3).ok();
-        let snap = session_surface::snapshot_of(linked.as_deref());
+        let snap = crate::convo::snapshot_of(linked.as_deref());
         assert_eq!(snap["session_id"], "sess-keep", "세션이 스냅샷에 안 실렸다");
 
         // 복원 — 호스트가 돌려준 `data` 를 그대로 읽으면 그 세션이 나온다.
@@ -1066,10 +1068,10 @@ mod failure_layers {
     /// 폼 층 — agent 가 없으면 **시작 요청이 아니다**.
     #[test]
     fn a_form_without_an_agent_is_not_a_start_request() {
-        assert_eq!(session_surface::parse_start("x?agent-start=1"), None);
-        assert_eq!(session_surface::parse_start("x?a=&agent-start=1"), None);
+        assert_eq!(crate::url::parse_start("x?agent-start=1"), None);
+        assert_eq!(crate::url::parse_start("x?a=&agent-start=1"), None);
         assert_eq!(
-            session_surface::parse_start("x?a=%20%20&agent-start=1"),
+            crate::url::parse_start("x?a=%20%20&agent-start=1"),
             None,
             "공백만 들어왔다"
         );
@@ -1231,7 +1233,7 @@ mod send_worker_tests {
 
         //  **동기 전송이 없어야 한다.**
         assert!(
-            !body.contains("session_surface::send("),
+            !body.contains("crate::test_support::send("),
             "navigation 핸들러가 동기 전송을 부른다 — 그 동안 두 번째 메시지가 유실된다"
         );
         // 스레드로 넘기고, 답은 정규 경로로 되던진다.
@@ -1708,7 +1710,7 @@ mod adopt_tests {
         let mut p = crate::test_support::TestPlugin::default();
         p.convos.insert(
             1,
-            session_surface::Convo {
+            crate::convo::Convo {
                 session_id: Some("f2e706b0".into()),
                 ..Default::default()
             },

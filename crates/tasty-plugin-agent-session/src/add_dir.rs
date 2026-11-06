@@ -79,7 +79,7 @@ impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
 {
     /// 입력칸에 친 `/add-dir …` 면 처리하고 `true` — 보통 말과 같은 자리(진행 중 턴 → 워커 → `turn_done`)를 탄다.
     pub(crate) fn add_dir_typed(&mut self, host: &impl SendHost, sid: u32, url: &str) -> bool {
-        let Some(text) = session_surface::parse_input(url) else {
+        let Some(text) = crate::url::parse_input(url) else {
             return false;
         };
         let Some(parsed) = parse_command(&text) else {
@@ -104,7 +104,7 @@ impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
             );
             return true;
         }
-        let at = session_surface::begin_turn(c, &text);
+        let at = crate::convo::begin_turn(c, &text);
         session_surface::patch(
             host,
             sid,
@@ -135,7 +135,7 @@ impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
         if spawned.is_err()
             && let Some(c) = self.convos.get_mut(&sid)
         {
-            session_surface::finish_turn(c, at, Err(i18n::t("sup.err.worker_spawn")));
+            crate::convo::finish_turn(c, at, Err(i18n::t("sup.err.worker_spawn")));
         }
         true
     }

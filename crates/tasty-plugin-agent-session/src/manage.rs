@@ -28,8 +28,10 @@ use crate::agents::{self, AgentProfile};
 use crate::i18n::t1;
 use crate::roles;
 use crate::session_surface;
-use crate::session_surface::{has_mark, percent_decode, query_of};
 use crate::surface_link::SendHost;
+use crate::url::has_mark;
+use crate::url::percent_decode;
+use crate::url::query_of;
 
 pub use view::{FORM_SCRIPT, render_agents, render_roles, role_picker};
 
@@ -268,9 +270,10 @@ impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
 mod tests {
     use super::view::{env_cell, kind_cell};
     use super::*;
+    use crate::html::escape;
     use crate::i18n::t;
     use crate::roles::Role;
-    use crate::session_surface::{escape, table};
+    use crate::view::table;
 
     fn tmp(tag: &str) -> std::path::PathBuf {
         static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);

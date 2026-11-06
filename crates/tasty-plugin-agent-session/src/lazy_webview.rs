@@ -48,9 +48,7 @@ mod tests {
     #[test]
     fn a_created_webview_gets_the_whole_document_again() {
         let mut plugin = crate::test_support::TestPlugin::default();
-        plugin
-            .convos
-            .insert(7, crate::session_surface::Convo::default());
+        plugin.convos.insert(7, crate::convo::Convo::default());
         let host = FakeHost::new();
         plugin.webview_created(&host, &json!({ "surface_id": 7 }));
         assert_eq!(host.set_url_calls(), 1, "문서를 다시 싣지 않았다");
@@ -59,9 +57,7 @@ mod tests {
     #[test]
     fn an_unknown_or_malformed_notice_loads_nothing() {
         let mut plugin = crate::test_support::TestPlugin::default();
-        plugin
-            .convos
-            .insert(7, crate::session_surface::Convo::default());
+        plugin.convos.insert(7, crate::convo::Convo::default());
         let host = FakeHost::new();
         plugin.webview_created(&host, &json!({ "surface_id": 8 }));
         plugin.webview_created(&host, &json!({ "surface": 7 }));

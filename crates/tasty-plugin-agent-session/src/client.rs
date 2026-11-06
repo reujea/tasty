@@ -5,7 +5,8 @@
 
 use serde_json::{Value, json};
 
-use crate::session_surface::{Convo, Turn};
+use crate::convo::Convo;
+use crate::convo::Turn;
 
 const PREACT: &str = include_str!("../assets/preact.min.js");
 const HOOKS: &str = include_str!("../assets/preact-hooks.min.js");
@@ -51,7 +52,7 @@ fn labels() -> Value {
         "overdue": t("sup.chat.overdue") + "…",
         "older": t("sup.chat.older_link"),
         "empty": t("sup.chat.empty"),
-        "olderMark": crate::session_surface::OLDER_MARK,
+        "olderMark": crate::url::OLDER_MARK,
     })
 }
 
@@ -214,7 +215,7 @@ mod tests {
             crate::subagents::html(&c) + &crate::subagents::panel_html(&c),
         )
         .expect("하위 에이전트 쓰기");
-        std::fs::write(&path, crate::session_surface::render(&c, false)).expect("문서 쓰기");
+        std::fs::write(&path, crate::view::render(&c, false)).expect("문서 쓰기");
         std::fs::write(
             format!("{path}.status.html"),
             crate::statusline::render_html(&c, false),

@@ -21,7 +21,8 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::session_surface::{self, Convo};
+use crate::convo::Convo;
+use crate::session_surface;
 use crate::supervisor::Supervisor;
 use crate::surface_link::HostCall;
 
@@ -85,16 +86,16 @@ pub struct Clicked {
 
 /// 단추 URL 을 읽는다 — 우리 표식이 아니면 `None`.
 pub fn parse_respond(url: &str) -> Option<Clicked> {
-    let q = session_surface::query_of(url)?;
+    let q = crate::url::query_of(url)?;
     let fields: Vec<&str> = q.split('&').collect();
-    if !session_surface::has_mark(&fields, RESPOND_MARK) {
+    if !crate::url::has_mark(&fields, RESPOND_MARK) {
         return None;
     }
     let get = |k: &str| {
         fields
             .iter()
             .find_map(|kv| kv.strip_prefix(k))
-            .map(session_surface::percent_decode)
+            .map(crate::url::percent_decode)
     };
     let request_id = get("r=").filter(|r| !r.is_empty())?;
     let allow = get("d=").as_deref() == Some("allow");
@@ -304,7 +305,7 @@ pub fn card_html(pending: Option<&Pending>) -> String {
     if v.is_null() {
         return r#"<div id="ask" hidden=""></div>"#.to_string();
     }
-    let s = |x: &Value| crate::session_surface::escape(x.as_str().unwrap_or_default());
+    let s = |x: &Value| crate::html::escape(x.as_str().unwrap_or_default());
     let mut h = format!(r#"<div id="ask"><div class="t">{}</div>"#, s(&v["title"]));
     match v["questions"].as_array() {
         Some(qs) => {
