@@ -1,7 +1,7 @@
 manifest_version = 1
 id = "com.tasty.mdedit"
 name = "Markdown Co-Editor"
-version = "0.1.19"
+version = "0.1.20"
 description = "Edit a local markdown file together with an agent — preview/source editing, 3-way merge, review, guards"
 api_version = "1"
 permissions = [
