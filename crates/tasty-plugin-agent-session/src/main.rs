@@ -50,8 +50,10 @@ mod manage;
 mod md_table;
 mod messages;
 mod models;
+mod navigation;
 mod overdue;
 mod own_turns;
+mod plugin;
 mod prompts;
 mod rate_block;
 mod rate_meter;
@@ -65,6 +67,8 @@ mod session_log;
 mod session_resolve;
 mod session_surface;
 mod shell_path;
+#[cfg(test)]
+mod shell_tests;
 mod skills;
 mod start;
 mod statusline;
@@ -75,8 +79,11 @@ mod surface_link;
 mod sync_compact;
 mod sys_note;
 mod tell;
+#[cfg(test)]
+mod test_support;
 mod traffic;
 mod turn_archive;
+mod turn_done;
 mod turn_time;
 mod usage;
 mod view_state;
@@ -87,6 +94,7 @@ const AUTO_SYNC_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
 use app_error::AppError;
 use ipc::*;
+use plugin::SupervisorPlugin;
 use request::{require_surface, session_for};
 use serde_json::{Value, json};
 use supervisor::Supervisor;
@@ -98,549 +106,7 @@ use tasty_plugin_sdk::{
 const PLUGIN_ID: &str = "com.tasty.agent-session";
 const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// 맥락 워커가 끝을 알리는 자기 호출 — `begin_started` 가 띄운 워커만 부른다.
-const BRIEF_DONE: &str = "agent_session.brief_done";
-
-/// 띄우고 이은 세션과, 그 세션에 아직 안 보낸 첫 턴들.
-struct Started {
-    id: String,
-    /// 자기 자리를 알려 주는 첫 턴(`session_brief`).
-    brief: String,
-    /// 시작 요청에 실려 온 첫 메시지.
-    prompt: Option<String>,
-    /// 데몬이 띄우며 남긴 경고(protocol 15 `session.warnings` 의 `detail`) — 탭에 보인다.
-    warnings: Vec<String>,
-}
-
-#[derive(Default)]
-struct SupervisorPlugin {
-    /// `on_start` 에서 받아 둔다 — `create_surface` 는 host 를 안 준다(SDK 계약).
-    host: Option<SdkHost>,
-    /// `agent_session` surface 별 대화 기록.
-    convos: session_surface::Convos,
-    /// `file_picker.trigger` 로 보낸 요청 id → 그 요청을 낸 surface.
-    ///
-    /// ⚠️ 답(`file_picker.result`)에는 **surface 가 안 실려 온다** —
-    /// `request_id` 뿐이다. 이 표가 없으면 어느 탭의 폴더를 바꿀지 모른다.
-    pending_pick: std::collections::HashMap<u64, u32>,
-    /// 탭이 보내지 않은 턴까지 포함한 "에이전트가 일하는 중" 표시.
-    activity: activity::Activity,
-    /// 현행화 설정 4칸의 짧은 수명 캐시 — 흐름 이벤트마다 도는 자리가 호스트에 다시 묻지 않게.
-    knobs: sync_compact::KnobCache,
-    /// 이 탭이 안 보낸 턴의 답을 대화에 붙이는 세션 구독.
-    streams: stream::Streams,
-    /// 대화 탭의 턴을 기다리는 `agent_session.tell` 들(`tell` 모듈).
-    tells: tell::Tells,
-    /// 이번 잠에 회수 표시를 이미 켠 탭(`ipc::handle_sync`) — 다시 켜지 않는다.
-    reclaim_marked: std::collections::BTreeSet<u32>,
-    /// 탭의 대화 비우기를 기다리는 `agent_session.clear` 들(`clear` 모듈).
-    clears: clear::Waiting,
-    /// agent 프로필별 429 차단 — 막힌 프로필의 자동 전송을 함께 멈춘다(`rate_block`).
-    blocks: rate_block::Blocks,
-    /// agent 프로필별 최근 1분 사용 — 별도 스레드가 잰다(`rate_meter`).
-    meters: rate_meter::Meters,
-    /// 세션 쪽 포트의 실물 — 여기서 한 번 만들어 모듈과 워커에 넘긴다. 모듈은 `Supervisor` 로만 본다.
-    sup: local::LocalSupervisor,
-}
-
-/// 피커 결과를 **어느 탭의 어떤 폴더**로 풀지 정한다.
-///
-/// host 호출과 떼어 둔다 — 이 판단(내 요청인가 · 취소인가 · 폴더가
-/// 뽑히는가)이 셋 다 조용히 틀릴 수 있는 자리라 시험이 닿아야 한다.
-///
-/// ⚠️ **표에서 지우는 것은 취소여도 한다.** 안 지우면 취소된 요청이
-/// 표에 영영 남는다(요청 id 는 재사용되지 않으니 샌다).
-fn resolve_pick(
-    pending: &mut std::collections::HashMap<u64, u32>,
-    r: &folder_pick::ResultWire,
-) -> Option<(u32, String)> {
-    let sid = pending.remove(&r.request_id)?;
-    // 취소는 **아무것도 안 바꾼다** — 쳐 둔 경로를 지우면 안 된다.
-    Some((sid, folder_pick::dir_from_result(r)?))
-}
-
-impl SupervisorPlugin {
-    /// 대화 탭의 조작 링크(중지 · 비우기 · 이전 대화)면 처리하고 `true` — 아니면 `false`(다른 갈래가 본다).
-    fn tab_control(&mut self, host: &impl SendHost, sid: u32, url: &str) -> bool {
-        if session_surface::parse_stop(url) {
-            self.stop_from_tab(host, sid);
-        } else if clear::parse_click(url) {
-            self.clear_from_tab(host, sid, None);
-        } else if self.add_dir_typed(host, sid, url) {
-            // 입력칸에 친 `/add-dir` — 데몬의 세션별 추가 폴더로 간다.
-        } else if self.clear_typed(host, sid, url) {
-            // 입력칸에 친 `/clear` — 말이 아니라 비우기다.
-        } else if session_surface::parse_older(url) {
-            if let Some(c) = self.convos.get_mut(&sid) {
-                turn_archive::expand_older(host, &self.sup, sid, c);
-            }
-        } else if let Some(what) = subagents::parse(url) {
-            // "하위 에이전트" 줄 · 패널 머리 — 패널을 열고 닫거나 다시 읽는다.
-            if let Some(c) = self.convos.get_mut(&sid) {
-                subagents::click(host, &self.sup, sid, c, what);
-            }
-        } else if let Some(c) = self.convos.get(&sid)
-            && statusline::copy_cwd(host, sid, c, url)
-        {
-            // 상태줄의 작업 폴더 — 전체 경로를 복사했다.
-        } else if let Some(c) = self.convos.get(&sid)
-            && statusline::copy_session(host, sid, c, url)
-        {
-            // 상태줄의 대화 id — 전체 id 를 복사했다.
-        } else if statusline::copy_surface(host, sid, url) {
-            // 상태줄의 surface id — 그 값을 복사했다.
-        } else if statusline::parse_toggle(url)
-            && let Some(c) = self.convos.get_mut(&sid)
-        {
-            // 상태줄 접기 · 펴기 — 탭이 쥐고 다시 그린다.
-            c.status_folded = !c.status_folded;
-            self.activity.refresh_status(host, sid, c);
-        } else if let Some(c) = self.convos.get_mut(&sid)
-            && prompts::handle_click(host, &self.sup, sid, c, url)
-        {
-            // 물음(권한 확인 · 질문)의 답 단추 — 답을 보내고 카드를 거뒀다.
-        } else {
-            return false;
-        }
-        true
-    }
-
-    /// 대화 탭의 중지(단추 · Esc) — 이 surface 세션의 도는 턴만 멈춘다. 보낸 것을 기억해,
-    /// 곧 실패로 닫힐 그 턴을 실패가 아니라 멈춘 턴으로 그리게 한다(`finish_turn`).
-    fn stop_from_tab(&mut self, host: &impl SendHost, sid: u32) {
-        let r = ipc::handle_abort(host, &self.sup, &serde_json::json!({ "surface_id": sid }));
-        match r {
-            Ok(_) => {
-                if let Some(c) = self.convos.get_mut(&sid) {
-                    c.stop_requested = true;
-                }
-                tracing::info!("[agent_session] surface={sid}: 중지를 보냈다");
-            }
-            Err(e) => tracing::warn!("[agent_session] surface={sid}: 중지 실패: {e:?}"),
-        }
-        // 데몬이 모르는 턴은 데몬 중지로 안 닫힌다 — 탭에서 닫는다(`overdue::should_force_stop`).
-        let now = std::time::Instant::now();
-        let Some(c) = self.convos.get_mut(&sid) else {
-            return;
-        };
-        let active = self.activity.daemon_active(c);
-        if overdue::should_force_stop(c, active, now) {
-            let closed = overdue::force_stop(c);
-            tracing::info!(
-                "[agent_session] surface={sid}: 중지 — 탭이 기다리던 턴 {closed:?} 을 닫았다"
-            );
-            for at in closed {
-                session_surface::patch(host, sid, &session_surface::stopped_msg(at));
-            }
-            if let Some(c) = self.convos.get(&sid) {
-                self.activity.refresh_status(host, sid, c);
-            }
-            self.flush_queues();
-        } else {
-            c.last_stop_at = Some(now);
-        }
-    }
-
-    /// 한 턴을 보낸다 — 화면에 보일 것만 여기서 만들고 **왕복은 워커가** 한다.
-    ///
-    /// **함수로 뽑은 이유**(0.1.51): 시작 폼의 *첫 메시지* 도 같은 길로
-    /// 보내야 한다. 블록을 복사하면 두 벌이 생기고, 한쪽만 고쳐지는 날
-    /// **그쪽 경로에서만 답이 안 오는** 형태로 나타난다 — 이 저장소가
-    /// 여러 번 밟은 자리다.
-    ///
-    /// `staged` 는 페이지가 대기 칸에 올려 둔 임시 항목 번호다 — 보낸 말을 그 자리에서
-    /// 빼고 대화 끝에 진행 중 턴으로 옮긴다(`send_queue::settle_script`).
-    fn send_turn(&mut self, host: &impl SendHost, sid: u32, text: &str, staged: Option<u64>) {
-        let text = text.to_string();
-        let Some(session) = self.convos.get(&sid).and_then(|c| c.session_id.clone()) else {
-            return;
-        };
-        let at = match self.convos.get_mut(&sid) {
-            Some(c) => session_surface::begin_turn(c, &text),
-            None => return,
-        };
-        // 대기열에 있던 `tell` 은 이 턴에 실렸다 — 이 턴의 답으로 답한다.
-        self.tells.bind(sid, at);
-        if let Some(c) = self.convos.get(&sid) {
-            session_surface::patch(
-                host,
-                sid,
-                &send_queue::settle_msg(staged, &c.queued, Some(&text)),
-            );
-            self.activity.refresh_status(host, sid, c);
-        }
-        //  **여기서 다시 싣지 않는다**(0.1.24). 보낸 말은 위 스크립트가 그 자리만
-        // 그린다 — 문서를 갈아끼우면 (1) 깜빡이고 (2) 사용자가 그 사이 친 다음
-        // 메시지가 **지워진다**(실사용 보고 2026-09-30).
-        //
-        // 모델(`Convo.turns`)에는 `begin_turn` 이 이미 넣었으므로, 탭을
-        // 닫았다 열거나 재시작해도 그 턴은 스냅샷으로 되살아난다.
-
-        let worker_host = host.clone();
-        let sup = self.sup;
-        if std::thread::Builder::new()
-            .name(format!("agent-session-send-{sid}"))
-            .spawn(move || {
-                // 상한을 넘긴 것은 실패가 아니다 — 턴은 데몬에서 계속 돌 수 있다.
-                // 그 답은 구독(`stream`)이 받아 이 자리에 붙인다.
-                // `raw` 는 이 턴을 기다리는 `tell` 에 그대로 돌려준다 — 탭 없는 길과 모양이 같다.
-                let (ok, overdue, body, raw) = match sup.send_input(&session, &text) {
-                    Ok(v) => (true, false, session_surface::answer_of(&v), v),
-                    Err(e @ supervisor::ClientError::TimedOut(_)) => {
-                        (false, true, e.to_string(), Value::Null)
-                    }
-                    Err(e) => (false, false, e.to_string(), Value::Null),
-                };
-                // 되던지기가 실패하면 plugin 이 내려가는 중이다 — 조용히 끝낸다.
-                #[expect(clippy::let_underscore_must_use, reason = "A failed self-invoke means the plugin is shutting down; nobody is left to tell.")]
-                let _ = worker_host.self_invoke(
-                    "agent_session.turn_done",
-                    json!({ "surface_id": sid, "at": at, "ok": ok, "overdue": overdue, "text": body, "raw": raw }),
-                );
-            })
-            .is_err()
-        {
-            //  워커를 못 띄우면 **그 턴이 영영 대기로 남는다**. 조용히
-            // 두지 않고 그 자리에 사유를 적는다.
-            if let Some(c) = self.convos.get_mut(&sid) {
-                session_surface::finish_turn(c, at, Err(crate::i18n::t("sup.err.worker_spawn")));
-            }
-            if let Some(c) = self.convos.get(&sid) {
-                session_surface::push(host, &self.sup, sid, c, false);
-            }
-        }
-    }
-
-    /// 이 표면을 되살릴 스냅샷 — 이어진 세션 id 하나다.
-    ///
-    /// **`surface.meta` 만으로는 재시작을 못 넘는다.** 호스트가 복원 직후
-    /// live 아닌 Surface scope 를 전부 지우고(`purge_dead_surfaces`)
-    /// `surface_id` 는 매 실행 재발급되므로, 옛 id 에 달린 짝은 사라진다.
-    /// 레이아웃 스냅샷은 호스트가 파일로 영속하므로 그 길로 나른다.
-    fn snapshot_for(&self, surface_id: u32) -> Value {
-        // 캐시가 아니라 **지금 실물을 묻는다** — 잇기는 언제든 바뀐다
-        // (`link-add`). 캐시한 값을 저장하면 마지막 잇기가 안 실린다.
-        let linked = self
-            .host
-            .as_ref()
-            .and_then(|h| surface_link::session_of_surface(h, surface_id).ok());
-        // 대화도 함께 싣는다(R4) — 데몬의 `output` 은 **답만** 들고 질문이
-        // 없어 화면을 재구성하지 못한다(실측). 이 탭이 무엇을 보여 주고
-        // 있었는지는 우리만 안다.
-        let turns = self
-            .convos
-            .get(&surface_id)
-            .map(|c| c.turns.as_slice())
-            .unwrap_or(&[]);
-        let queued = self
-            .convos
-            .get(&surface_id)
-            .map(|c| c.queued.as_slice())
-            .unwrap_or(&[]);
-        send_queue::with_queued(
-            session_surface::snapshot_with_turns(linked.as_deref(), turns),
-            queued,
-        )
-    }
-
-    /// `agent_session.tell` 을 보내고 **답은 나중에** 한다 — 대화 탭이면 그 탭의 대기열로, 아니면 워커로.
-    ///
-    /// 여기서 난 오류도 `reply` 로 보낸다 — 답을 미뤘으므로 돌려주는 값은 버려진다.
-    fn tell_later(&mut self, params: &Value, reply: tell::Reply) {
-        let Some(hh) = self.host.clone() else {
-            reply(Err(AppError::new(i18n::t("sup.err.worker_spawn"))));
-            return;
-        };
-        let target = session_for(&hh, params)
-            .and_then(|(sid, session)| Ok((sid, session, request::tell_text(params)?)));
-        let (sid, session, text) = match target {
-            Ok(t) => t,
-            Err(e) => {
-                reply(Err(e));
-                return;
-            }
-        };
-        let Some(c) = self.convos.get_mut(&sid) else {
-            tell::direct(hh, self.sup, reply, sid, session, params.clone());
-            return;
-        };
-        let busy = self.activity.turn_busy(c);
-        // 물음(권한·AskUserQuestion)을 기다리는 탭이면 이 말은 대기열로 들어갈 뿐 물음을 풀지 못한다.
-        // 답을 기다리게 두면 보낸 쪽은 상한까지 서 있다가 "도는 중" 만 받는다 — 곧바로 그렇게 답한다.
-        if tell::waits_on_question(c) {
-            send_queue::push(c, &text);
-            reply(Ok(tell::queued_behind_question(sid, &session)));
-            session_surface::patch(&hh, sid, &send_queue::settle_msg(None, &c.queued, None));
-            return;
-        }
-        self.tells.park(sid, session, reply, tell::BUDGET);
-        match send_queue::take_or_queue(c, &text, busy) {
-            Some(batch) => self.send_turn(&hh, sid, &batch, None),
-            None => {
-                // 터미널 입력과 같은 로그 — 갇힌 tell 을 로그로 찾을 수 있게 한다(B37).
-                tracing::info!(
-                    "[agent_session] surface={sid}: 턴이 도는 중이라 tell 을 쌓았다 ({}건 대기)",
-                    c.queued.len()
-                );
-                session_surface::patch(&hh, sid, &send_queue::settle_msg(None, &c.queued, None))
-            }
-        }
-    }
-
-    /// 쌓인 말이 있는 탭 중 **세션이 한가해진 것**에 한 메시지로 합쳐 보낸다.
-    ///
-    /// 턴의 끝을 아는 자리가 셋이라(이 탭의 답 · 구독 · 활동 폴링) 셋 다 부른다.
-    /// 이 탭의 답이 와도 데몬이 아직 턴을 돈다고 하면 다음 폴링까지 기다린다 —
-    /// 데몬이 그 세션을 놓기 전에 보내면 앞 턴과 겹친다.
-    fn flush_queues(&mut self) {
-        let Some(host) = self.host.clone() else {
-            return;
-        };
-        // 설정을 짧은 캐시로 다시 읽는다 — 트래픽 한도가 이 자리에서 조절기에 걸린다(`KnobCache::get`).
-        // 쌓인 말을 보내기 전이라, 그 전송이 세션을 다시 띄우면 그 자식은 지금 설정으로 뜬다.
-        let knobs = self.knobs.get(&host, std::time::Instant::now());
-        // 상태줄의 두 시계 — 휴식 시계는 탭 조작 · 명령으로도 밀리는데 그 자리는 상태줄을 안 그린다.
-        self.note_clocks(&host, &knobs);
-        // 메모리 절약 — 열린 문서가 쓰던 글을 보낼지 정한다(`view_state`).
-        self.note_view_saver(&host, knobs.memory_saver);
-        let ready: Vec<(u32, String)> = self
-            .convos
-            .iter_mut()
-            .filter(|(_, c)| !c.queued.is_empty())
-            .filter_map(|(&sid, c)| {
-                if self.activity.turn_busy(c) {
-                    return None;
-                }
-                send_queue::take_batch(c).map(|t| (sid, t))
-            })
-            .collect();
-        for (sid, text) in ready {
-            tracing::info!("[agent_session] surface={sid}: 쌓인 말을 합쳐 보낸다");
-            self.send_turn(&host, sid, &text, None);
-        }
-        // 턴 끝 · 구독 · 폴링이 모두 여기를 지난다 — 현행화의 다음 단계도 여기서 판정한다.
-        self.apply_meters();
-        self.run_pending_syncs();
-        self.run_pending_retries();
-    }
-
-    /// `restoring` 이면 `params` 는 이 plugin 이 저장한 스냅샷이다 — 그 안의
-    /// `session_id` 는 데몬에 묻지 않고 잇는다(`session_resolve::link_saved`).
-    fn open_session_surface(&mut self, surface_id: u32, params: &Value, restoring: bool) {
-        let Some(host) = self.host.clone() else {
-            return;
-        };
-        let h = &host;
-        // 대화 탭 복제(`copy_of`) — 원본 탭의 설정을 `agent` 갈래가 읽는 칸으로 바꿔 아래를 그대로 지난다.
-        // 못 읽으면 시작 화면에 사유를 싣는다(원본이 그새 닫혔거나 세션이 끊긴 경우).
-        let mut copy_error = None;
-        let copied;
-        let params = match copy_from::source_of(params).filter(|_| !restoring) {
-            Some(src) => match copy_from::read_source(&h, &self.sup, src) {
-                Ok(c) => {
-                    copied = copy_from::apply_to(params, &c);
-                    &copied
-                }
-                Err(why) => {
-                    copy_error = Some(why);
-                    params
-                }
-            },
-            None => params,
-        };
-        // 폼 값은 `params.params` 아래에 중첩돼 온다(SDK 계약 — html·markdown
-        // plugin 과 같다). 평평한 자리도 함께 본다.
-        let field = |k: &str| -> Option<String> {
-            params
-                .pointer(&format!("/params/{k}"))
-                .or_else(|| params.get(k))
-                .and_then(Value::as_str)
-                .map(str::to_string)
-                .filter(|v| !v.trim().is_empty())
-        };
-
-        // 세션을 정하는 순서는 **셋**이다:
-        // 1. `session_id` 로 지목    — 이미 있는 것에 붙는다
-        // 2. `agent` 로 새로 띄운다  — 그리고 이 탭에 잇는다
-        // 3. 둘 다 없으면 이 surface 에 이미 이어진 것
-        // **meta 는 평평한 칸에서 안 찾는다**(2026-10-06 정정).
-        //
-        // 호스트가 레이아웃·preset 을 담을 때 이 surface 의 `surface_meta` 를
-        // 함께 싣는데, **전용 칸**(`__surface_meta`)에 둔다 — plugin 데이터와
-        // 섞으면 복원 때 어느 키가 meta 에서 왔는지 가릴 수 없다.
-        //
-        // 그리고 복원 시점에 호스트가 그것을 **새 surface id 로 되심는다**
-        // (id 는 재시작하면 바뀐다 — 실측 2 -> 4). 그러니 우리는 평소대로
-        // 3번 갈래(`session_of_surface`)로 물으면 된다 — 그쪽이 `surface.
-        // meta.get` 을 부른다.
-        // 1번 갈래의 실패 사유 — 폼에 남겨 왜 안 이어졌는지 보이게 한다.
-        let mut start_error = copy_error;
-        // 2번 갈래로 띄웠으면 첫 턴들 — 대화를 만든 뒤 워커로 보낸다.
-        let mut started: Option<Started> = None;
-        let session = match field("session_id") {
-            Some(saved) if restoring => match session_resolve::link_saved(&h, surface_id, &saved) {
-                Ok(id) => Some(id),
-                Err(why) => {
-                    start_error = Some(why);
-                    None
-                }
-            },
-            Some(input) => match self.attach_by_input(&h, surface_id, &input) {
-                Ok(id) => Some(id),
-                Err(why) => {
-                    start_error = Some(why);
-                    None
-                }
-            },
-            None => match field("agent") {
-                Some(agent) => self
-                    .start_session_for(&h, &self.sup, surface_id, &agent, params)
-                    // 못 띄운 사유를 시작 화면에 싣는다 — 버리면 빈 폼만 보여 왜 안 됐는지 모른다.
-                    .map_err(|why| start_error = Some(why))
-                    .ok()
-                    .map(|s| {
-                        let id = s.id.clone();
-                        started = Some(s);
-                        id
-                    }),
-                None => surface_link::session_of_surface(&h, surface_id).ok(),
-            },
-        };
-
-        // 세션이 없으면 시작 폼을 그린다 — 단추로 놓을 agent 를 지금 도는
-        // 세션들에서 모은다(데몬이 소켓으로 설정을 안 내주기 때문이다).
-        let (known_agents, attachable) = if session.is_none() {
-            session_resolve::form_choices(&h, &self.sup)
-        } else {
-            (Vec::new(), Vec::new())
-        };
-
-        // 시작 화면에만 프로필 명부가 필요하다 — 폴더가 비어도 기본 프로필 하나는 온다(`agents::load`).
-        let profiles = if session.is_none() {
-            self.sup
-                .agent_list()
-                .unwrap_or_else(|_| vec![agents::AgentProfile::default_claude()])
-        } else {
-            Vec::new()
-        };
-
-        // **대화를 되싣는다**(R4). 복원이면 `params` 가 곧 우리가 저장한
-        // 스냅샷이다 — 신규 생성이면 `turns` 칸이 없어 빈 대화가 된다.
-        //
-        // ⚠️ 여기서 안 읽으면 저장은 되는데 **화면에 안 나온다** — 저장과
-        // 가시성은 다른 축이다(spec 완료조건 2번).
-        let turns = session_surface::turns_from_snapshot(params);
-        // 디스크로 옮겼던 턴 수 — 파일이 정본이다(스냅샷에 수를 따로 적으면 둘이 갈린다).
-        let archived = session
-            .as_deref()
-            .zip(turn_archive::data_dir())
-            .and_then(|(s, d)| turn_archive::archive_path(&d, s))
-            .map_or(0, |p| turn_archive::count(&p));
-        // 다른 곳에서 쓰던 대화면 이전 턴을 대화 기록에서 싣는다(턴 한도만큼만 메모리에).
-        let (turns, archived) = history::for_tab(
-            &h,
-            &self.sup,
-            session.as_deref(),
-            turns,
-            archived,
-            restoring,
-        );
-        // 복원인데 스냅샷이 비었으면 뒤에서 읽는다 — 복원 응답을 늦추지 않는다(`history` 주석).
-        if let Some(s) = session
-            .as_deref()
-            .filter(|_| restoring && turns.is_empty() && archived == 0)
-        {
-            history::load_in_background(
-                host.clone(),
-                self.sup,
-                surface_id,
-                s.to_string(),
-                turn_archive::read_limits(&h),
-            );
-        }
-        // 복원된 탭이면 빠진 답을 기록 꼬리로 맞춘다 — 도는 턴 중에 plugin 이 교체됐을 수 있다. 스냅샷이 비었어도
-        // 켠다: 도는 턴은 스냅샷에 안 남아, 교체 순간 그 턴뿐이던 탭은 빈 채로 온다(실측). 읽는 때는 활동 폴링이
-        // 그 세션을 한가하다고 볼 때다(`catch_up` 모듈).
-        let catch_up_on_finish = restoring && session.is_some();
-        // 쌓여 있던 말도 되살린다 — 세션이 한가하면 다음 폴링이 보낸다.
-        let queued = send_queue::restore(session.as_deref(), params);
-        // 마지막으로 본 상태줄 값 — meta 에 남겨 둔 것(`surface_link::USAGE_META_KEY`). 다음 원문이 오면 덮는다.
-        let usage = session
-            .as_ref()
-            .and_then(|_| surface_link::load_usage(&h, surface_id))
-            .map(|v| usage::from_snapshot(&v))
-            .unwrap_or_default();
-        // 시작 화면의 역할 칸 · 관리 절 — 세션이 이어진 탭은 안 쓴다.
-        let form_roles = if session.is_none() {
-            roles::load(roles::default_file().as_deref())
-        } else {
-            Vec::new()
-        };
-        let convo = session_surface::Convo {
-            // 메모리 절약은 지금 설정으로 시작한다 — 꺼짐으로 그린 첫 문서에 켜짐 메시지(`view.save`)가 처리기보다
-            // 먼저 닿으면 사라져, 그 문서는 쓰던 글을 끝내 안 보낸다(VM 실측 2026-11-04).
-            view: view_state::ViewState {
-                draft: view_state::restore(session.as_deref()),
-                save: self.knobs.get(&h, std::time::Instant::now()).memory_saver,
-            },
-            surface_id,
-            usage,
-            queued,
-            session_id: session,
-            known_agents,
-            attachable,
-            roles: form_roles,
-            profiles,
-            turns,
-            archived,
-            start_error,
-            catch_up_on_finish,
-            start_warning: started
-                .as_ref()
-                .filter(|s| !s.warnings.is_empty())
-                .map(|s| s.warnings.join("\n")),
-            ..Default::default()
-        };
-        session_surface::push(&h, &self.sup, surface_id, &convo, false);
-        self.convos.insert(surface_id, convo);
-        if let Some(s) = started {
-            self.begin_started(&host, surface_id, s.brief, s.prompt);
-        }
-    }
-
-    /// 탭 만들기의 `session_id` 칸 — 데몬이 아는 세션으로 풀고 **이 탭에 잇는다**.
-    ///
-    /// 잇지 않으면 이 탭만 그 세션을 알고, CLI(`tell`·`status`)와 재시작 복원은
-    /// surface meta 로 찾으므로 그 탭을 세션 없는 탭으로 본다(실측 2026-10-12).
-    fn attach_by_input(
-        &self,
-        host: &impl surface_link::HostCall,
-        surface_id: u32,
-        input: &str,
-    ) -> Result<String, String> {
-        let listed = self.sup.list().map(|(rows, _)| rows);
-        session_resolve::attach(host, listed, surface_id, input)
-    }
-
-    /// 세션을 지운 뒤 목록을 **새로 받는다**.
-    ///
-    /// `Convo.attachable` 은 폼을 그릴 때 담아 둔 값이다. 지우고 그대로
-    /// 다시 그리면 **지운 세션이 목록에 남는다** — 사용자는 삭제가 안 된
-    /// 줄 안다.
-    fn refresh_attachable(&mut self, surface_id: u32) {
-        let Some(host) = self.host.clone() else {
-            return;
-        };
-        let (known, attachable) = session_resolve::form_choices(&host, &self.sup);
-        if let Some(c) = self.convos.get_mut(&surface_id) {
-            c.known_agents = known;
-            c.attachable = attachable;
-            c.tab_id = Some(surface_id);
-        }
-    }
-}
-
-impl Plugin for SupervisorPlugin {
+impl Plugin for SupervisorPlugin<SdkHost, local::LocalSupervisor> {
     fn id(&self) -> &str {
         PLUGIN_ID
     }
@@ -740,27 +206,7 @@ impl Plugin for SupervisorPlugin {
     /// 그 사실이 어디에도 안 남으면 *"닫았는데 왜 살아 있나"* 를 다시
     /// 겪는다(지금 이 결함이 그 모양이었다).
     fn destroy_surface(&mut self, surface_id: u32) {
-        self.tells.drop_surface(surface_id);
-        skills::forget(surface_id);
-        self.clears.drop_surface(surface_id);
-        // 이 탭이 쥐고 있던 세션 — 없으면(대시보드 등) 할 일이 없다.
-        let Some(id) = self
-            .convos
-            .get(&surface_id)
-            .and_then(|c| c.session_id.clone())
-        else {
-            self.convos.remove(&surface_id);
-            return;
-        };
-        // 이 탭이 디스크로 옮겨 둔 대화도 함께 거둔다 — 탭이 닫히면 메모리의 대화도 사라진다.
-        turn_archive::remove_for(&id);
-        send_queue::remove_for(&id);
-        view_state::remove_for(&id);
-        match self.sup.stop(&id) {
-            Ok(()) => tracing::info!("[agent_session] 탭 닫힘 — 세션 {id} 를 재웠다"),
-            Err(e) => tracing::warn!("[agent_session] 탭 닫힘 — 세션 {id} 를 못 재웠다: {e}"),
-        }
-        self.convos.remove(&surface_id);
+        self.close_surface(surface_id);
     }
 
     /// 페이지가 navigation 을 시도했다 — 이 surface 의 **입력**이다.
@@ -771,269 +217,12 @@ impl Plugin for SupervisorPlugin {
         &mut self,
         ctx: tasty_plugin_sdk::WebviewNavigationAttemptCtx,
     ) {
-        // 우클릭 — 호스트 메뉴("터미널 ID 복사")를 연다. 매번 남기는 아래 기록에서 뺀다.
-        if let Some(req) = context_menu::parse(&ctx.url) {
-            if let Some(host) = self.host.clone() {
-                context_menu::open(&host, ctx.surface_id, req);
-            }
-            return;
-        }
-        // 쓰던 글(메모리 절약) — 아래 로그보다 먼저 거둔다. 치는 글이 300ms 마다 로그에 남으면 안 된다.
-        if self.take_view_nav(ctx.surface_id, &ctx.url) {
-            return;
-        }
-        // 이 surface 가 낸 것이 아니면 무시한다 — 다른 링크까지 입력으로 읽으면
-        // 사용자가 안 보낸 말이 에이전트에게 간다.
-        // 실물 URL 을 남긴다 — 어떤 모양으로 오는지 추측하지 않는다(한 번
-        // 틀린 모양을 가정해 시험까지 그 위에 세웠다).
-        tracing::warn!(
-            "[agent_session] surface={} navigation url = {}",
-            ctx.surface_id,
-            ctx.url
-        );
-        let sid = ctx.surface_id;
-        let Some(host) = self.host.clone() else {
-            return;
-        };
-        // 탭 조작(보내기 · 중지 · 비우기 · 폴더 · 응답 …)은 `#` 꼬리표로 온다 — 사람이 손댄 것이니 휴식
-        // 시계를 민다. 우리가 부른 적재는 꼬리표가 없다.
-        if sync_compact::is_tab_action(&ctx.url)
-            && let Some(c) = self.convos.get_mut(&sid)
-        {
-            c.sync.touch(std::time::Instant::now());
-        }
-
-        // **다시 싣기를 여기서 가르지 않는다**(0.1.54 · 0.1.50 되돌림).
-        //
-        // 0.1.50 이 맨 `about:blank` 를 *우클릭 Reload* 로 보고 다시 그렸다.
-        // **그 전제가 틀렸다** — 통지에는 `url` 과 `surface_id` 뿐이고
-        // **원인(`cause`)이 안 실린다**(`WebviewNavigationAttemptCtx`).
-        // 그래서 *우리가 부른 적재* 와 *사용자 reload* 가 **같은 모양**으로
-        // 온다. 결과는 `paint` → 재적재 → 그 통지 → 또 `paint` 였고,
-        // 실측에서 세 surface 가 번갈아 **6회** 돌았다.
-        //
-        // ⚠️ **호스트가 막는 쪽(`NavigationCause::Reload`)은 그대로 둔다** —
-        // 거기서는 `cause` 를 안다. 흰 화면은 그쪽이 이미 없앤다. 다만
-        // *다시 그려 주는 것* 은 원인을 알 수 있을 때만 할 수 있고, 그
-        // 수단이 생기기 전에는 **안 하는 것이 맞다**(틀린 자리에서 그리면
-        // 멀쩡한 화면을 덮는다).
-
-        // 대화 조작 — 중지(단추 · Esc, CLI `supervisor abort` 와 같은 처리기) · 이전 대화 펼치기.
-        if self.tab_control(&host, sid, &ctx.url) {
-            return;
-        }
-
-        // 기존 세션에 붙기 — 새로 띄우지 않는다.
-        if let Some(id) = session_surface::parse_attach(&ctx.url) {
-            self.attach_from_form(&host, sid, &id);
-            return;
-        }
-
-        // 폴더 찾기 — host 피커를 연다. 답은 `on_event` 로 비동기로 온다.
-        if let Some(target) = session_surface::parse_browse(&ctx.url) {
-            // 답을 어느 칸에 넣을지 기억한다 — 답에는 요청 id 만 온다. 연결 탭의 칸만 시작 폴더를 준다.
-            let start = self.convos.get_mut(&sid).and_then(|c| {
-                c.pick_target = target;
-                (target == session_surface::PickField::Start && !c.cwd_pick.is_empty())
-                    .then(|| c.cwd_pick.clone())
-            });
-            match host.call(
-                "file_picker.trigger",
-                folder_pick::trigger_params(sid, start.as_deref(), &ctx.url),
-            ) {
-                Ok(v) => {
-                    match v.get("request_id").and_then(serde_json::Value::as_u64) {
-                        Some(rid) => {
-                            // 어느 탭의 요청인지 기억한다 — 답에는 surface 가
-                            // 안 실려 오고 `request_id` 만 온다.
-                            self.pending_pick.insert(rid, sid);
-                            // 성공도 남긴다 — 화면을 못 볼 때 *"열렸다"* 와
-                            // *"안 눌렸다"* 를 로그만으로 갈라야 한다.
-                            tracing::info!(
-                                "[agent_session] 폴더 피커 열림 surface={sid} request_id={rid}"
-                            );
-                        }
-                        // 호스트가 OK 를 냈는데 id 가 없다 — 답을 영영 못 받는다.
-                        None => tracing::warn!(
-                            "[agent_session] file_picker.trigger 응답에 request_id 가 없다: {v}"
-                        ),
-                    }
-                }
-                // 피커가 이미 열려 있으면 host 가 거부한다(단일 인스턴스).
-                // 조용히 삼키지 않는다 — 단추가 안 먹은 것처럼 보인다.
-                Err(e) => tracing::warn!("file_picker.trigger 실패: {e}"),
-            }
-            return;
-        }
-
-        // 폴더 단추 — **시작하지 않는다.** 값만 받아 폼을 다시 그린다.
-        // 이 갈래가 없으면 webview 는 폼에서 떠난 채 아무것도 안 그려
-        // 빈 화면이 된다(같은 축을 `action=""` 로 한 번 밟았다).
-        if let Some(c) = session_surface::parse_cwd_pick(&ctx.url) {
-            if let Some(convo) = self.convos.get_mut(&sid) {
-                convo.cwd_pick = c;
-            }
-            if let Some(convo) = self.convos.get(&sid) {
-                session_surface::push(&host, &self.sup, sid, convo, false);
-            }
-            return;
-        }
-
-        // **세션 삭제** — 되돌릴 수 없다. 확인을 거친 것만 실행한다.
-        //
-        // 첫 클릭(`confirmed=false`)은 **아무것도 하지 않는다** — 화면이
-        // 그 행을 확인으로 바꾸는 일은 스크립트가 맡는다. 여기서 다시
-        // 그리면 문서가 재적재되어 사용자가 방금 친 검색어가 날아간다.
-        // **목록 새로고침** — 읽기라 확인 단계가 없다.
-        //
-        // 데몬이 정본이고 이 화면은 열 때 받은 값을 들고 있다. 다른
-        // 곳에서 세션이 생기거나 사라져도 **이 탭은 모른다** — 그때
-        // 쓰는 단추다.
-        if session_surface::parse_refresh(&ctx.url) {
-            self.refresh_attachable(sid);
-            if let Some(c) = self.convos.get(&sid) {
-                session_surface::push(&host, &self.sup, sid, c, false);
-            }
-            return;
-        }
-
-        if let Some((ids, confirmed)) = session_surface::parse_delete_many(&ctx.url) {
-            if !confirmed {
-                return;
-            }
-            delete_sessions(&self.sup, &ids);
-            // 목록을 다시 그린다 — 지운 것이 사라져야 지워진 줄 안다.
-            //
-            // **붙을 수 있는 목록을 새로 받아야 한다.** `Convo` 의
-            // `attachable` 은 폼을 그릴 때 담아 둔 값이라, 그대로 다시
-            // 그리면 방금 지운 세션이 **그대로 남는다**.
-            self.refresh_attachable(sid);
-            if let Some(c) = self.convos.get(&sid) {
-                session_surface::push(&host, &self.sup, sid, c, false);
-            }
-            return;
-        }
-
-        // 시작 폼의 관리 절(프로필 · 역할) — 고친 뒤 폼을 다시 그린다.
-        if let Some(action) = manage::parse(&ctx.url) {
-            self.apply_manage(&host, sid, &action);
-            return;
-        }
-
-        // 시작 폼 — 세션이 없는 탭은 이 폼을 그린다.
-        if let Some(form) = session_surface::parse_start(&ctx.url) {
-            self.start_from_form(&host, sid, &form);
-            return;
-        }
-
-        let Some(text) = session_surface::parse_input(&ctx.url) else {
-            return;
-        };
-
-        // **여기서 잠금 화면을 싣지 않는다**(0.1.17 · 실측으로 뒤집혔다).
-        //
-        // 종전에는 *"보내는 동안 폼을 잠근다"* 며 `push(busy=true)` 를 먼저
-        // 불렀다. 그런데 `send` 가 **동기 블로킹**이라 그 사이 webview 는
-        // 그려지지 않는다 — 실측(2026-09-29) 두 `push` 가 **3ms 차이**로
-        // 함께 났고(55.685 → 55.688), 제출과는 3.7초 떨어져 있었다.
-        //
-        // 즉 잠금 화면은 **한 번도 보인 적이 없고**, 문서 전체 재적재를
-        // 한 번 더 시켜 **깜빡임만 두 배**로 만들었다. `set_url` 이 유일한
-        // 갱신 수단이라 한 번 실을 때마다 흰 바탕이 스친다.
-        // **보낼 때 세션을 다시 찾는다.** 탭을 연 **뒤에** 이으면
-        // (`link-add`) 열 때 캐시한 값은 비어 있다 — 실물에서 "이 탭에 이어진
-        // 세션이 없다" 가 그것이었다. 잇기는 언제든 바뀔 수 있으니 **그때
-        // 물어보는 것**이 맞다.
-        if let Some(c) = self.convos.get_mut(&sid)
-            && c.session_id.is_none()
-        {
-            c.session_id = surface_link::session_of_surface(&host, sid).ok();
-        }
-        //  **전송을 워커에 넘긴다**(0.1.23).
-        //
-        // `send_input` 은 모델이 답을 다 낼 때까지 안 돌아온다
-        // (`client.rs` 의 `TURN_TIMEOUT`). 여기서 그대로 부르면 그 동안
-        // plugin 루프가 **통째로 막혀** 두 번째 메시지를 못 받고, 60초를
-        // 넘기면 호스트가 plugin 을 죽인다(실측 기록 — `client.rs` 주석).
-        //
-        // ⇒ 화면에 보일 것만 여기서 만들고(`begin_turn`), 실제 왕복은
-        // 스레드가 한다. 답이 오면 `agent_session.turn_done` 으로 **정규
-        // 경로에 되던져** 화면을 갱신한다 — 30초 자동 sync 가 쓰는 길과
-        // 같은 형태다(`on_start` 참조).
-        //  **턴이 도는 동안이면 쌓는다**(`send_queue`). 도는 세션에 또 보내면 데몬
-        // 전체가 그 턴을 기다리며 선다(실측 2026-10-12).
-        let staged = send_queue::parse_nonce(&ctx.url);
-        let Some(c) = self.convos.get_mut(&sid) else {
-            return;
-        };
-        let busy = self.activity.turn_busy(c);
-        match send_queue::take_or_queue(c, &text, busy) {
-            Some(now) => self.send_turn(&host, sid, &now, staged),
-            None => {
-                tracing::info!(
-                    "[agent_session] surface={sid}: 턴이 도는 중이라 쌓았다 ({}건 대기)",
-                    c.queued.len()
-                );
-                session_surface::patch(
-                    &host,
-                    sid,
-                    &send_queue::settle_msg(staged, &c.queued, None),
-                );
-            }
-        }
+        self.navigate(ctx.surface_id, &ctx.url);
     }
 
     /// host 가 미는 이벤트 — 지금은 폴더 피커 결과 하나다.
     fn on_event(&mut self, ctx: tasty_plugin_sdk::EventDispatchCtx) {
-        if ctx.envelope.key == context_menu::SELECTED_EVENT {
-            if let Some(host) = self.host.clone() {
-                context_menu::on_selected(&host, &ctx.envelope.payload, |sid| {
-                    self.convos.contains_key(&sid)
-                });
-            }
-            return;
-        }
-        if ctx.envelope.key == lazy_webview::WEBVIEW_CREATED_EVENT {
-            if let Some(host) = self.host.clone() {
-                self.webview_created(&host, &ctx.envelope.payload);
-            }
-            return;
-        }
-        if ctx.envelope.key != folder_pick::FILE_PICKER_RESULT_EVENT {
-            return;
-        }
-        let Some(r) = folder_pick::ResultWire::parse(&ctx.envelope.payload) else {
-            tracing::warn!("file_picker.result 모양이 틀리다");
-            return;
-        };
-        // 수신 자체를 남긴다 — 피커는 떴는데 값이 안 실리는 경우와
-        // 아예 안 뜬 경우를 로그로 가른다.
-        tracing::info!(
-            "[agent_session] 피커 결과 request_id={} cancelled={} paths={}",
-            r.request_id,
-            r.cancelled,
-            r.paths.len()
-        );
-        let Some((sid, dir)) = resolve_pick(&mut self.pending_pick, &r) else {
-            return;
-        };
-        tracing::info!("[agent_session] 작업 폴더 = {dir} (surface={sid})");
-        let Some(host) = self.host.clone() else {
-            return;
-        };
-        let Some(c) = self.convos.get_mut(&sid) else {
-            return;
-        };
-        // 연결 탭의 칸은 다시 그릴 때마다 되싣는다(`cwd_pick`). 관리 탭의 칸은 한 번만 싣는다 —
-        // 남겨 두면 다음에 다시 그릴 때마다 사용자가 고친 값을 덮는다.
-        if c.pick_target == session_surface::PickField::Start {
-            c.cwd_pick = dir;
-            session_surface::push(&host, &self.sup, sid, c, false);
-        } else {
-            c.field_pick = Some((c.pick_target, dir));
-            session_surface::push(&host, &self.sup, sid, c, false);
-            c.field_pick = None;
-        }
+        self.on_host_event(&ctx.envelope.key, &ctx.envelope.payload);
     }
 
     /// 재시작 복원 — 같은 화면을 다시 그린다.
@@ -1052,268 +241,18 @@ impl Plugin for SupervisorPlugin {
 
     fn handle_ipc_method(&mut self, ctx: IpcMethodCtx) -> Result<Value, IpcMethodError> {
         // `tell` 은 턴이 끝나야 답이 있다 — 답을 미뤄 worker 를 막지 않는다(`tell` 모듈).
-        let deferred = matches!(
-            ctx.method.as_str(),
-            "agent_session.tell"
-                | "agent_session.clear"
-                | "agent_session.add_dir"
-                | "agent_session.remove_dir"
-        )
-        .then(|| ctx.defer())
-        .flatten();
+        let deferred = ipc::DEFERRED_METHODS
+            .contains(&ctx.method.as_str())
+            .then(|| ctx.defer())
+            .flatten();
         let IpcMethodCtx {
             method,
             params,
             host,
             ..
         } = ctx;
-        // 데몬 경계를 **한 자리에서** 만든다 — 종전에는 핸들러마다
-        // `default_port_file()` 를 다시 불렀다(11군데).
-        let sup = self.sup;
         // 호스트도 **경계 하나로** 본다 — 여기서 한 번만 감싼다.
-        let host = SdkHost(host);
-        // 세션을 겨눈 명령은 휴식 시계를 민다 — 회수 기한만 늦추고 캐시 시계는 안 건드린다.
-        if sync_compact::TOUCHING_METHODS.contains(&method.as_str())
-            && let Ok(sid) = require_surface(&params)
-            && let Some(c) = self.convos.get_mut(&sid)
-        {
-            c.sync.touch(std::time::Instant::now());
-        }
-        match method.as_str() {
-            "agent_session.list" => handle_list(&sup),
-            "agent_session.link" => {
-                let r = handle_link(&host, &sup, &params);
-                self.reopen_linked(r.is_ok(), &params);
-                r
-            }
-            "agent_session.of_surface" => handle_of_surface(&host, &params),
-            "agent_session.unlink" => handle_unlink(&host, &params),
-            "agent_session.siblings" => handle_siblings(&host, &params),
-            "agent_session.links" => handle_links(&host),
-            // API 트래픽 조절의 한도 · 바이트 · 터널 수.
-            "agent_session.traffic" => Ok(traffic::global().report()),
-            "agent_session.status" => handle_status(&host, &sup, &params),
-            "agent_session.sleep" => handle_sleep(&host, &sup, &params),
-            "agent_session.tell" => match deferred {
-                Some(reply) => {
-                    self.tell_later(&params, defer_reply(reply));
-                    Ok(Value::Null)
-                }
-                None => handle_tell(&host, &sup, &params),
-            },
-            "agent_session.clear" => answer_later(deferred, |r| self.clear_later(&params, r)),
-            // 워커가 `/clear` 턴을 끝냈다 — 탭의 대화를 비우고 다시 그린다.
-            clear::METHOD => {
-                let (sid, got) = clear::parse_done(&params)
-                    .ok_or_else(|| IpcMethodError::new(i18n::t("sup.err.need_surface_id")))?;
-                self.clear_done(sid, got);
-                Ok(json!({ "surface_id": sid }))
-            }
-            // 대화 탭의 현행화 → compact(수동). 시작했는지만 답한다 — 끝은 탭의 상태줄이 보인다.
-            "agent_session.sync_compact" => Ok(self.sync_by_ipc(&params)?),
-            // 대화 탭의 체크리스트 게이트를 켜고 끄거나 본다.
-            // 워커가 compact 턴을 끝냈다.
-            sync_compact::METHOD => {
-                let (sid, got) = sync_compact::parse_done(&params)
-                    .ok_or_else(|| IpcMethodError::new(i18n::t("sup.err.need_surface_id")))?;
-                self.sync_done(sid, got);
-                Ok(json!({ "surface_id": sid }))
-            }
-            "agent_session.add_dir" => {
-                answer_later(deferred, |r| self.dir_later(&params, r, false))
-            }
-            "agent_session.remove_dir" => {
-                answer_later(deferred, |r| self.dir_later(&params, r, true))
-            }
-            "agent_session.lifecycle_busy" => {
-                Ok(activity::busy_report(&self.activity, &self.convos))
-            }
-            "agent_session.sync" => handle_sync(&host, &sup, &mut self.reclaim_marked),
-            //  워커가 답을 들고 돌아왔다 — 그 턴의 자리를 채우고 다시 그린다.
-            //
-            // 이 메서드는 **워커만 부른다**(`self_invoke`). 바깥에 열려
-            // 있는 것이 마음에 걸릴 수 있으나, 남이 불러도 하는 일은
-            // *"그 자리에 이 텍스트를 넣는다"* 뿐이라 데몬을 건드리지 않는다.
-            "agent_session.turn_done" => {
-                let sid = require_surface(&params)?;
-                let at = params
-                    .pointer("/params/at")
-                    .or_else(|| params.get("at"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or_default() as usize;
-                let ok = params
-                    .pointer("/params/ok")
-                    .or_else(|| params.get("ok"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let text = params
-                    .pointer("/params/text")
-                    .or_else(|| params.get("text"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
-                let overdue = params
-                    .pointer("/params/overdue")
-                    .or_else(|| params.get("overdue"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                if overdue {
-                    tracing::warn!(
-                        "[agent_session] surface={sid}: 턴 {at} 이 상한을 넘겼다 — 답은 구독으로 받는다 ({text})"
-                    );
-                    if let Some(c) = self.convos.get_mut(&sid)
-                        && session_surface::mark_overdue(c, at)
-                    {
-                        session_surface::patch(&host, sid, &session_surface::overdue_msg(at));
-                    }
-                    self.tells
-                        .settle(sid, at, |session| Ok(tell::still_running(sid, session)));
-                    return Ok(json!({ "surface_id": sid, "at": at, "overdue": true }));
-                }
-                // 커맨드가 답 글을 비우면(`/compact`) 무슨 일이 있었는지 적는다(`commands`).
-                let sent = self
-                    .convos
-                    .get(&sid)
-                    .and_then(|c| c.turns.get(at))
-                    .map(|t| t.sent.clone());
-                // 스킬 · 플러그인을 다시 읽은 턴이면 `/` 목록도 다시 훑는다(`skills`).
-                if ok
-                    && sent.as_deref().is_some_and(skills::reloads)
-                    && let Some(c) = self.convos.get(&sid)
-                    && let Some(session) = c.session_id.as_deref()
-                {
-                    skills::rescan(sid, session, c.agent_kind.as_deref());
-                }
-                let got = if ok {
-                    Ok(commands::shown_answer(
-                        sent.as_deref().unwrap_or_default(),
-                        text,
-                    ))
-                } else {
-                    Err(text)
-                };
-                if self.tells.waiting(sid, at) {
-                    let raw = params.get("raw").cloned().unwrap_or(Value::Null);
-                    // 턴이 돌았으면 깨어 있다 — 탭 없는 길(`handle_tell`)처럼 표시를 거둔다.
-                    let cleared = surface_link::clear_reclaimed(&host, sid).is_ok();
-                    let got = got.clone();
-                    self.tells.settle(sid, at, |session| match &got {
-                        Ok(_) => Ok(tell::answer(sid, session, &raw, cleared)),
-                        Err(why) => Err(AppError::new(why.clone())),
-                    });
-                }
-                let mut stopped = false;
-                if let Some(c) = self.convos.get_mut(&sid) {
-                    session_surface::finish_turn(c, at, got.clone());
-                    stopped = c.stopped.contains(&at);
-                }
-                self.note_turn_for_retry(sid, sent.as_deref(), &got, stopped);
-                //  **문서를 다시 싣지 않는다**(0.1.24). `push` 를 쓰면 답이
-                // 올 때마다 화면이 깜빡이고 **입력 중이던 텍스트가 사라진다**
-                // (실사용 보고 2026-09-30). 그 자리만 고친다.
-                let script = if stopped {
-                    session_surface::stopped_msg(at)
-                } else {
-                    session_surface::finish_msg(at, &got)
-                };
-                session_surface::patch(&host, sid, &script);
-                // 쌓인 말을 보내기 **전에** 자른다 — 보내면 새 턴이 돌기 시작해 자를 수 없다.
-                // 상태줄보다도 먼저 — 그 줄의 주고받은 수가 자른 뒤의 값을 보여야 한다.
-                if let Some(c) = self.convos.get_mut(&sid) {
-                    turn_archive::enforce_on_tab(&host, sid, c);
-                }
-                if let Some(c) = self.convos.get(&sid) {
-                    self.activity.refresh_status(&host, sid, c);
-                }
-                self.flush_queues();
-                Ok(json!({ "surface_id": sid, "at": at }))
-            }
-            // 맥락 워커가 끝났다 — 바쁨을 풀고, 쌓인 첫 메시지를 이 탭의 턴으로 보낸다.
-            BRIEF_DONE => {
-                let sid = require_surface(&params)?;
-                if let Some(c) = self.convos.get_mut(&sid) {
-                    c.briefing = false;
-                    c.own_turns.closed(std::time::Instant::now());
-                }
-                if let Some(c) = self.convos.get(&sid) {
-                    self.activity.refresh_status(&host, sid, c);
-                }
-                self.flush_queues();
-                Ok(json!({ "surface_id": sid }))
-            }
-            // 워커가 데몬의 `turn_active` 를 들고 돌아왔다(`activity` 모듈).
-            activity::METHOD => {
-                self.activity.apply(&host, &self.convos, &params);
-                self.activity
-                    .note_agent_sessions(&host, &mut self.convos, &params);
-                // 같은 주기에 구독도 맞춘다 — 이어진 세션이 바뀐 것은 여기서 드러난다.
-                if let Some(h) = self.host.clone() {
-                    self.streams.sync(&h, self.sup, &self.convos);
-                }
-                // 데몬은 끝났다는데 탭이 기다리는 overdue 턴을 닫는다(`overdue` 모듈, B37).
-                self.close_stale_overdue(&host);
-                // 복원된 탭 중 한가해진 것은 빠진 답을 채운다(`catch_up` 모듈).
-                self.catch_up_idle(&host);
-                // 도는 서브에이전트가 있는 탭은 패널을 다시 읽는다 — 백그라운드는 부모 줄 없이 끝난다.
-                self.refresh_subagents(&host);
-                self.flush_queues();
-                Ok(json!({}))
-            }
-            // 복원된 탭의 이전 턴을 워커가 다 읽었다(`history` 모듈).
-            history::METHOD => {
-                if let Some(sid) = history::apply_loaded(&mut self.convos, &params)
-                    && let Some(c) = self.convos.get(&sid)
-                {
-                    session_surface::push(&host, &self.sup, sid, c, self.activity.is_busy(c));
-                }
-                Ok(json!({}))
-            }
-            // 기록 꼬리를 다 읽었다 — 빠진 답을 채웠으면 다시 그린다(`catch_up` 모듈).
-            catch_up::METHOD => {
-                self.caught_up(&host, &params);
-                Ok(json!({}))
-            }
-            // 세션 구독 워커가 이벤트를 넘겼다(`stream` 모듈).
-            stream::METHOD => {
-                self.after_stream(&host, &params);
-                self.flush_queues();
-                Ok(json!({}))
-            }
-            "agent_session.abort" => handle_abort(&host, &sup, &params),
-            "agent_session.delete" => handle_delete(&sup, &params),
-            "agent_session.start" => {
-                let r = handle_start_or_copy(&host, &sup, &params);
-                self.reopen_linked(r.is_ok(), &params);
-                r
-            }
-            "agent_session.broadcast" => handle_broadcast(&sup, &params),
-            "agent_session.profile_list" => handle_profile_list(&sup),
-            "agent_session.profile_show" => handle_profile_show(&sup, &params),
-            "agent_session.profile_set" => handle_profile_set(&params),
-            "agent_session.profile_remove" => handle_profile_remove(&params),
-            "agent_session.role_list" => handle_role_list(),
-            "agent_session.role_add" => handle_role_add(&params),
-            "agent_session.role_scan" => handle_role_scan(&params),
-            "agent_session.role_remove" => handle_role_remove(&params),
-            "agent_session.watch" => handle_watch(&host, &sup, &params),
-            "agent_session.output" => handle_output(&host, &sup, &params),
-            // 에이전트 내역(읽기 전용) — 패널과 같은 값을 돌려준다(`subagents::by_ipc`).
-            "agent_session.agent_log" => {
-                let sid = require_surface(&params)?;
-                subagents::by_ipc(&host, &sup, &mut self.convos, sid)
-                    .ok_or_else(|| IpcMethodError::new(i18n::t("sup.err.tab_has_no_session")))
-            }
-            // 탭을 다시 그린다 — 자동 sync 와 사용자 호출 둘 다 쓴다.
-            "agent_session.repaint" => {
-                let sid = require_surface(&params)?;
-                if let Some(c) = self.convos.get(&sid) {
-                    session_surface::push(&host, &self.sup, sid, c, false);
-                }
-                Ok(json!({ "surface_id": sid, "repainted": true }))
-            }
-            // ⚠️ SDK 가 코드를 갖는 생성자를 준다 — `not_found` 는 -32601 이다.
-            other => Err(IpcMethodError::not_found(other)),
-        }
+        self.dispatch_ipc(&method, &params, &SdkHost(host), deferred)
     }
 }
 
@@ -1357,10 +296,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     shell_path::warm();
     // 세션 쪽 포트의 실물은 여기서만 만든다 — 모듈과 워커는 plugin 이 든 이 핸들을 받는다.
-    let ran = tasty_plugin_sdk::run(SupervisorPlugin {
-        sup: local::LocalSupervisor::new(),
-        ..SupervisorPlugin::default()
-    });
+    let ran = tasty_plugin_sdk::run(SupervisorPlugin::<SdkHost, _>::new(
+        local::LocalSupervisor::new(),
+    ));
     // 호스트가 plugin 을 내리면 띄운 claude 자식도 함께 내린다 — 남기면 아무도 답을 안 읽는 프로세스가 된다.
     local::LocalSupervisor::shutdown();
     ran?;
@@ -1376,6 +314,7 @@ mod handler_tests {
     //! 그래서 `client` 시험 13건은 전부 *응답 파싱*만 재고 있었다.
 
     use super::*;
+    use crate::plugin::resolve_pick;
     use crate::supervisor::fake::FakeSupervisor;
 
     fn wire(id: u64, paths: &[&str], cancelled: bool) -> folder_pick::ResultWire {
@@ -1498,7 +437,7 @@ mod handler_tests {
     /// CLI 로 잇거나 띄운 뒤 그 탭을 다시 연다 — 안 열면 탭이 시작 폼에 남는다.
     #[test]
     fn cli_link_and_start_reopen_the_tab() {
-        let main = include_str!("main.rs");
+        let main = crate::test_support::wiring_source();
         for arm in [
             r#""agent_session.link" => {"#,
             r#""agent_session.start" => {"#,
@@ -1754,7 +693,7 @@ mod handler_tests {
         let host =
             surface_link::tests_support::FakeHost::new().with_surfaces(vec![json!({ "id": 1 })]);
 
-        let p = SupervisorPlugin::default();
+        let p = crate::test_support::TestPlugin::default();
         let got = p.start_session_for(
             &host,
             &sup,
@@ -1802,7 +741,7 @@ mod snapshot_wiring_tests {
     /// 부를 수 없어(SDK ctx 를 만들 수 없다) **배선 자체**를 고정한다.
     #[test]
     fn both_surface_paths_snapshot_the_linked_session() {
-        let src = include_str!("main.rs");
+        let src = crate::test_support::wiring_source();
         // 이 시험 자신은 빼고 센다 — 안 그러면 여기 적힌 이름까지 세어
         // 계수가 어긋나고, 그 어긋남을 맞추려다 시험이 무의미해진다.
         let prod = src.split("mod snapshot_wiring_tests").next().unwrap_or(src);
@@ -1891,7 +830,7 @@ mod user_scenarios {
         assert!(form.cwd.is_none(), "안 준 cwd 가 생겼다");
 
         // 3) 세션이 뜨고 **이 탭에 이어진다**.
-        let plugin = SupervisorPlugin::default();
+        let plugin = crate::test_support::TestPlugin::default();
         let sid = plugin
             .start_session_for(&host, &sup, 7, &form.agent, &json!({}))
             .expect("세션이 안 떴다")
@@ -2023,7 +962,8 @@ mod user_scenarios {
             paths: vec!["/w/proj/README.md".into()],
             cancelled: false,
         };
-        let (sid, dir) = resolve_pick(&mut pending, &wire).expect("폴더가 안 정해졌다");
+        let (sid, dir) =
+            crate::plugin::resolve_pick(&mut pending, &wire).expect("폴더가 안 정해졌다");
         assert_eq!((sid, dir.as_str()), (7, "/w/proj"));
 
         // 그 값이 **다시 그린 폼의 칸에** 실린다.
@@ -2062,7 +1002,7 @@ mod user_scenarios {
     fn when_the_daemon_is_down_the_user_is_told_and_nothing_is_linked() {
         let sup = FakeSupervisor::failing("데몬 없음");
         let host = FakeHost::new();
-        let plugin = SupervisorPlugin::default();
+        let plugin = crate::test_support::TestPlugin::default();
 
         let got = plugin.start_session_for(&host, &sup, 7, "cc", &json!({}));
 
@@ -2093,7 +1033,7 @@ mod failure_layers {
     /// 데몬 층 — 죽어 있으면 **세션도 잇기도 없다**.
     #[test]
     fn daemon_down_yields_no_session_and_no_link() {
-        let plugin = SupervisorPlugin::default();
+        let plugin = crate::test_support::TestPlugin::default();
         let got = plugin.start_session_for(
             &FakeHost::new(),
             &FakeSupervisor::failing("소켓 없음"),
@@ -2110,7 +1050,7 @@ mod failure_layers {
     #[test]
     fn a_host_that_refuses_the_link_makes_us_roll_the_session_back() {
         let sup = FakeSupervisor::new();
-        let plugin = SupervisorPlugin::default();
+        let plugin = crate::test_support::TestPlugin::default();
 
         let got =
             plugin.start_session_for(&FakeHost::write_only_failure(), &sup, 5, "cc", &json!({}));
@@ -2154,7 +1094,7 @@ mod failure_layers {
                 cancelled,
             };
             assert!(
-                resolve_pick(&mut pending, &w).is_none(),
+                crate::plugin::resolve_pick(&mut pending, &w).is_none(),
                 "{what} 인데 폴더를 정했다"
             );
             // 표는 비워야 한다 — 안 그러면 그 요청이 영영 남는다.
@@ -2185,7 +1125,11 @@ mod start_failure_tests {
     #[test]
     fn a_failed_start_puts_its_reason_on_the_convo() {
         // 시작 흐름은 `start.rs` 에 있다 — 앞에 붙여 아래 `split` 이 그 파일을 자르지 않게 한다.
-        let src = concat!(include_str!("start.rs"), include_str!("main.rs"));
+        let src = &format!(
+            "{}{}",
+            include_str!("start.rs"),
+            crate::test_support::wiring_source()
+        );
         let prod = src.split("mod start_failure_tests").next().unwrap_or(src);
         let body = prod
             .split("fn start_from_form")
@@ -2211,7 +1155,11 @@ mod start_form_wiring_tests {
     #[test]
     fn the_start_form_passes_model_and_name_to_spawn() {
         // 시작 흐름은 `start.rs` 에 있다 — 앞에 붙여 아래 `split` 이 그 파일을 자르지 않게 한다.
-        let src = concat!(include_str!("start.rs"), include_str!("main.rs"));
+        let src = &format!(
+            "{}{}",
+            include_str!("start.rs"),
+            crate::test_support::wiring_source()
+        );
         let prod = src
             .split("mod start_form_wiring_tests")
             .next()
@@ -2259,17 +1207,17 @@ mod send_worker_tests {
     /// 직접 부르면 60초 뒤 호스트가 plugin 을 죽인다.
     #[test]
     fn the_navigation_handler_never_blocks_on_send_input() {
-        let src = include_str!("main.rs");
+        let src = crate::test_support::wiring_source();
         let prod = src.split("mod send_worker_tests").next().unwrap_or(src);
         // ⚠️ **전송이 `send_turn` 으로 빠졌다**(0.1.51) — 시작 폼의 첫
         // 메시지도 같은 길을 써야 해서다. 그래서 **두 자리를 본다**:
         // ①핸들러가 그것을 부르는가 ②그 함수가 워커에 넘기는가.
         // ①이 없으면 ②가 옳아도 아무 일도 안 일어난다(배선 가드).
         let nav = prod
-            .split("fn on_webview_navigation_attempt")
+            .split("fn navigate(")
             .nth(1)
             .expect("navigation 핸들러가 없다");
-        let nav_body = nav.split("\n    fn ").next().unwrap_or(nav);
+        let nav_body = nav.split("\n    pub(crate) fn ").next().unwrap_or(nav);
         assert!(
             nav_body.contains("self.send_turn("),
             "navigation 핸들러가 전송을 안 부른다 — 보낸 말이 아무 데도 안 간다"
@@ -2306,7 +1254,7 @@ mod send_worker_tests {
     /// 그 답은 버려지고 화면은 대기로 남는다.
     #[test]
     fn the_answer_has_somewhere_to_land() {
-        let src = include_str!("main.rs");
+        let src = crate::test_support::wiring_source();
         let prod = src.split("mod send_worker_tests").next().unwrap_or(src);
         assert!(
             prod.contains(r#""agent_session.turn_done" =>"#),
@@ -2366,7 +1314,11 @@ mod brief_tests {
     #[test]
     fn the_brief_is_actually_sent_on_start() {
         // 시작 흐름은 `start.rs` 에 있다 — 앞에 붙여 아래 `split` 이 그 파일을 자르지 않게 한다.
-        let src = concat!(include_str!("start.rs"), include_str!("main.rs"));
+        let src = &format!(
+            "{}{}",
+            include_str!("start.rs"),
+            crate::test_support::wiring_source()
+        );
         let prod = src.split("mod brief_tests").next().unwrap_or(src);
         let start = prod
             .split("fn start_session_for")
@@ -2436,10 +1388,10 @@ mod delete_wiring_tests {
     /// "안 쓰기로 했다" 는 다른데, 그 자리가 조용했다.
     #[test]
     fn closing_a_tab_puts_its_session_to_sleep() {
-        let src = include_str!("main.rs");
+        let src = crate::test_support::wiring_source();
         let prod = src.split("mod delete_wiring_tests").next().unwrap_or(src);
         let body = prod
-            .split("fn destroy_surface")
+            .split("fn close_surface")
             .nth(1)
             .expect("탭 닫힘을 안 듣는다 — 세션이 계속 돈다");
         let head: String = body.chars().take(900).collect();
@@ -2474,7 +1426,7 @@ mod delete_wiring_tests {
     /// 없애면 **이 가드가 다시 red 가 되어야 한다** — 아래가 그 축이다.
     #[test]
     fn delete_is_reachable_and_never_fires_without_a_confirmation() {
-        let src = include_str!("main.rs");
+        let src = crate::test_support::wiring_source();
         let prod = src.split("mod delete_wiring_tests").next().unwrap_or(src);
         let code: Vec<&str> = prod
             .lines()
@@ -2497,7 +1449,7 @@ mod delete_wiring_tests {
         // **확인 없는 요청은 되돌려보낸다.** 이 두 줄이 사라지면 첫
         // 클릭이 곧 삭제가 된다.
         let nav = prod
-            .split("fn on_webview_navigation_attempt")
+            .split("fn navigate(")
             .nth(1)
             .expect("navigation 핸들러가 없다");
         let del_arm = nav
@@ -2518,10 +1470,10 @@ mod delete_wiring_tests {
     /// 되돌릴 수 없는 조작이라 그 모름이 특히 나쁘다.
     #[test]
     fn a_bulk_delete_does_not_stop_at_the_first_failure() {
-        let src = include_str!("main.rs");
+        let src = crate::test_support::wiring_source();
         let prod = src.split("mod delete_wiring_tests").next().unwrap_or(src);
         let nav = prod
-            .split("fn on_webview_navigation_attempt")
+            .split("fn navigate(")
             .nth(1)
             .expect("navigation 핸들러가 없다");
         let del_arm = nav
@@ -2603,8 +1555,13 @@ mod adopt_tests {
         sup.rows.borrow_mut().push(row("f2e706b0", "stopped", true));
         let host = host();
 
-        let got =
-            SupervisorPlugin::default().start_session_for(&host, &sup, 1, "dev", &adopt(CONVO));
+        let got = crate::test_support::TestPlugin::default().start_session_for(
+            &host,
+            &sup,
+            1,
+            "dev",
+            &adopt(CONVO),
+        );
 
         assert_eq!(got.map(|s| s.id).as_deref(), Ok("f2e706b0"));
         assert_eq!(
@@ -2629,8 +1586,13 @@ mod adopt_tests {
             .push(row("f2e706b0", "running", false));
         let host = host();
 
-        let got =
-            SupervisorPlugin::default().start_session_for(&host, &sup, 1, "dev", &adopt(CONVO));
+        let got = crate::test_support::TestPlugin::default().start_session_for(
+            &host,
+            &sup,
+            1,
+            "dev",
+            &adopt(CONVO),
+        );
 
         assert_eq!(got.map(|s| s.id).as_deref(), Ok("f2e706b0"));
         assert_eq!(
@@ -2652,8 +1614,13 @@ mod adopt_tests {
         sup.rows.borrow_mut().push(row("f2e706b0", "stopped", true));
         let host = surface_link::tests_support::FakeHost::write_only_failure();
 
-        let got =
-            SupervisorPlugin::default().start_session_for(&host, &sup, 1, "dev", &adopt(CONVO));
+        let got = crate::test_support::TestPlugin::default().start_session_for(
+            &host,
+            &sup,
+            1,
+            "dev",
+            &adopt(CONVO),
+        );
 
         assert!(got.is_err(), "못 이었는데 성공했다");
         assert!(
@@ -2671,8 +1638,13 @@ mod adopt_tests {
         sup.spawn_reused.set(true);
         let host = surface_link::tests_support::FakeHost::write_only_failure();
 
-        let got =
-            SupervisorPlugin::default().start_session_for(&host, &sup, 1, "dev", &adopt(CONVO));
+        let got = crate::test_support::TestPlugin::default().start_session_for(
+            &host,
+            &sup,
+            1,
+            "dev",
+            &adopt(CONVO),
+        );
 
         assert!(got.is_err(), "못 이었는데 성공했다");
         assert!(
@@ -2704,8 +1676,13 @@ mod adopt_tests {
         );
         let host = host();
 
-        let got =
-            SupervisorPlugin::default().start_session_for(&host, &sup, 1, "dev", &adopt(CONVO));
+        let got = crate::test_support::TestPlugin::default().start_session_for(
+            &host,
+            &sup,
+            1,
+            "dev",
+            &adopt(CONVO),
+        );
 
         assert!(got.as_ref().err().is_none(), "{:?}", got.err());
         let calls = sup.calls.borrow().clone();
@@ -2719,7 +1696,8 @@ mod adopt_tests {
         let host2 = self::host();
         let params = json!({ "params": { "adopt": CONVO, "cwd": "/tmp" } });
         // 결과는 안 본다 — 여기서 재는 것은 데몬에 넘긴 폴더다(아래 단언).
-        let _ = SupervisorPlugin::default().start_session_for(&host2, &sup2, 1, "dev", &params);
+        let _ = crate::test_support::TestPlugin::default()
+            .start_session_for(&host2, &sup2, 1, "dev", &params);
         assert!(sup2.calls.borrow().contains(&"spawn:dev:/tmp".to_string()));
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -2727,7 +1705,7 @@ mod adopt_tests {
     /// 목록이 주기마다 에이전트 세션 id 를 대화에 옮겨 적는다(상태줄이 그것을 보인다).
     #[test]
     fn the_poll_notes_the_agent_session_id() {
-        let mut p = SupervisorPlugin::default();
+        let mut p = crate::test_support::TestPlugin::default();
         p.convos.insert(
             1,
             session_surface::Convo {
@@ -2750,13 +1728,13 @@ mod agent_session_wiring_tests {
     /// 자리가 빠져도 초록이다(변이로 확인했다). 핸들러 갈래에서 부르는 것을 고정한다.
     #[test]
     fn the_poll_arm_notes_agent_sessions() {
-        let src = include_str!("main.rs");
+        let src = crate::test_support::wiring_source();
         let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
         let arm = prod
-            .split("activity::METHOD =>")
+            .split("fn activity_polled(")
             .nth(1)
             .expect("폴러 갈래가 없다")
-            .split("Ok(json!({}))")
+            .split("\n    }\n")
             .next()
             .unwrap_or_default();
         assert!(

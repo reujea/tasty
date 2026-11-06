@@ -802,6 +802,23 @@ impl LocalSupervisor {
         Self { fixed: Some(reg) }
     }
 
+    /// 빈 임시 표의 핸들 — plugin 껍데기 시험이 사용자의 실물 표를 건드리지 않게 한다. 세션이 없어 묻는 것마다
+    /// 데몬처럼 거절한다.
+    #[cfg(test)]
+    pub(crate) fn empty_for_test(tag: &str) -> Self {
+        // 같은 시험 안에서 두 번 불러도 표가 섞이지 않게 부를 때마다 번호를 올린다.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "agent-session-empty-{tag}-{}-{n}",
+            std::process::id()
+        ));
+        Self::with(Box::leak(Box::new(Registry::at(
+            Some(dir.join("sessions.json")),
+            Some(dir.join("profiles")),
+        ))))
+    }
+
     fn reg(&self) -> &'static Registry {
         self.fixed.unwrap_or_else(registry)
     }
@@ -828,12 +845,6 @@ impl LocalSupervisor {
         g.last_event = Some(Instant::now());
         write_input(&mut g, text, Some(tx))?;
         Ok(rx)
-    }
-}
-
-impl Default for LocalSupervisor {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

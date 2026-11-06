@@ -189,6 +189,83 @@ fn port_bypasses_stay_at_the_baseline() {
     assert!(problems.is_empty(), "{}", problems.join("\n\n"));
 }
 
+/// 데몬 핸들 실물이 정의된 파일 — `Default` 를 갖지 않는지 본다.
+const LOCAL: &str = "crates/tasty-plugin-agent-session/src/local.rs";
+
+/// 한 파일의 제품 코드에서 `LocalSupervisor` 에 `Default` 를 주는 자리(줄 번호, 원문).
+///
+/// `#[derive(Default)]` 구조체의 칸이 `LocalSupervisor` 면 `default()` 가 핸들을 몰래 만든다. 그 생성은
+/// 소스에 `LocalSupervisor::new` 로 안 나타나 위 규칙이 못 센다. 핸들에 `Default` 가 없으면 그런 derive 를
+/// 컴파일러가 막으므로, 여기서는 핸들 쪽에 `Default` 가 생기지 않는지만 본다 — `impl Default for` 와
+/// 구조체 바로 위 derive 의 `Default` 두 형태다.
+fn default_for_handle(text: &str) -> Vec<(usize, String)> {
+    let lines: Vec<&str> = text.lines().collect();
+    let gated = cfg_gated_lines(&lines, "test");
+    let masked = mask_non_code(text);
+    let code: Vec<&str> = masked.lines().collect();
+    let mut hits = Vec::new();
+    for (i, l) in code.iter().enumerate() {
+        if gated[i] {
+            continue;
+        }
+        let compact: String = l.split_whitespace().collect::<Vec<_>>().join(" ");
+        if compact.contains("Default for LocalSupervisor") && mentions(l, "LocalSupervisor") {
+            hits.push((i + 1, lines[i].trim().to_string()));
+        }
+        if mentions(l, "LocalSupervisor") && l.trim_start().starts_with("pub struct") {
+            // 구조체 바로 위의 속성 줄들.
+            let mut j = i;
+            while j > 0 && code[j - 1].trim_start().starts_with("#[") {
+                j -= 1;
+                if code[j].contains("derive") && mentions(code[j], "Default") {
+                    hits.push((j + 1, lines[j].trim().to_string()));
+                }
+            }
+        }
+    }
+    hits
+}
+
+#[test]
+fn the_supervisor_handle_has_no_default() {
+    let root = repo_root();
+    let text = std::fs::read_to_string(root.join(LOCAL))
+        .unwrap_or_else(|e| panic!("{LOCAL} 를 못 읽었다: {e}"));
+    // 분모 — 구조체 정의를 못 찾으면 아래 판정은 아무것도 안 본 것이다.
+    assert!(
+        text.contains("pub struct LocalSupervisor"),
+        "{LOCAL} 에 `pub struct LocalSupervisor` 가 없다. 옮겼으면 LOCAL 경로를 같은 커밋에서 고친다."
+    );
+    let hits = default_for_handle(&text);
+    assert!(
+        hits.is_empty(),
+        "LocalSupervisor 에 Default 가 생겼다 — `default()` 가 조립 루트 밖에서 핸들을 몰래 만든다. \
+         `SupervisorPlugin::new(sup)` 처럼 인자로 받는다.\n{}",
+        hits.iter()
+            .map(|(n, l)| format!("  {LOCAL}:{n}: {l}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+}
+
+/// 판정기가 두 형태를 잡고, 시험 코드 · 다른 타입은 안 잡는지 합성 입력으로 본다.
+#[test]
+fn the_default_detector_sees_both_forms() {
+    let derive = "#[derive(Clone, Copy, Default)]\npub struct LocalSupervisor {\n}\n";
+    let manual =
+        "impl Default for LocalSupervisor {\n    fn default() -> Self { Self::new() }\n}\n";
+    let fine = "#[derive(Clone, Copy)]\npub struct LocalSupervisor {\n}\n\
+                #[derive(Default)]\npub struct Other {}\n\
+                #[cfg(test)]\nimpl Default for LocalSupervisor {\n    fn default() -> Self { todo!() }\n}\n";
+    assert_eq!(default_for_handle(derive).len(), 1, "derive 를 못 잡았다");
+    assert_eq!(default_for_handle(manual).len(), 1, "impl 을 못 잡았다");
+    assert!(
+        default_for_handle(fine).is_empty(),
+        "잡으면 안 되는 것을 잡았다: {:?}",
+        default_for_handle(fine)
+    );
+}
+
 #[test]
 fn the_matcher_requires_identifier_boundaries() {
     let cases: &[(&str, &str, bool)] = &[

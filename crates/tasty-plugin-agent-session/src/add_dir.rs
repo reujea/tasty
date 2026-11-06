@@ -13,7 +13,6 @@ use serde_json::{Value, json};
 use crate::app_error::AppError;
 use crate::request::session_for;
 use crate::session_surface;
-use crate::supervisor::Supervisor;
 use crate::surface_link::SendHost;
 use crate::tell::Reply;
 use crate::{i18n, send_queue};
@@ -75,7 +74,9 @@ pub fn summary(remove: bool, path: &str, v: &Value) -> String {
 }
 
 /// 탭 쪽 처리 — 대화 · 대기열 · 활동을 함께 만지므로 plugin 의 메서드로 둔다.
-impl crate::SupervisorPlugin {
+impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
+    crate::SupervisorPlugin<H, S>
+{
     /// 입력칸에 친 `/add-dir …` 면 처리하고 `true` — 보통 말과 같은 자리(진행 중 턴 → 워커 → `turn_done`)를 탄다.
     pub(crate) fn add_dir_typed(&mut self, host: &impl SendHost, sid: u32, url: &str) -> bool {
         let Some(text) = session_surface::parse_input(url) else {

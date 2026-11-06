@@ -820,7 +820,9 @@ fn phase_mode(p: &Phase) -> Option<Mode> {
 }
 
 /// 탭 쪽 처리 — 대화 · 활동 · 보내기를 함께 만지므로 plugin 의 메서드로 둔다.
-impl crate::SupervisorPlugin {
+impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
+    crate::SupervisorPlugin<H, S>
+{
     /// 현행화를 시작한다 — 거절이면 그 사유. 보내는 길은 사용자 턴과 같다(`send_turn`).
     pub(crate) fn start_sync(
         &mut self,
@@ -1170,7 +1172,6 @@ impl crate::SupervisorPlugin {
         let spawned = std::thread::Builder::new()
             .name(format!("agent-session-compact-{sid}"))
             .spawn(move || {
-                use crate::supervisor::Supervisor;
                 let (ok, error) = match sup.send_input(&session, &input) {
                     Ok(_) => (true, String::new()),
                     Err(e) => (false, e.to_string()),
@@ -2173,7 +2174,7 @@ mod tests {
     #[test]
     fn a_failed_sync_stops_and_shows_its_reason_through_the_host() {
         let host = crate::surface_link::tests_support::SharedHost::default();
-        let mut plugin = crate::SupervisorPlugin::default();
+        let mut plugin = crate::test_support::TestPlugin::default();
         let mut c = Convo {
             session_id: Some("s1".into()),
             ..Default::default()
@@ -2205,7 +2206,7 @@ mod tests {
     #[test]
     fn a_clean_turn_after_a_failure_clears_the_note_through_the_host() {
         let host = crate::surface_link::tests_support::SharedHost::default();
-        let mut plugin = crate::SupervisorPlugin::default();
+        let mut plugin = crate::test_support::TestPlugin::default();
         let mut c = Convo {
             session_id: Some("s1".into()),
             ..Default::default()
@@ -2286,7 +2287,7 @@ mod tests {
     fn the_tab_side_reads_settings_through_the_cache() {
         let src = include_str!("sync_compact.rs");
         let shipped = &src[..src.find("#[cfg(test)]").unwrap()];
-        let tab_side = &shipped[shipped.find("impl crate::SupervisorPlugin").unwrap()..];
+        let tab_side = &shipped[shipped.find("crate::SupervisorPlugin<H, S>").unwrap()..];
         assert!(
             !tab_side.contains("read_knobs("),
             "판정 자리가 캐시를 건너뛴다"

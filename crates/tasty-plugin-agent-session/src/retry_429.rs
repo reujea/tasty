@@ -138,7 +138,9 @@ fn gave_up_note(profile: &str, blocked: Duration) -> String {
     )
 }
 
-impl crate::SupervisorPlugin {
+impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
+    crate::SupervisorPlugin<H, S>
+{
     /// `agent_session.turn_done` 의 끝 — 429 로 막힌 턴이면 다시 보낼 말을 예약하고 입력칸 위에 알린다.
     pub(crate) fn note_turn_for_retry(
         &mut self,
@@ -434,7 +436,7 @@ mod tests {
     /// 턴 끝이 예약을 부르고, 폴링이 사용자의 말과 같은 길로 보낸다.
     #[test]
     fn the_turn_end_and_the_poll_are_wired() {
-        let main = include_str!("main.rs");
+        let main = crate::test_support::wiring_source();
         let prod = main.split("#[cfg(test)]").next().unwrap_or(main);
         assert!(prod.contains("self.note_turn_for_retry(sid, sent.as_deref(), &got, stopped);"));
         assert!(prod.contains("self.run_pending_retries();"));

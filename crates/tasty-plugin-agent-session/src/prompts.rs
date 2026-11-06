@@ -517,7 +517,7 @@ mod tests {
     /// 대화 탭의 조작 갈래가 답 단추를 이 모듈로 보낸다 — 빠지면 단추가 아무 일도 안 한다.
     #[test]
     fn the_tab_routes_answer_buttons_here() {
-        let main = include_str!("main.rs");
+        let main = crate::test_support::wiring_source();
         let body = main
             .split("fn tab_control")
             .nth(1)

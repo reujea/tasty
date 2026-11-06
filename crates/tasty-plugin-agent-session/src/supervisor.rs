@@ -261,6 +261,13 @@ pub trait Supervisor {
     fn subscribe(&self, id: &str) -> Result<std::sync::mpsc::Receiver<Value>, ClientError>;
 }
 
+/// plugin 이 들고 워커 스레드마다 복사해 넘기는 데몬 핸들 — 복사가 공짜이고 스레드를 건넌다.
+///
+/// 세션 쪽 포트를 받는 plugin 상태가 이것을 요구한다. 실물은 조립 루트가 만든 `LocalSupervisor` 다.
+pub trait SupervisorHandle: Supervisor + Copy + Send + 'static {}
+
+impl<T: Supervisor + Copy + Send + 'static> SupervisorHandle for T {}
+
 #[cfg(test)]
 pub(crate) mod fake {
     //! 데몬 없이 논리를 재는 가짜.

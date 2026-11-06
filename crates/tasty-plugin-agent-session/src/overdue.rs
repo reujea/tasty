@@ -80,7 +80,9 @@ pub fn force_stop(convo: &mut Convo) -> Vec<usize> {
     pending
 }
 
-impl crate::SupervisorPlugin {
+impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
+    crate::SupervisorPlugin<H, S>
+{
     /// 활동 폴링마다 — 데몬은 끝났다는데 탭이 기다리는 overdue 턴을 닫는다.
     pub(crate) fn close_stale_overdue(&mut self, host: &impl SendHost) {
         let mut closed = Vec::new();
@@ -185,13 +187,13 @@ mod tests {
     /// 함수만 시험하면 폴링 갈래에서 부르는 자리가 빠져도 초록이다 — 배선을 고정한다.
     #[test]
     fn the_poll_arm_closes_stale_overdue_turns() {
-        let src = include_str!("main.rs");
+        let src = crate::test_support::wiring_source();
         let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
         let arm = prod
-            .split("activity::METHOD =>")
+            .split("fn activity_polled(")
             .nth(1)
             .expect("폴러 갈래가 없다")
-            .split("Ok(json!({}))")
+            .split("\n    }\n")
             .next()
             .unwrap_or_default();
         assert!(

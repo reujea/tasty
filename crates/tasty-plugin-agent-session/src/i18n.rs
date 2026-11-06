@@ -179,108 +179,42 @@ mod tests {
     }
 
     /// 키를 뽑는 좌변 — **이 plugin 의 소스 전부**다. 손으로 고른 일부만 읽었을 때 새 모듈의 키가
-    /// 조용히 검사 밖에 있었다(실측 2026-10-21: 27 파일 중 9 개만 읽었다). 목록이 모듈 선언과 맞는지는
-    /// [`the_key_guard_reads_every_module`] 이 본다.
-    const SOURCES: &[(&str, &str)] = &[
-        ("activity.rs", include_str!("activity.rs")),
-        ("add_dir.rs", include_str!("add_dir.rs")),
-        ("agent_log.rs", include_str!("agent_log.rs")),
-        ("agents.rs", include_str!("agents.rs")),
-        ("app_error.rs", include_str!("app_error.rs")),
-        ("budget.rs", include_str!("budget.rs")),
-        ("cache_watch.rs", include_str!("cache_watch.rs")),
-        ("catch_up.rs", include_str!("catch_up.rs")),
-        ("clear.rs", include_str!("clear.rs")),
-        ("client.rs", include_str!("client.rs")),
-        ("commands.rs", include_str!("commands.rs")),
-        ("skills.rs", include_str!("skills.rs")),
-        ("context_menu.rs", include_str!("context_menu.rs")),
-        ("copy_from.rs", include_str!("copy_from.rs")),
-        ("folder_pick.rs", include_str!("folder_pick.rs")),
-        ("history.rs", include_str!("history.rs")),
-        ("hookless.rs", include_str!("hookless.rs")),
-        ("i18n.rs", include_str!("i18n.rs")),
-        ("idle_clock.rs", include_str!("idle_clock.rs")),
-        ("view_state.rs", include_str!("view_state.rs")),
-        ("idle_reclaim.rs", include_str!("idle_reclaim.rs")),
-        ("manage.rs", include_str!("manage.rs")),
-        ("roles.rs", include_str!("roles.rs")),
-        ("ipc.rs", include_str!("ipc.rs")),
-        ("lazy_webview.rs", include_str!("lazy_webview.rs")),
-        ("local.rs", include_str!("local.rs")),
-        ("local/turns.rs", include_str!("local/turns.rs")),
-        ("models.rs", include_str!("models.rs")),
-        ("main.rs", include_str!("main.rs")),
-        ("md_table.rs", include_str!("md_table.rs")),
-        ("messages.rs", include_str!("messages.rs")),
-        ("overdue.rs", include_str!("overdue.rs")),
-        ("own_turns.rs", include_str!("own_turns.rs")),
-        ("prompts.rs", include_str!("prompts.rs")),
-        ("rate_block.rs", include_str!("rate_block.rs")),
-        ("rate_meter.rs", include_str!("rate_meter.rs")),
-        ("remaining.rs", include_str!("remaining.rs")),
-        ("request.rs", include_str!("request.rs")),
-        ("retry_429.rs", include_str!("retry_429.rs")),
-        ("send_queue.rs", include_str!("send_queue.rs")),
-        ("session_info.rs", include_str!("session_info.rs")),
-        ("session_log.rs", include_str!("session_log.rs")),
-        ("session_resolve.rs", include_str!("session_resolve.rs")),
-        ("session_surface.rs", include_str!("session_surface.rs")),
-        (
-            "session_surface/start_form.rs",
-            include_str!("session_surface/start_form.rs"),
-        ),
-        (
-            "session_surface/start_style.rs",
-            include_str!("session_surface/start_style.rs"),
-        ),
-        (
-            "session_surface/table.rs",
-            include_str!("session_surface/table.rs"),
-        ),
-        ("manage/view.rs", include_str!("manage/view.rs")),
-        ("shell_path.rs", include_str!("shell_path.rs")),
-        ("start.rs", include_str!("start.rs")),
-        ("statusline.rs", include_str!("statusline.rs")),
-        ("stream.rs", include_str!("stream.rs")),
-        ("subagents.rs", include_str!("subagents.rs")),
-        ("supervisor.rs", include_str!("supervisor.rs")),
-        ("surface_link.rs", include_str!("surface_link.rs")),
-        ("sync_compact.rs", include_str!("sync_compact.rs")),
-        ("sys_note.rs", include_str!("sys_note.rs")),
-        ("tell.rs", include_str!("tell.rs")),
-        ("traffic.rs", include_str!("traffic.rs")),
-        ("turn_archive.rs", include_str!("turn_archive.rs")),
-        ("turn_time.rs", include_str!("turn_time.rs")),
-        ("usage.rs", include_str!("usage.rs")),
-    ];
+    /// 조용히 검사 밖에 있었다(실측 2026-10-21: 27 파일 중 9 개만 읽었다). 그래서 목록을 손으로 두지 않고
+    /// `src/` 를 훑는다 — 파일을 새로 만들거나 옮겨도 좌변에서 빠지지 않는다.
+    fn sources() -> Vec<(String, String)> {
+        fn walk(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
+            let mut entries: Vec<_> = std::fs::read_dir(dir)
+                .expect("src 를 못 읽었다")
+                .map(|e| e.expect("src 항목").path())
+                .collect();
+            entries.sort();
+            for p in entries {
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    let body = std::fs::read_to_string(&p).expect("소스를 못 읽었다");
+                    out.push((p.display().to_string(), body));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut out,
+        );
+        out
+    }
 
-    /// 모듈을 새로 만들고 위 목록에 안 넣으면 그 파일의 키는 검사 밖이다 — 선언과 목록을 맞대어 본다.
+    /// 좌변이 실제로 소스를 읽었나 — 0 건이면 아래 키 대조가 공허하다. 이 파일 자신이 들어 있어야 한다.
     #[test]
     fn the_key_guard_reads_every_module() {
-        let listed: Vec<&str> = SOURCES.iter().map(|(name, _)| *name).collect();
-        let decl = |src: &str, dir: &str| -> Vec<String> {
-            src.lines()
-                .filter_map(|l| {
-                    l.trim()
-                        .strip_prefix("mod ")?
-                        .strip_suffix(';')
-                        .map(str::to_string)
-                })
-                .map(|m| format!("{dir}{m}.rs"))
-                .collect()
-        };
-        let mut declared = decl(include_str!("main.rs"), "");
-        declared.extend(decl(include_str!("session_surface.rs"), "session_surface/"));
-        // 분모를 먼저 본다 — 선언을 0 건 읽으면 아래 대조가 공허하다.
+        let got = sources();
+        assert!(got.len() >= 60, "소스를 {}개만 읽었다", got.len());
         assert!(
-            declared.len() >= 25,
-            "모듈 선언을 {}건만 읽었다",
-            declared.len()
+            got.iter()
+                .any(|(p, body)| p.ends_with("i18n.rs") && body.contains("fn sources()")),
+            "좌변에 i18n.rs 자신이 없다"
         );
-        for m in &declared {
-            assert!(listed.contains(&m.as_str()), "{m} 이 키 검사 좌변에 없다");
-        }
     }
 
     /// **코드가 부르는 키가 lang 파일 셋에 다 있나**(2026-09-28).
@@ -294,7 +228,8 @@ mod tests {
     #[test]
     fn every_key_the_code_calls_exists_in_all_locales() {
         // 주석 줄은 뺀다 — 이 파일의 설명문이 `i18n::t("키")` 를 예로 든다.
-        let src: String = SOURCES
+        let all = sources();
+        let src: String = all
             .iter()
             .flat_map(|(_, body)| body.lines())
             .filter(|l| !l.trim_start().starts_with("//"))

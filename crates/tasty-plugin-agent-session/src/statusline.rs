@@ -928,7 +928,7 @@ mod tests {
     /// 대화 탭의 조작 갈래가 접기 단추를 여기로 보낸다 — 빠지면 단추가 아무 일도 안 한다.
     #[test]
     fn the_tab_routes_the_fold_button_here() {
-        let main = include_str!("main.rs");
+        let main = crate::test_support::wiring_source();
         let body = main
             .split("fn tab_control")
             .nth(1)
@@ -976,7 +976,7 @@ mod tests {
         assert!(!copy_cwd(&clip, 7, &c, "about:blank#agent-status=1"));
         assert_eq!(clip.0.borrow().len(), 1);
         // 이 탭의 조작 갈래가 여기로 보낸다.
-        let main = include_str!("main.rs");
+        let main = crate::test_support::wiring_source();
         let body = main
             .split("fn tab_control")
             .nth(1)
@@ -1022,7 +1022,7 @@ mod tests {
         assert!(!copy_surface(&clip, 42, "about:blank#agent-copy-cwd=1"));
         assert_eq!(clip.0.borrow().len(), 1);
         // 이 탭의 조작 갈래가 여기로 보낸다.
-        let main = include_str!("main.rs");
+        let main = crate::test_support::wiring_source();
         let body = main
             .split("fn tab_control")
             .nth(1)
@@ -1086,7 +1086,7 @@ mod tests {
         ));
         assert_eq!(clip.0.borrow().last().map(String::as_str), Some("sup-1"));
         // 이 탭의 조작 갈래가 여기로 보낸다 · 페이지 앱이 같은 모양을 그린다.
-        let main = include_str!("main.rs");
+        let main = crate::test_support::wiring_source();
         let body = main
             .split("fn tab_control")
             .nth(1)

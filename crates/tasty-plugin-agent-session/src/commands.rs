@@ -232,12 +232,12 @@ mod tests {
     /// 턴 끝 처리가 이 함수를 거쳐야 빈 `/compact` 답이 바뀐다 — 함수만 있고 안 부르면 아무 일도 없다.
     #[test]
     fn the_turn_end_runs_the_answer_through_here() {
-        let main = include_str!("main.rs");
+        let main = crate::test_support::wiring_source();
         let done = main
-            .split("\"agent_session.turn_done\" =>")
+            .split("fn turn_done(")
             .nth(1)
             .expect("턴 끝 처리가 없다");
-        let body = done.split("BRIEF_DONE =>").next().unwrap_or(done);
+        let body = done.split("fn brief_done(").next().unwrap_or(done);
         assert!(
             body.contains("commands::shown_answer("),
             "턴 끝이 커맨드 답을 안 거친다"

@@ -6,11 +6,12 @@
 //! 활동 폴링이 탭의 `SyncState::reclaimed` 를 켜 둔다 — 회수된 세션에는 현행화를 다시 열지 않는다.
 
 use crate::session_surface::Convo;
-use crate::supervisor::Supervisor;
 use crate::surface_link;
 use crate::surface_link::SendHost;
 
-impl crate::SupervisorPlugin {
+impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
+    crate::SupervisorPlugin<H, S>
+{
     /// 탭 하나의 세션을 내린다 — 그새 할 일이 생겼으면(`sync_compact::settled`) 그대로 둔다.
     pub(crate) fn idle_reclaim(&mut self, host: &impl SendHost, sid: u32) {
         let Some(c) = self.convos.get_mut(&sid) else {

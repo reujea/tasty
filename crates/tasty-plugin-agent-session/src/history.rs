@@ -573,7 +573,7 @@ mod tests {
     /// 복원(`restoring`)과 이미 턴이 있는 탭은 건너뛰어야 한다(스냅샷이 정본이다).
     #[test]
     fn opening_a_tab_loads_the_history() {
-        let main = include_str!("main.rs");
+        let main = crate::test_support::wiring_source();
         let body = main
             .split("fn open_session_surface")
             .nth(1)
@@ -647,7 +647,7 @@ mod tests {
     /// 복원 경로가 뒤에서 읽기를 건다 — 스냅샷이 비었을 때만.
     #[test]
     fn a_restored_empty_tab_loads_in_the_background() {
-        let main = include_str!("main.rs");
+        let main = crate::test_support::wiring_source();
         let body = main
             .split("fn open_session_surface")
             .nth(1)

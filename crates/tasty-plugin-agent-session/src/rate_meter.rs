@@ -242,7 +242,9 @@ fn instant_of(at: i64, now_unix: i64, now: std::time::Instant) -> std::time::Ins
     now.checked_sub(Duration::from_secs(ago)).unwrap_or(now)
 }
 
-impl crate::SupervisorPlugin {
+impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
+    crate::SupervisorPlugin<H, S>
+{
     /// `flush_queues` 의 앞 — 잴 프로필을 알리고, 잰 값을 탭과 차단기에 싣는다. 바뀐 탭만 상태줄을 다시 그린다.
     pub(crate) fn apply_meters(&mut self) {
         let Some(host) = self.host.clone() else {
@@ -463,7 +465,7 @@ mod tests {
     /// 2초 루프가 계측을 싣고, plugin 이 뜰 때 측정 스레드를 띄운다.
     #[test]
     fn the_loop_applies_meters_and_the_start_spawns_the_thread() {
-        let main = include_str!("main.rs");
+        let main = crate::test_support::wiring_source();
         let prod = main.split("#[cfg(test)]").next().unwrap_or(main);
         let flush = prod
             .split("fn flush_queues(")

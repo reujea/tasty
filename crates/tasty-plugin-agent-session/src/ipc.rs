@@ -7,6 +7,7 @@
 //! 돌려주고, 여기서 데몬 오류의 종류에 맞는 코드를 고른다.
 
 use super::*;
+use crate::turn_done::BRIEF_DONE;
 
 /// **전제 미충족** — 데몬 부재·소켓 사망. 재시도해도 같다.
 ///
@@ -87,6 +88,14 @@ pub(crate) fn answer_later(
     start(defer_reply(reply));
     Ok(Value::Null)
 }
+
+/// 답을 미루는 메서드 — 턴이 끝나야 답이 있어 worker 를 막지 않는다(`tell` 모듈).
+pub(crate) const DEFERRED_METHODS: &[&str] = &[
+    "agent_session.tell",
+    "agent_session.clear",
+    "agent_session.add_dir",
+    "agent_session.remove_dir",
+];
 
 /// 미룬 답(SDK `DeferredReply`)을 로직이 쓰는 답 함수로 감싼다 — 오류는 보낼 때 IPC 오류로 옮긴다.
 pub(crate) fn defer_reply(reply: tasty_plugin_sdk::DeferredReply) -> tell::Reply {
@@ -852,6 +861,148 @@ pub(crate) fn session_brief(
 pub(crate) fn is_brief(sent: &str) -> bool {
     let first = sent.lines().next().unwrap_or_default();
     first.starts_with("[tasty] ") && first.contains("agent-session")
+}
+
+impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
+    crate::SupervisorPlugin<H, S>
+{
+    /// IPC 메서드를 이름으로 골라 부른다 — 로직의 오류는 여기서 IPC 오류로 옮긴다.
+    ///
+    /// 답을 미룬 메서드([`DEFERRED_METHODS`])는 `deferred` 에 답할 권리가 실려 온다.
+    pub(crate) fn dispatch_ipc(
+        &mut self,
+        method: &str,
+        params: &Value,
+        host: &impl SendHost,
+        deferred: Option<tasty_plugin_sdk::DeferredReply>,
+    ) -> Result<Value, IpcMethodError> {
+        // 데몬 경계를 **한 자리에서** 만든다 — 종전에는 핸들러마다
+        // `default_port_file()` 를 다시 불렀다(11군데).
+        let sup = self.sup;
+        // 세션을 겨눈 명령은 휴식 시계를 민다 — 회수 기한만 늦추고 캐시 시계는 안 건드린다.
+        if sync_compact::TOUCHING_METHODS.contains(&method)
+            && let Ok(sid) = require_surface(params)
+            && let Some(c) = self.convos.get_mut(&sid)
+        {
+            c.sync.touch(std::time::Instant::now());
+        }
+        match method {
+            "agent_session.list" => handle_list(&sup),
+            "agent_session.link" => {
+                let r = handle_link(host, &sup, params);
+                self.reopen_linked(r.is_ok(), params);
+                r
+            }
+            "agent_session.of_surface" => handle_of_surface(host, params),
+            "agent_session.unlink" => handle_unlink(host, params),
+            "agent_session.siblings" => handle_siblings(host, params),
+            "agent_session.links" => handle_links(host),
+            // API 트래픽 조절의 한도 · 바이트 · 터널 수.
+            "agent_session.traffic" => Ok(traffic::global().report()),
+            "agent_session.status" => handle_status(host, &sup, params),
+            "agent_session.sleep" => handle_sleep(host, &sup, params),
+            "agent_session.tell" => match deferred {
+                Some(reply) => {
+                    self.tell_later(params, defer_reply(reply));
+                    Ok(Value::Null)
+                }
+                None => handle_tell(host, &sup, params),
+            },
+            "agent_session.clear" => answer_later(deferred, |r| self.clear_later(params, r)),
+            // 워커가 `/clear` 턴을 끝냈다 — 탭의 대화를 비우고 다시 그린다.
+            clear::METHOD => {
+                let (sid, got) = clear::parse_done(params)
+                    .ok_or_else(|| IpcMethodError::new(i18n::t("sup.err.need_surface_id")))?;
+                self.clear_done(sid, got);
+                Ok(json!({ "surface_id": sid }))
+            }
+            // 대화 탭의 현행화 → compact(수동). 시작했는지만 답한다 — 끝은 탭의 상태줄이 보인다.
+            "agent_session.sync_compact" => Ok(self.sync_by_ipc(params)?),
+            // 대화 탭의 체크리스트 게이트를 켜고 끄거나 본다.
+            // 워커가 compact 턴을 끝냈다.
+            sync_compact::METHOD => {
+                let (sid, got) = sync_compact::parse_done(params)
+                    .ok_or_else(|| IpcMethodError::new(i18n::t("sup.err.need_surface_id")))?;
+                self.sync_done(sid, got);
+                Ok(json!({ "surface_id": sid }))
+            }
+            "agent_session.add_dir" => answer_later(deferred, |r| self.dir_later(params, r, false)),
+            "agent_session.remove_dir" => {
+                answer_later(deferred, |r| self.dir_later(params, r, true))
+            }
+            "agent_session.lifecycle_busy" => {
+                Ok(activity::busy_report(&self.activity, &self.convos))
+            }
+            "agent_session.sync" => handle_sync(host, &sup, &mut self.reclaim_marked),
+            //  워커가 답을 들고 돌아왔다 — 그 턴의 자리를 채우고 다시 그린다.
+            //
+            // 이 메서드는 **워커만 부른다**(`self_invoke`). 바깥에 열려
+            // 있는 것이 마음에 걸릴 수 있으나, 남이 불러도 하는 일은
+            // *"그 자리에 이 텍스트를 넣는다"* 뿐이라 데몬을 건드리지 않는다.
+            "agent_session.turn_done" => Ok(self.turn_done(host, params)?),
+            // 맥락 워커가 끝났다 — 바쁨을 풀고, 쌓인 첫 메시지를 이 탭의 턴으로 보낸다.
+            BRIEF_DONE => Ok(self.brief_done(host, params)?),
+            // 워커가 데몬의 `turn_active` 를 들고 돌아왔다(`activity` 모듈).
+            activity::METHOD => {
+                self.activity_polled(host, params);
+                Ok(json!({}))
+            }
+            // 복원된 탭의 이전 턴을 워커가 다 읽었다(`history` 모듈).
+            history::METHOD => {
+                if let Some(sid) = history::apply_loaded(&mut self.convos, params)
+                    && let Some(c) = self.convos.get(&sid)
+                {
+                    session_surface::push(host, &self.sup, sid, c, self.activity.is_busy(c));
+                }
+                Ok(json!({}))
+            }
+            // 기록 꼬리를 다 읽었다 — 빠진 답을 채웠으면 다시 그린다(`catch_up` 모듈).
+            catch_up::METHOD => {
+                self.caught_up(host, params);
+                Ok(json!({}))
+            }
+            // 세션 구독 워커가 이벤트를 넘겼다(`stream` 모듈).
+            stream::METHOD => {
+                self.after_stream(host, params);
+                self.flush_queues();
+                Ok(json!({}))
+            }
+            "agent_session.abort" => handle_abort(host, &sup, params),
+            "agent_session.delete" => handle_delete(&sup, params),
+            "agent_session.start" => {
+                let r = handle_start_or_copy(host, &sup, params);
+                self.reopen_linked(r.is_ok(), params);
+                r
+            }
+            "agent_session.broadcast" => handle_broadcast(&sup, params),
+            "agent_session.profile_list" => handle_profile_list(&sup),
+            "agent_session.profile_show" => handle_profile_show(&sup, params),
+            "agent_session.profile_set" => handle_profile_set(params),
+            "agent_session.profile_remove" => handle_profile_remove(params),
+            "agent_session.role_list" => handle_role_list(),
+            "agent_session.role_add" => handle_role_add(params),
+            "agent_session.role_scan" => handle_role_scan(params),
+            "agent_session.role_remove" => handle_role_remove(params),
+            "agent_session.watch" => handle_watch(host, &sup, params),
+            "agent_session.output" => handle_output(host, &sup, params),
+            // 에이전트 내역(읽기 전용) — 패널과 같은 값을 돌려준다(`subagents::by_ipc`).
+            "agent_session.agent_log" => {
+                let sid = require_surface(params)?;
+                subagents::by_ipc(host, &sup, &mut self.convos, sid)
+                    .ok_or_else(|| IpcMethodError::new(i18n::t("sup.err.tab_has_no_session")))
+            }
+            // 탭을 다시 그린다 — 자동 sync 와 사용자 호출 둘 다 쓴다.
+            "agent_session.repaint" => {
+                let sid = require_surface(params)?;
+                if let Some(c) = self.convos.get(&sid) {
+                    session_surface::push(host, &self.sup, sid, c, false);
+                }
+                Ok(json!({ "surface_id": sid, "repainted": true }))
+            }
+            // ⚠️ SDK 가 코드를 갖는 생성자를 준다 — `not_found` 는 -32601 이다.
+            other => Err(IpcMethodError::not_found(other)),
+        }
+    }
 }
 
 #[cfg(test)]

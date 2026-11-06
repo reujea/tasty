@@ -229,7 +229,9 @@ fn notify_on<H: HostCall>(host: &H) -> bool {
     .unwrap_or(DEFAULT_ON)
 }
 
-impl crate::SupervisorPlugin {
+impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
+    crate::SupervisorPlugin<H, S>
+{
     /// 턴 끝(`judge_after_result`) — 그 턴의 첫 호출을 판정하고 지표·알림을 낸다. `gap` 은 직전
     /// 턴 끝부터 이번 턴 첫 호출까지(모르면 `None`).
     pub(crate) fn watch_cache(&mut self, host: &impl SendHost, sid: u32, gap: Option<Duration>) {

@@ -108,7 +108,9 @@ pub fn tokens(c: &Convo, busy: bool, now: Instant, now_unix: i64) -> Vec<Value> 
     l
 }
 
-impl crate::SupervisorPlugin {
+impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
+    crate::SupervisorPlugin<H, S>
+{
     /// 설정 묶음을 탭마다 싣고, 시계 기한이 바뀐 탭의 상태줄을 다시 그린다(`flush_queues`).
     pub(crate) fn note_clocks(&mut self, host: &impl SendHost, knobs: &Knobs) {
         for (&sid, c) in self.convos.iter_mut() {
@@ -192,7 +194,7 @@ mod tests {
     /// 판정 고리가 시계를 싣는다 — 안 부르면 설정이 바뀌어도 시계가 그대로다.
     #[test]
     fn the_flush_loop_notes_the_clocks() {
-        let src = include_str!("main.rs");
+        let src = crate::test_support::wiring_source();
         let body = src
             .split("fn flush_queues(")
             .nth(1)

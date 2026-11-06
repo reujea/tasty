@@ -27,9 +27,9 @@ use std::path::Path;
 use crate::agents::{self, AgentProfile};
 use crate::i18n::t1;
 use crate::roles;
+use crate::session_surface;
 use crate::session_surface::{has_mark, percent_decode, query_of};
 use crate::surface_link::SendHost;
-use crate::{SupervisorPlugin, session_surface};
 
 pub use view::{FORM_SCRIPT, render_agents, render_roles, role_picker};
 
@@ -230,7 +230,9 @@ pub fn apply(action: &Action, profiles_dir: &Path, roles_file: &Path) -> Result<
     }
 }
 
-impl SupervisorPlugin {
+impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
+    crate::SupervisorPlugin<H, S>
+{
     /// 관리 요청을 반영하고 시작 화면을 다시 그린다 — 결과 한 줄을 그 탭 위에 남긴다.
     pub(crate) fn apply_manage(&mut self, host: &impl SendHost, sid: u32, action: &Action) {
         let (Some(dir), Some(file)) = (agents::default_dir(), roles::default_file()) else {

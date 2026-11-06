@@ -20,9 +20,11 @@ pub fn surface_of(payload: &Value) -> Option<u32> {
         .and_then(|n| u32::try_from(n).ok())
 }
 
-impl crate::SupervisorPlugin {
+impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
+    crate::SupervisorPlugin<H, S>
+{
     /// WebView 가 새로 생겼다 — 그 탭의 지금 문서를 싣는다. 모르는 탭이면(이미 닫힘) 그냥 둔다.
-    pub(crate) fn webview_created<H: HostCall>(&self, host: &H, payload: &Value) {
+    pub(crate) fn webview_created(&self, host: &impl HostCall, payload: &Value) {
         let Some(sid) = surface_of(payload) else {
             tracing::warn!("[agent_session] {WEBVIEW_CREATED_EVENT} 모양이 틀리다: {payload}");
             return;
@@ -45,7 +47,7 @@ mod tests {
 
     #[test]
     fn a_created_webview_gets_the_whole_document_again() {
-        let mut plugin = crate::SupervisorPlugin::default();
+        let mut plugin = crate::test_support::TestPlugin::default();
         plugin
             .convos
             .insert(7, crate::session_surface::Convo::default());
@@ -56,7 +58,7 @@ mod tests {
 
     #[test]
     fn an_unknown_or_malformed_notice_loads_nothing() {
-        let mut plugin = crate::SupervisorPlugin::default();
+        let mut plugin = crate::test_support::TestPlugin::default();
         plugin
             .convos
             .insert(7, crate::session_surface::Convo::default());
@@ -79,8 +81,8 @@ mod tests {
     /// `on_event` 가 이 키를 받아 여기로 넘겨야 한다 — 처리기만 있고 배선이 빠지면 위 검사는 통과한다.
     #[test]
     fn on_event_routes_the_notice_here() {
-        let main = include_str!("main.rs");
-        let body = &main[main.find("fn on_event(").unwrap()..];
+        let main = crate::test_support::wiring_source();
+        let body = &main[main.find("fn on_host_event(").unwrap()..];
         let body = &body[..body.find("\n    }\n").unwrap()];
         assert!(body.contains("lazy_webview::WEBVIEW_CREATED_EVENT"));
         assert!(body.contains("self.webview_created("));

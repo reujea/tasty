@@ -4,10 +4,14 @@
 //! 닿아 이 덩어리를 옮겼다.
 use serde_json::{Value, json};
 
+use crate::plugin::Started;
 use crate::surface_link::SendHost;
+use crate::turn_done::BRIEF_DONE;
 use crate::*;
 
-impl SupervisorPlugin {
+impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
+    crate::SupervisorPlugin<H, S>
+{
     /// 세션을 새로 띄우고 **이 탭에 잇는다**.
     ///
     /// 못 이으면 띄운 것을 되돌린다 — 이어지지 않은 세션은 아무도 못 찾고

@@ -881,7 +881,9 @@ pub fn by_ipc<H: crate::surface_link::HostCall, S: Supervisor>(
 }
 
 /// 탭 쪽 처리 — 대화를 만지므로 plugin 의 메서드로 둔다.
-impl crate::SupervisorPlugin {
+impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
+    crate::SupervisorPlugin<H, S>
+{
     /// 원문 줄 뒤 · 활동 폴링마다 부른다.
     pub(crate) fn refresh_subagents(&mut self, host: &impl SendHost) {
         refresh_due(host, &self.sup, &mut self.convos, Instant::now());
@@ -1475,7 +1477,7 @@ mod tests {
     #[test]
     fn the_panel_is_drawn_fed_and_routed_here() {
         let shipped = |src: &'static str| &src[..src.find("#[cfg(test)]").unwrap_or(src.len())];
-        let main = shipped(include_str!("main.rs"));
+        let main = crate::test_support::wiring_source();
         assert!(main.contains("subagents::parse(url)"));
         assert!(main.contains("subagents::click("));
         let surface = include_str!("session_surface.rs");
@@ -1487,8 +1489,8 @@ mod tests {
         assert!(stream.contains("convo.subs.on_raw(format, line)"));
         let catch_up = shipped(include_str!("catch_up.rs"));
         assert!(catch_up.contains("self.refresh_subagents(host)"));
-        let tick = &main[main.find("activity::METHOD =>").unwrap()..];
-        let tick = &tick[..tick.find("Ok(json!({}))").unwrap()];
-        assert!(tick.contains("self.refresh_subagents(&host)"));
+        let tick = &main[main.find("fn activity_polled(").unwrap()..];
+        let tick = &tick[..tick.find("\n    }\n").unwrap()];
+        assert!(tick.contains("self.refresh_subagents(host)"));
     }
 }

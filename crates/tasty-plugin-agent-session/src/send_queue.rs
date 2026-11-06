@@ -307,7 +307,7 @@ mod tests {
     #[test]
     fn every_enqueue_goes_through_push() {
         for (name, src) in [
-            ("main.rs", include_str!("main.rs")),
+            ("main.rs", crate::test_support::wiring_source()),
             ("start.rs", include_str!("start.rs")),
             ("retry_429.rs", include_str!("retry_429.rs")),
             ("clear.rs", include_str!("clear.rs")),
@@ -323,8 +323,8 @@ mod tests {
                 assert!(!prod.contains(bad), "{name} 가 대기열을 직접 고친다: {bad}");
             }
         }
-        assert!(include_str!("main.rs").contains("send_queue::restore("));
-        assert!(include_str!("main.rs").contains("send_queue::remove_for(&id)"));
+        assert!(crate::test_support::wiring_source().contains("send_queue::restore("));
+        assert!(crate::test_support::wiring_source().contains("send_queue::remove_for(&id)"));
     }
 
     #[test]

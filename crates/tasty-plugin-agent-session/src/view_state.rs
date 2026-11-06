@@ -128,7 +128,9 @@ pub fn save_msg(on: bool) -> Value {
     json!({ "type": "view.save", "on": on })
 }
 
-impl crate::SupervisorPlugin {
+impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
+    crate::SupervisorPlugin<H, S>
+{
     /// 페이지 이동 하나를 본다 — 쓰던 글 표식이면 받아 두고 `true`(다른 처리기에 넘기지 않는다). 보내기
     /// 표식이면 입력칸이 비었으므로 쓰던 글도 비운다 — 안 비우면 다시 실은 문서가 보낸 말을 되살린다.
     pub(crate) fn take_view_nav(&mut self, sid: u32, url: &str) -> bool {
@@ -205,14 +207,14 @@ mod tests {
     /// 보내기는 쓰던 글을 비운다 — 안 비우면 다시 실은 문서가 보낸 말을 입력칸에 되살린다.
     #[test]
     fn the_navigation_handler_takes_drafts_before_logging_and_clears_them_on_send() {
-        let src = include_str!("main.rs");
+        let src = crate::test_support::wiring_source();
         let nav = src
-            .split("fn on_webview_navigation_attempt(")
+            .split("fn navigate(")
             .nth(1)
             .and_then(|s| s.split("\n    fn ").next())
             .expect("navigation 핸들러가 없다");
         let take = nav
-            .find("self.take_view_nav(ctx.surface_id, &ctx.url)")
+            .find("self.take_view_nav(surface_id, url)")
             .expect("쓰던 글을 안 받는다");
         let log = nav.find("navigation url = ").expect("로그가 없다");
         assert!(take < log, "쓰던 글이 로그에 먼저 찍힌다");
@@ -227,7 +229,7 @@ mod tests {
     /// 보내기는 쓰던 글을 비우고, 쓰던 글 표식만 거둔다(다른 표식은 다음 처리기로 간다).
     #[test]
     fn sending_clears_the_draft_and_only_draft_marks_are_taken() {
-        let mut p = crate::SupervisorPlugin::default();
+        let mut p = crate::test_support::TestPlugin::default();
         p.convos.insert(7, Convo::default());
         assert!(p.take_view_nav(7, "about:blank#agent-view=1&d=hi"));
         assert_eq!(p.convos[&7].view.draft, "hi");

@@ -113,7 +113,9 @@ pub fn apply(convos: &mut Convos, params: &Value) -> Option<u32> {
 }
 
 /// 탭 쪽 처리 — 대화 · 활동 · 구독을 함께 만지므로 plugin 의 메서드로 둔다.
-impl crate::SupervisorPlugin {
+impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
+    crate::SupervisorPlugin<H, S>
+{
     /// 기록 꼬리를 다 읽었다 — 빠진 답을 채웠으면 다시 그린다.
     pub(crate) fn caught_up(&mut self, host: &impl SendHost, params: &Value) {
         if let Some(sid) = apply(&mut self.convos, params)

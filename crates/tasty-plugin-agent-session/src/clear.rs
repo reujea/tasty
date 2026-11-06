@@ -263,7 +263,9 @@ pub fn begin<S: crate::supervisor::Supervisor + Send + 'static>(
 }
 
 /// 탭 쪽 처리 — plugin 상태(대화 · 활동 · 대기 호출)를 함께 만지므로 plugin 의 메서드로 둔다.
-impl crate::SupervisorPlugin {
+impl<H: crate::surface_link::SendHost, S: crate::supervisor::SupervisorHandle>
+    crate::SupervisorPlugin<H, S>
+{
     /// 입력칸에 친 `/clear` 면 비우고 `true` — 페이지가 대기 칸에 올린 임시 항목을 거둔다.
     pub(crate) fn clear_typed(&mut self, host: &impl SendHost, sid: u32, url: &str) -> bool {
         if !session_surface::parse_input(url).is_some_and(|t| is_command(&t)) {
