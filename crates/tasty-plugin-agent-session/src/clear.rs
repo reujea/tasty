@@ -26,9 +26,9 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
-use tasty_plugin_sdk::IpcMethodError;
+use crate::app_error::AppError;
 
-use crate::ipc::session_for;
+use crate::request::session_for;
 use crate::session_surface::{self, Convo, escape, has_mark, query_of};
 use crate::surface_link::SendHost;
 use crate::tell::{self, Reply};
@@ -159,7 +159,7 @@ impl Waiting {
         for reply in self.replies.remove(&sid).unwrap_or_default() {
             let r = match got {
                 Ok(()) => Ok(answer(sid, session)),
-                Err(why) => Err(tasty_plugin_sdk::IpcMethodError::new(why.clone())),
+                Err(why) => Err(AppError::new(why.clone())),
             };
             if !reply(r) {
                 tracing::debug!("[agent_session] surface={sid}: 비우기 답을 받을 호출이 이미 없다");
@@ -207,7 +207,7 @@ pub fn direct<S: crate::supervisor::Supervisor + Send + 'static>(
                 let r = sup
                     .send_input(&session, COMMAND)
                     .map(|_| answer(sid, &session))
-                    .map_err(|e| tasty_plugin_sdk::IpcMethodError::new(e.to_string()));
+                    .map_err(|e| AppError::new(e.to_string()));
                 if !reply(r) {
                     tracing::debug!(
                         "[agent_session] surface={sid}: 비우기 답을 받을 호출이 이미 없다"
@@ -307,7 +307,7 @@ impl crate::SupervisorPlugin {
                 tracing::info!("[agent_session] surface={sid}: 비우기 거절: {why}");
                 session_surface::patch(host, sid, &note_msg(Some(&why)));
                 if let Some(reply) = reply
-                    && !reply(Err(IpcMethodError::new(why)))
+                    && !reply(Err(AppError::new(why)))
                 {
                     tracing::debug!(
                         "[agent_session] surface={sid}: 비우기 답을 받을 호출이 이미 없다"
@@ -320,7 +320,7 @@ impl crate::SupervisorPlugin {
     /// `agent_session.clear` — 대화 탭이면 그 탭을 비우고, 아니면 세션에 바로 `/clear` 를 보낸다.
     pub(crate) fn clear_later(&mut self, params: &Value, reply: tell::Reply) {
         let Some(hh) = self.host.clone() else {
-            reply(Err(IpcMethodError::new(i18n::t("sup.err.worker_spawn"))));
+            reply(Err(AppError::new(i18n::t("sup.err.worker_spawn"))));
             return;
         };
         let (sid, session) = match session_for(&hh, params) {

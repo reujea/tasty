@@ -28,6 +28,7 @@ mod activity;
 mod add_dir;
 mod agent_log;
 mod agents;
+mod app_error;
 mod budget;
 mod cache_watch;
 mod catch_up;
@@ -55,6 +56,7 @@ mod prompts;
 mod rate_block;
 mod rate_meter;
 mod remaining;
+mod request;
 mod retry_429;
 mod roles;
 mod send_queue;
@@ -83,7 +85,9 @@ mod view_state;
 /// (~0.10초)이 묻힐 만큼은 길게.
 const AUTO_SYNC_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
+use app_error::AppError;
 use ipc::*;
+use request::{require_surface, session_for};
 use serde_json::{Value, json};
 use supervisor::Supervisor;
 use surface_link::{HostCall, SendHost};
@@ -93,63 +97,6 @@ use tasty_plugin_sdk::{
 
 const PLUGIN_ID: &str = "com.tasty.agent-session";
 const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-
-/// **전제 미충족** — 데몬 부재·소켓 사망. 재시도해도 같다.
-///
-/// 그쪽 CLI 의 종료 코드 2 와 같은 축이다. JSON-RPC 구현 정의 범위
-/// (-32000..-32099)에서 골랐다.
-const CODE_PRECONDITION: i32 = -32001;
-/// 프로토콜 불일치 — 프레이밍·JSON 모양이 어긋났다.
-const CODE_PROTOCOL: i32 = -32002;
-/// **데몬이 거절했다** — 말은 통했고 요청이 안 받아들여졌다.
-///
-/// ⚠️ `CODE_PROTOCOL` 과 가른다. 저것은 *"말이 안 통한다"* 라 연결을
-/// 다시 맺어야 하고, 이것은 **요청을 고쳐야** 한다(없는 세션·없는 agent·
-/// 맞지 않는 상태). 한 코드로 합치면 소비자가 재시도 여부를 못 정한다.
-const CODE_DAEMON_REFUSED: i32 = -32003;
-
-/// 데몬 오류 `kind` 를 우리 코드로 옮긴다.
-///
-/// **`reason` 문자열로 분기하지 않는다** — 그것은 사람용이라 바뀐다.
-/// supervisor 가 `kind` 를 구조로 주는 이유가 이것이다(그쪽 spec §4).
-///
-/// **모르는 `kind` 는 거절로 본다** — 결함(`failed`)으로 올리면 없는
-/// 회귀를 세고, 전제 미충족으로 내리면 진짜 결함을 놓친다. 그 사이가
-/// *"우리가 모르는 거절"* 이다.
-/// 데몬 오류를 **한 자리에서** IPC 오류로 옮긴다.
-///
-/// 종전에는 이 갈래가 네 곳에 흩어져 있었고, `Daemon` 을 더하자 그
-/// 넷이 전부 컴파일 오류가 됐다 — 갈래가 늘 때마다 같은 일이 난다.
-fn to_ipc_error(e: supervisor::ClientError) -> IpcMethodError {
-    // **결함만 경고로 올린다.** 전제 미충족(데몬 없음·CLI 없음)까지
-    // 경고로 찍으면 로그가 환경 문제로 덮여 진짜 회귀가 묻힌다.
-    if e.is_product_failure() {
-        tracing::warn!("agent-supervisor 제품 결함: {e}");
-    }
-    match e {
-        // 전제 미충족을 결함으로 올리지 않는다 — 데몬이 없는 것은
-        // 환경이지 버그가 아니며, 섞으면 사용자가 무한 재시도한다.
-        supervisor::ClientError::Unavailable(m) => IpcMethodError::with_code(m, CODE_PRECONDITION),
-        // 데몬이 묶였거나 답이 늦은 것도 환경이다 — 결함으로 안 올린다.
-        e @ supervisor::ClientError::TimedOut(_) => {
-            IpcMethodError::with_code(e.to_string(), CODE_PRECONDITION)
-        }
-        supervisor::ClientError::Daemon { kind, detail } => {
-            IpcMethodError::with_code(detail, code_for_daemon_kind(&kind))
-        }
-    }
-}
-
-fn code_for_daemon_kind(kind: &str) -> i32 {
-    match kind {
-        // 환경 문제 — 재시도해도 같다. 사용자가 고칠 것이 있다.
-        "precondition" => CODE_PRECONDITION,
-        // 제품 결함 — 회귀로 집계된다.
-        "failed" => CODE_PROTOCOL,
-        // 요청을 고치면 된다(없는 세션·없는 agent·맞지 않는 상태·잘못된 요청).
-        _ => CODE_DAEMON_REFUSED,
-    }
-}
 
 /// 맥락 워커가 끝을 알리는 자기 호출 — `begin_started` 가 띄운 워커만 부른다.
 const BRIEF_DONE: &str = "agent_session.brief_done";
@@ -401,11 +348,11 @@ impl SupervisorPlugin {
     /// 여기서 난 오류도 `reply` 로 보낸다 — 답을 미뤘으므로 돌려주는 값은 버려진다.
     fn tell_later(&mut self, params: &Value, reply: tell::Reply) {
         let Some(hh) = self.host.clone() else {
-            reply(Err(IpcMethodError::new(i18n::t("sup.err.worker_spawn"))));
+            reply(Err(AppError::new(i18n::t("sup.err.worker_spawn"))));
             return;
         };
         let target = session_for(&hh, params)
-            .and_then(|(sid, session)| Ok((sid, session, ipc::tell_text(params)?)));
+            .and_then(|(sid, session)| Ok((sid, session, request::tell_text(params)?)));
         let (sid, session, text) = match target {
             Ok(t) => t,
             Err(e) => {
@@ -1136,7 +1083,7 @@ impl Plugin for SupervisorPlugin {
             "agent_session.list" => handle_list(&sup),
             "agent_session.link" => {
                 let r = handle_link(&host, &sup, &params);
-                self.reopen_linked(&r, &params);
+                self.reopen_linked(r.is_ok(), &params);
                 r
             }
             "agent_session.of_surface" => handle_of_surface(&host, &params),
@@ -1149,18 +1096,12 @@ impl Plugin for SupervisorPlugin {
             "agent_session.sleep" => handle_sleep(&host, &sup, &params),
             "agent_session.tell" => match deferred {
                 Some(reply) => {
-                    self.tell_later(&params, Box::new(move |r| reply.send(r)));
+                    self.tell_later(&params, defer_reply(reply));
                     Ok(Value::Null)
                 }
                 None => handle_tell(&host, &sup, &params),
             },
-            "agent_session.clear" => match deferred {
-                Some(reply) => {
-                    self.clear_later(&params, Box::new(move |r| reply.send(r)));
-                    Ok(Value::Null)
-                }
-                None => Err(IpcMethodError::new(i18n::t("sup.err.worker_spawn"))),
-            },
+            "agent_session.clear" => answer_later(deferred, |r| self.clear_later(&params, r)),
             // 워커가 `/clear` 턴을 끝냈다 — 탭의 대화를 비우고 다시 그린다.
             clear::METHOD => {
                 let (sid, got) = clear::parse_done(&params)
@@ -1169,7 +1110,7 @@ impl Plugin for SupervisorPlugin {
                 Ok(json!({ "surface_id": sid }))
             }
             // 대화 탭의 현행화 → compact(수동). 시작했는지만 답한다 — 끝은 탭의 상태줄이 보인다.
-            "agent_session.sync_compact" => self.sync_by_ipc(&params),
+            "agent_session.sync_compact" => Ok(self.sync_by_ipc(&params)?),
             // 대화 탭의 체크리스트 게이트를 켜고 끄거나 본다.
             // 워커가 compact 턴을 끝냈다.
             sync_compact::METHOD => {
@@ -1178,8 +1119,12 @@ impl Plugin for SupervisorPlugin {
                 self.sync_done(sid, got);
                 Ok(json!({ "surface_id": sid }))
             }
-            "agent_session.add_dir" => self.dir_deferred(deferred, &params, false),
-            "agent_session.remove_dir" => self.dir_deferred(deferred, &params, true),
+            "agent_session.add_dir" => {
+                answer_later(deferred, |r| self.dir_later(&params, r, false))
+            }
+            "agent_session.remove_dir" => {
+                answer_later(deferred, |r| self.dir_later(&params, r, true))
+            }
             "agent_session.lifecycle_busy" => {
                 Ok(activity::busy_report(&self.activity, &self.convos))
             }
@@ -1254,7 +1199,7 @@ impl Plugin for SupervisorPlugin {
                     let got = got.clone();
                     self.tells.settle(sid, at, |session| match &got {
                         Ok(_) => Ok(tell::answer(sid, session, &raw, cleared)),
-                        Err(why) => Err(IpcMethodError::new(why.clone())),
+                        Err(why) => Err(AppError::new(why.clone())),
                     });
                 }
                 let mut stopped = false;
@@ -1337,8 +1282,8 @@ impl Plugin for SupervisorPlugin {
             "agent_session.abort" => handle_abort(&host, &sup, &params),
             "agent_session.delete" => handle_delete(&sup, &params),
             "agent_session.start" => {
-                let r = self.start_by_ipc(&host, &sup, &params);
-                self.reopen_linked(&r, &params);
+                let r = handle_start_or_copy(&host, &sup, &params);
+                self.reopen_linked(r.is_ok(), &params);
                 r
             }
             "agent_session.broadcast" => handle_broadcast(&sup, &params),
@@ -1393,14 +1338,6 @@ impl surface_link::HostCall for SdkHost {
             .self_invoke(method, params)
             .map_err(|e| e.to_string())
     }
-}
-
-fn require_surface(params: &Value) -> Result<u32, IpcMethodError> {
-    params
-        .get("surface_id")
-        .and_then(Value::as_u64)
-        .and_then(|v| u32::try_from(v).ok())
-        .ok_or_else(|| IpcMethodError::new(i18n::t("sup.err.need_surface_id")))
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -1665,20 +1602,21 @@ mod handler_tests {
     #[test]
     fn tell_takes_the_text_either_way_but_not_twice() {
         assert_eq!(
-            ipc::tell_text(&json!({ "message": "가" })).expect("위치"),
+            request::tell_text(&json!({ "message": "가" })).expect("위치"),
             "가"
         );
         assert_eq!(
-            ipc::tell_text(&json!({ "text": "나" })).expect("플래그"),
+            request::tell_text(&json!({ "text": "나" })).expect("플래그"),
             "나"
         );
-        let twice = ipc::tell_text(&json!({ "message": "가", "text": "나" })).expect_err("둘 다");
-        assert!(twice.message.contains("--text"), "{}", twice.message);
-        let none = ipc::tell_text(&json!({ "text": "" })).expect_err("없음");
+        let twice =
+            request::tell_text(&json!({ "message": "가", "text": "나" })).expect_err("둘 다");
+        assert!(twice.to_string().contains("--text"), "{twice}");
+        let none = request::tell_text(&json!({ "text": "" })).expect_err("없음");
         assert!(
-            none.message.contains("agent-session tell"),
+            none.to_string().contains("agent-session tell"),
             "사용법이 없다: {}",
-            none.message
+            none
         );
     }
 

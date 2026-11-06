@@ -210,9 +210,11 @@ mod tests {
         // 원본 5 는 세션에 이어져 있고, 대상 9 는 빈 대화 탭이다.
         let host = surface_link::tests_support::FakeHost::linked(5, "s-src")
             .with_surfaces(vec![json!({ "id": 5 }), json!({ "id": 9 })]);
-        let plugin = crate::SupervisorPlugin::default();
-
-        let r = plugin.start_by_ipc(&host, &sup, &json!({ "surface_id": 9, "copy_of": 5 }));
+        let r = crate::ipc::handle_start_or_copy(
+            &host,
+            &sup,
+            &json!({ "surface_id": 9, "copy_of": 5 }),
+        );
 
         assert!(r.is_ok(), "{r:?}");
         assert!(
@@ -241,9 +243,11 @@ mod tests {
         let sup = FakeSupervisor::new();
         let host = surface_link::tests_support::FakeHost::new()
             .with_surfaces(vec![json!({ "id": 5 }), json!({ "id": 9 })]);
-        let plugin = crate::SupervisorPlugin::default();
-
-        let r = plugin.start_by_ipc(&host, &sup, &json!({ "surface_id": 9, "copy_of": 5 }));
+        let r = crate::ipc::handle_start_or_copy(
+            &host,
+            &sup,
+            &json!({ "surface_id": 9, "copy_of": 5 }),
+        );
 
         assert!(r.is_err());
         assert!(!sup.calls.borrow().iter().any(|c| c.starts_with("spawn")));

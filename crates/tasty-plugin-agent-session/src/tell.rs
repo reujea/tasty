@@ -26,14 +26,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tasty_plugin_sdk::IpcMethodError;
+
+use crate::app_error::AppError;
+use crate::request::{linked_error, session_for, tell_text};
 
 /// 답을 기다리는 상한 — 호스트의 namespace 호출 상한(150 초)보다 넉넉히 짧게.
 pub const BUDGET: Duration = Duration::from_secs(120);
 
-/// 답을 보내는 한 번짜리 함수 — 실물은 SDK 의 `DeferredReply::send` 다. 시험이 가짜를 넣을 수
+/// 답을 보내는 한 번짜리 함수 — 실물은 SDK 의 `DeferredReply::send` 를 감싼 것이다(`ipc::defer_reply`). 시험이 가짜를 넣을 수
 /// 있게 함수로 받는다. 못 보냈으면 `false`.
-pub type Reply = Box<dyn FnOnce(Result<Value, IpcMethodError>) -> bool + Send>;
+pub type Reply = Box<dyn FnOnce(Result<Value, AppError>) -> bool + Send>;
 
 /// 답할 권리 — 턴이 끝난 자리와 상한 감시가 함께 들고, 먼저 꺼낸 쪽이 답한다.
 type Slot = Arc<Mutex<Option<Reply>>>;
@@ -87,7 +89,7 @@ impl Tells {
         &mut self,
         sid: u32,
         at: usize,
-        answer: impl Fn(&str) -> Result<Value, IpcMethodError>,
+        answer: impl Fn(&str) -> Result<Value, AppError>,
     ) {
         let (done, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waiters)
             .into_iter()
@@ -107,7 +109,7 @@ impl Tells {
         for w in gone {
             send(
                 &w.slot,
-                Err(IpcMethodError::new(crate::i18n::t("sup.tell.tab_closed"))),
+                Err(AppError::new(crate::i18n::t("sup.tell.tab_closed"))),
             );
         }
     }
@@ -128,7 +130,7 @@ pub fn direct<S: crate::supervisor::Supervisor + Send + 'static>(
         .spawn({
             let slot = slot.clone();
             move || {
-                let out = crate::ipc::handle_tell(&host, &sup, &params);
+                let out = send_now(&host, &sup, &params);
                 send(&slot, out);
             }
         })
@@ -136,9 +138,34 @@ pub fn direct<S: crate::supervisor::Supervisor + Send + 'static>(
     if !spawned {
         send(
             &slot,
-            Err(IpcMethodError::new(crate::i18n::t("sup.err.worker_spawn"))),
+            Err(AppError::new(crate::i18n::t("sup.err.worker_spawn"))),
         );
     }
+}
+
+/// 이 surface 의 세션에 **턴을 넣고 답을 받는다** — 탭이 없는 길. 턴이 끝날 때까지 돌아오지 않는다.
+///
+/// 재워 둔 세션이면 그쪽이 자동 재개하므로 여기서 `resume` 을 먼저 부르지
+/// 않는다 — 같은 검사를 두 곳에 두면 한쪽이 죽은 조건이 된다.
+pub fn send_now(
+    host: &impl crate::surface_link::HostCall,
+    sup: &impl crate::supervisor::Supervisor,
+    params: &Value,
+) -> Result<Value, AppError> {
+    let (surface_id, session) = session_for(host, params)?;
+    let text = tell_text(params)?;
+    let out = sup
+        .send_input(&session, &text)
+        .map_err(|e| linked_error(surface_id, &session, e))?;
+    // 턴이 돌았으면 깨어 있다 — 회수 표시를 거둔다. 안 거두면 하이라이트가 남아
+    // *"아직 재워져 있다"* 고 거짓말한다. 그 턴이 켠 완료 표시는 남긴다(`clear_reclaimed_mark`).
+    let cleared = crate::surface_link::clear_reclaimed_mark(host, surface_id);
+    Ok(json!({
+        "surface_id": surface_id,
+        "session_id": session,
+        "result": out,
+        "cleared": matches!(cleared, Ok(true)),
+    }))
 }
 
 /// 대화 탭의 턴이 답을 받았을 때 `tell` 이 돌려주는 모양 — 탭 없는 길(`handle_tell`)과 같다.
@@ -198,7 +225,7 @@ fn watched(reply: Reply, sid: u32, session: String, budget: Duration) -> Slot {
 }
 
 /// 칸에 답할 권리가 남아 있으면 답한다 — 이미 다른 쪽이 답했으면 아무것도 안 한다.
-fn send(slot: &Slot, result: Result<Value, IpcMethodError>) {
+fn send(slot: &Slot, result: Result<Value, AppError>) {
     // poison 이어도 칸을 연다 — 넘겨 버리면 그 호출이 끝내 답을 못 받는다.
     let reply = slot
         .lock()
@@ -217,7 +244,7 @@ mod tests {
     use std::sync::mpsc;
 
     /// 답을 받는 가짜 — 보낸 답을 채널로 넘긴다.
-    fn probe() -> (Reply, mpsc::Receiver<Result<Value, IpcMethodError>>) {
+    fn probe() -> (Reply, mpsc::Receiver<Result<Value, AppError>>) {
         let (tx, rx) = mpsc::channel();
         (Box::new(move |r| tx.send(r).is_ok()), rx)
     }

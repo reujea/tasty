@@ -3,7 +3,6 @@
 //! plugin 상태(대화 · 활동)를 함께 만지므로 plugin 의 메서드로 둔다. `main.rs` 가 파일 크기 게이트에
 //! 닿아 이 덩어리를 옮겼다.
 use serde_json::{Value, json};
-use tasty_plugin_sdk::IpcMethodError;
 
 use crate::surface_link::SendHost;
 use crate::*;
@@ -246,29 +245,12 @@ impl SupervisorPlugin {
         }
     }
 
-    /// 기존 세션을 이 탭에 잇고 대화창으로 바꾼다.
+    /// 잇기 · 시작 IPC 가 성공했으면(`linked`) 시작 폼에 머문 그 탭을 대화창으로 다시 연다.
     ///
-    /// **띄우지 않는다** — 이미 있는 것에 붙는 것이라 자원이 새로 들지 않는다.
     /// CLI 로 세션을 이은 탭이 아직 시작 폼이면 대화창으로 다시 연다 — 잇기는 surface meta 만 써서
     /// 화면은 폼에 남았고, 그 탭으로 보낸 말은 세션 없는 대기열에 갇혔다(실측 2026-10-21).
-    /// `supervisor start` — `copy_of` 가 오면 원본 탭의 설정을 얹어 띄운다(`copy_from`).
-    pub(crate) fn start_by_ipc(
-        &self,
-        host: &impl surface_link::HostCall,
-        sup: &impl Supervisor,
-        params: &Value,
-    ) -> Result<Value, IpcMethodError> {
-        let Some(src) = crate::copy_from::source_of(params) else {
-            return handle_start(host, sup, params);
-        };
-        match crate::copy_from::read_source(host, sup, src) {
-            Ok(c) => handle_start(host, sup, &crate::copy_from::apply_to(params, &c)),
-            Err(why) => Err(IpcMethodError::new(why)),
-        }
-    }
-
-    pub(crate) fn reopen_linked(&mut self, out: &Result<Value, IpcMethodError>, params: &Value) {
-        if let (Ok(_), Ok(sid)) = (out, require_surface(params))
+    pub(crate) fn reopen_linked(&mut self, linked: bool, params: &Value) {
+        if let (true, Ok(sid)) = (linked, require_surface(params))
             && self
                 .convos
                 .get(&sid)
@@ -278,6 +260,9 @@ impl SupervisorPlugin {
         }
     }
 
+    /// 기존 세션을 이 탭에 잇고 대화창으로 바꾼다.
+    ///
+    /// **띄우지 않는다** — 이미 있는 것에 붙는 것이라 자원이 새로 들지 않는다.
     pub(crate) fn attach_from_form(&mut self, host: &impl SendHost, sid: u32, session_id: &str) {
         let h = host;
         if let Err(e) = surface_link::link(&h, sid, session_id) {

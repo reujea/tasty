@@ -9,9 +9,9 @@
 //! `agent_session.turn_done` 으로 되던진다. 그래서 진행 표시 · 대기열 · 중복 방지가 말과 같고, 결과가
 //! 대화에 한 턴으로 남는다(목록이 바뀌면 데몬이 자식을 다시 띄우므로 몇 초 걸린다).
 use serde_json::{Value, json};
-use tasty_plugin_sdk::IpcMethodError;
 
-use crate::ipc::session_for;
+use crate::app_error::AppError;
+use crate::request::session_for;
 use crate::session_surface;
 use crate::supervisor::Supervisor;
 use crate::surface_link::SendHost;
@@ -139,24 +139,10 @@ impl crate::SupervisorPlugin {
         true
     }
 
-    /// IPC 갈래 — 답을 미뤘으면 워커로 넘기고, 미룰 수 없었으면 그 사실로 답한다.
-    pub(crate) fn dir_deferred(
-        &mut self,
-        deferred: Option<tasty_plugin_sdk::DeferredReply>,
-        params: &Value,
-        remove: bool,
-    ) -> Result<Value, IpcMethodError> {
-        let Some(reply) = deferred else {
-            return Err(IpcMethodError::new(i18n::t("sup.err.worker_spawn")));
-        };
-        self.dir_later(params, Box::new(move |r| reply.send(r)), remove);
-        Ok(Value::Null)
-    }
-
     /// `agent_session.add_dir` · `agent_session.remove_dir` — 워커에서 데몬에 묻고 답을 돌려준다.
     pub(crate) fn dir_later(&mut self, params: &Value, reply: Reply, remove: bool) {
         let Some(hh) = self.host.clone() else {
-            reply(Err(IpcMethodError::new(i18n::t("sup.err.worker_spawn"))));
+            reply(Err(AppError::new(i18n::t("sup.err.worker_spawn"))));
             return;
         };
         let target = session_for(&hh, params).and_then(|(sid, session)| {
@@ -164,11 +150,11 @@ impl crate::SupervisorPlugin {
                 .get("path")
                 .and_then(Value::as_str)
                 .filter(|p| !p.trim().is_empty())
-                .ok_or_else(|| IpcMethodError::new(i18n::t("sup.err.add_dir_need_path")))?;
+                .ok_or_else(|| AppError::new(i18n::t("sup.err.add_dir_need_path")))?;
             match parse_command(&format!("{COMMAND} {raw}")) {
                 Some(Ok(path)) => Ok((sid, session, path)),
-                Some(Err(why)) => Err(IpcMethodError::new(why)),
-                None => Err(IpcMethodError::new(i18n::t("sup.err.add_dir_need_path"))),
+                Some(Err(why)) => Err(AppError::new(why)),
+                None => Err(AppError::new(i18n::t("sup.err.add_dir_need_path"))),
             }
         });
         let (sid, session, path) = match target {
@@ -197,7 +183,7 @@ impl crate::SupervisorPlugin {
                             "summary": summary(remove, &path, &v),
                         })
                     })
-                    .map_err(crate::to_ipc_error);
+                    .map_err(AppError::from);
                 if !reply(r) {
                     tracing::debug!(
                         "[agent_session] surface={sid}: 폴더 답을 받을 호출이 이미 없다"

@@ -41,8 +41,8 @@
 
 use std::time::{Duration, Instant};
 
+use crate::app_error::AppError;
 use serde_json::{Value, json};
-use tasty_plugin_sdk::IpcMethodError;
 
 use crate::session_surface::{self, Convo};
 use crate::surface_link::HostCall;
@@ -878,17 +878,16 @@ impl crate::SupervisorPlugin {
     }
 
     /// `agent_session.sync_compact` — 대화 탭에서만 돈다(compact 의 끝을 탭이 받아야 한다).
-    pub(crate) fn sync_by_ipc(&mut self, params: &Value) -> Result<Value, IpcMethodError> {
+    pub(crate) fn sync_by_ipc(&mut self, params: &Value) -> Result<Value, AppError> {
         let host = self
             .host
             .clone()
-            .ok_or_else(|| IpcMethodError::new(i18n::t("sup.err.worker_spawn")))?;
-        let (sid, _session) = crate::ipc::session_for(&host, params)?;
+            .ok_or_else(|| AppError::new(i18n::t("sup.err.worker_spawn")))?;
+        let (sid, _session) = crate::request::session_for(&host, params)?;
         if !self.convos.contains_key(&sid) {
-            return Err(IpcMethodError::new(i18n::t("sup.sync.need_tab")));
+            return Err(AppError::new(i18n::t("sup.sync.need_tab")));
         }
-        self.sync_from_tab(&host, sid)
-            .map_err(IpcMethodError::new)?;
+        self.sync_from_tab(&host, sid).map_err(AppError::new)?;
         Ok(json!({ "surface_id": sid, "started": true }))
     }
 

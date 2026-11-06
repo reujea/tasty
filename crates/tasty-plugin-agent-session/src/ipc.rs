@@ -2,8 +2,96 @@
 //!
 //! 처리기는 plugin 상태를 갖지 않는다. 호스트와 데몬을 인자로 받으므로(`HostCall` ·
 //! `Supervisor`) 시험이 가짜를 넣어 잰다.
+//!
+//! IPC 오류(`IpcMethodError`)로 옮기는 곳은 이 파일과 조립 루트뿐이다. 로직은 [`AppError`] 를
+//! 돌려주고, 여기서 데몬 오류의 종류에 맞는 코드를 고른다.
 
 use super::*;
+
+/// **전제 미충족** — 데몬 부재·소켓 사망. 재시도해도 같다.
+///
+/// 그쪽 CLI 의 종료 코드 2 와 같은 축이다. JSON-RPC 구현 정의 범위
+/// (-32000..-32099)에서 골랐다.
+pub(crate) const CODE_PRECONDITION: i32 = -32001;
+/// 프로토콜 불일치 — 프레이밍·JSON 모양이 어긋났다.
+pub(crate) const CODE_PROTOCOL: i32 = -32002;
+/// **데몬이 거절했다** — 말은 통했고 요청이 안 받아들여졌다.
+///
+/// ⚠️ `CODE_PROTOCOL` 과 가른다. 저것은 *"말이 안 통한다"* 라 연결을
+/// 다시 맺어야 하고, 이것은 **요청을 고쳐야** 한다(없는 세션·없는 agent·
+/// 맞지 않는 상태). 한 코드로 합치면 소비자가 재시도 여부를 못 정한다.
+pub(crate) const CODE_DAEMON_REFUSED: i32 = -32003;
+
+/// 데몬 오류 `kind` 를 우리 코드로 옮긴다.
+///
+/// **`reason` 문자열로 분기하지 않는다** — 그것은 사람용이라 바뀐다.
+/// supervisor 가 `kind` 를 구조로 주는 이유가 이것이다(그쪽 spec §4).
+///
+/// **모르는 `kind` 는 거절로 본다** — 결함(`failed`)으로 올리면 없는
+/// 회귀를 세고, 전제 미충족으로 내리면 진짜 결함을 놓친다. 그 사이가
+/// *"우리가 모르는 거절"* 이다.
+/// 데몬 오류를 **한 자리에서** IPC 오류로 옮긴다.
+///
+/// 종전에는 이 갈래가 네 곳에 흩어져 있었고, `Daemon` 을 더하자 그
+/// 넷이 전부 컴파일 오류가 됐다 — 갈래가 늘 때마다 같은 일이 난다.
+pub(crate) fn to_ipc_error(e: supervisor::ClientError) -> IpcMethodError {
+    // **결함만 경고로 올린다.** 전제 미충족(데몬 없음·CLI 없음)까지
+    // 경고로 찍으면 로그가 환경 문제로 덮여 진짜 회귀가 묻힌다.
+    if e.is_product_failure() {
+        tracing::warn!("agent-supervisor 제품 결함: {e}");
+    }
+    match e {
+        // 전제 미충족을 결함으로 올리지 않는다 — 데몬이 없는 것은
+        // 환경이지 버그가 아니며, 섞으면 사용자가 무한 재시도한다.
+        supervisor::ClientError::Unavailable(m) => IpcMethodError::with_code(m, CODE_PRECONDITION),
+        // 데몬이 묶였거나 답이 늦은 것도 환경이다 — 결함으로 안 올린다.
+        e @ supervisor::ClientError::TimedOut(_) => {
+            IpcMethodError::with_code(e.to_string(), CODE_PRECONDITION)
+        }
+        supervisor::ClientError::Daemon { kind, detail } => {
+            IpcMethodError::with_code(detail, code_for_daemon_kind(&kind))
+        }
+    }
+}
+
+fn code_for_daemon_kind(kind: &str) -> i32 {
+    match kind {
+        // 환경 문제 — 재시도해도 같다. 사용자가 고칠 것이 있다.
+        "precondition" => CODE_PRECONDITION,
+        // 제품 결함 — 회귀로 집계된다.
+        "failed" => CODE_PROTOCOL,
+        // 요청을 고치면 된다(없는 세션·없는 agent·맞지 않는 상태·잘못된 요청).
+        _ => CODE_DAEMON_REFUSED,
+    }
+}
+
+/// 로직의 오류를 IPC 오류로 옮긴다 — 데몬 오류는 종류에 맞는 코드로([`to_ipc_error`]), 나머지는
+/// 일반 서버 오류(-32000)로.
+impl From<AppError> for IpcMethodError {
+    fn from(e: AppError) -> Self {
+        match e {
+            AppError::Message(m) => IpcMethodError::new(m),
+            AppError::Supervisor(e) => to_ipc_error(e),
+        }
+    }
+}
+
+/// 답을 미루는 메서드 — 미룰 수 있었으면 답 함수를 로직에 넘기고 곧바로 돌아온다. 못 미뤘으면 그 사실로 답한다.
+pub(crate) fn answer_later(
+    deferred: Option<tasty_plugin_sdk::DeferredReply>,
+    start: impl FnOnce(tell::Reply),
+) -> Result<Value, IpcMethodError> {
+    let Some(reply) = deferred else {
+        return Err(IpcMethodError::new(i18n::t("sup.err.worker_spawn")));
+    };
+    start(defer_reply(reply));
+    Ok(Value::Null)
+}
+
+/// 미룬 답(SDK `DeferredReply`)을 로직이 쓰는 답 함수로 감싼다 — 오류는 보낼 때 IPC 오류로 옮긴다.
+pub(crate) fn defer_reply(reply: tasty_plugin_sdk::DeferredReply) -> tell::Reply {
+    Box::new(move |r| reply.send(r.map_err(IpcMethodError::from)))
+}
 
 /// **어느 세션이 자원을 물고 있고, 어느 것이 재워졌나.**
 ///
@@ -174,19 +262,6 @@ pub(crate) fn handle_links(host: &impl surface_link::HostCall) -> Result<Value, 
 // 이미 `surface.meta` 가 안다. 아래 셋은 전부 *"이 surface 의 세션"* 에 건다.
 // ────────────────────────────────────────────────────────────────────────
 
-/// surface 로 세션을 찾는다 — 안 이어져 있으면 **다음 행동을 말한다**.
-pub(crate) fn session_for(
-    host: &impl surface_link::HostCall,
-    params: &Value,
-) -> Result<(u32, String), IpcMethodError> {
-    let surface_id = require_surface(params)?;
-    // 사유는 그대로 올린다 — `session_of_surface` 가 이미 다음 행동을 말한다.
-    // 여기서 한 번 더 붙이면 같은 문장이 두 번 나온다(실측으로 그랬다).
-    let session = surface_link::session_of_surface(host, surface_id)
-        .map_err(|e| IpcMethodError::new(e.to_string()))?;
-    Ok((surface_id, session))
-}
-
 /// 이 surface 의 세션이 **지금 어떤 상태인가**.
 ///
 /// 회수(`reclaimed`)는 화면에 안 드러나는 상태다 — 사용자는 세션이 재워진
@@ -266,67 +341,13 @@ pub(crate) fn handle_sleep(
     }))
 }
 
-/// `tell` 로 보낼 말 — 위치 인자(`message`)나 `--text`(`text`) 중 하나.
-///
-/// claude plugin 의 `tell` 은 본문을 위치 인자로 받는다. 같은 이름의 명령이 본문을 다르게 받으면
-/// 에이전트가 한쪽 형태로 다른 쪽을 부르다 실패한다(`--text` 누락) — 둘 다 받는다.
-pub(crate) fn tell_text(params: &Value) -> Result<String, IpcMethodError> {
-    let pick = |k: &str| {
-        params
-            .get(k)
-            .and_then(Value::as_str)
-            .filter(|t| !t.is_empty())
-    };
-    match (pick("message"), pick("text")) {
-        (Some(_), Some(_)) => Err(IpcMethodError::new(i18n::t("sup.err.text_twice"))),
-        (Some(t), None) | (None, Some(t)) => Ok(t.to_string()),
-        (None, None) => Err(IpcMethodError::new(i18n::t("sup.err.need_text"))),
-    }
-}
-
-/// 탭에 이어진 세션에 대한 오류 — 그 세션이 없으면 **연결이 낡았다**고 말한다.
-///
-/// `그런 세션이 없다` 만으로는 id 를 잘못 친 것인지 탭이 지워진 세션을 가리키는 것인지
-/// 모른다. 여기서는 id 를 surface 의 meta 에서 읽었으므로 후자다 — 끊고 다시 잇는 법을 준다.
-pub(crate) fn linked_error(
-    surface_id: u32,
-    session: &str,
-    e: supervisor::ClientError,
-) -> IpcMethodError {
-    match &e {
-        supervisor::ClientError::Daemon { kind, .. } if kind == "not_found" => {
-            IpcMethodError::new({
-                let s = surface_id.to_string();
-                i18n::tn("sup.err.stale_link", &[&s, session, &s])
-            })
-        }
-        _ => IpcMethodError::new(e.to_string()),
-    }
-}
-
-/// 이 surface 의 세션에 **턴을 넣고 답을 받는다**.
-///
-/// 재워 둔 세션이면 그쪽이 자동 재개하므로 여기서 `resume` 을 먼저 부르지
-/// 않는다 — 같은 검사를 두 곳에 두면 한쪽이 죽은 조건이 된다.
+/// 이 surface 의 세션에 **턴을 넣고 답을 받는다**(`tell::send_now`).
 pub(crate) fn handle_tell(
     host: &impl surface_link::HostCall,
     sup: &impl Supervisor,
     params: &Value,
 ) -> Result<Value, IpcMethodError> {
-    let (surface_id, session) = session_for(host, params)?;
-    let text = tell_text(params)?;
-    let out = sup
-        .send_input(&session, &text)
-        .map_err(|e| linked_error(surface_id, &session, e))?;
-    // 턴이 돌았으면 깨어 있다 — 회수 표시를 거둔다. 안 거두면 하이라이트가 남아
-    // *"아직 재워져 있다"* 고 거짓말한다. 그 턴이 켠 완료 표시는 남긴다(`clear_reclaimed_mark`).
-    let cleared = surface_link::clear_reclaimed_mark(host, surface_id);
-    Ok(json!({
-        "surface_id": surface_id,
-        "session_id": session,
-        "result": out,
-        "cleared": matches!(cleared, Ok(true)),
-    }))
+    Ok(tell::send_now(host, sup, params)?)
 }
 
 /// 이어진 **모든** surface 의 표시를 실제 세션 상태에 맞춘다.
@@ -512,6 +533,21 @@ pub(crate) fn handle_start(
         )));
     }
     Ok(json!({ "surface_id": surface_id, "session_id": id, "session": sess }))
+}
+
+/// `supervisor start` — `copy_of` 가 오면 원본 탭의 설정을 얹어 띄운다(`copy_from`).
+pub(crate) fn handle_start_or_copy(
+    host: &impl surface_link::HostCall,
+    sup: &impl Supervisor,
+    params: &Value,
+) -> Result<Value, IpcMethodError> {
+    let Some(src) = crate::copy_from::source_of(params) else {
+        return handle_start(host, sup, params);
+    };
+    match crate::copy_from::read_source(host, sup, src) {
+        Ok(c) => handle_start(host, sup, &crate::copy_from::apply_to(params, &c)),
+        Err(why) => Err(IpcMethodError::new(why)),
+    }
 }
 
 /// 프로필 이름 인자 — 비었거나 파일 이름이 될 수 없으면 거절한다.
@@ -894,5 +930,44 @@ mod turn_state_tests {
         let spec = spec.split("[[contributes.cli]]").next().unwrap_or_default();
         assert!(spec.contains(r#"terminal_states = ["idle", "needs_input"]"#));
         assert!(spec.contains(r#"failure_states = ["exited"]"#));
+    }
+}
+
+#[cfg(test)]
+mod app_error_tests {
+    use super::*;
+
+    /// 로직의 오류가 IPC 로 나갈 때 코드가 갈린다 — 데몬 오류는 종류대로, 사유 문장은 일반 서버 오류로.
+    /// 문자열로 접어 넘기면 전제 미충족(-32001)과 거절(-32003)이 같은 코드가 되어 소비자가 재시도 여부를 못 정한다.
+    #[test]
+    fn app_errors_keep_their_daemon_codes_at_the_ipc_edge() {
+        let cases = [
+            (AppError::new("사유"), -32000, "사유"),
+            (
+                AppError::from(supervisor::ClientError::Unavailable("데몬 없음".into())),
+                CODE_PRECONDITION,
+                "데몬 없음",
+            ),
+            (
+                AppError::from(supervisor::ClientError::Daemon {
+                    kind: "not_found".into(),
+                    detail: "없는 세션".into(),
+                }),
+                CODE_DAEMON_REFUSED,
+                "없는 세션",
+            ),
+            (
+                AppError::from(supervisor::ClientError::Daemon {
+                    kind: "failed".into(),
+                    detail: "결함".into(),
+                }),
+                CODE_PROTOCOL,
+                "결함",
+            ),
+        ];
+        for (app, code, text) in cases {
+            let e = IpcMethodError::from(app);
+            assert_eq!((e.code, e.message.as_str()), (code, text));
+        }
     }
 }
