@@ -337,10 +337,15 @@ document.addEventListener('keydown',function(e){{
   e.preventDefault();
   stop();
 }});
-/* grow with content, up to the CSS max-height */
+/* grow with content, up to the CSS max-height.
+   `#log` 은 남은 높이를 다 차지한다(`flex:1`) — 칸을 `auto` 로 접는 순간 로그가 커져 바닥에 있던
+   스크롤이 줄어든 최댓값으로 깎이고, 칸이 다시 커져도 깎인 값이 남아 글자마다 위로 밀렸다.
+   그래서 바꾸기 전 바닥까지의 거리를 재 두고 바꾼 뒤 같은 거리로 되돌린다. */
 function autosize(){{
+  var end = log ? log.scrollHeight - log.scrollTop - log.clientHeight : 0;
   t.style.height='auto';
   t.style.height=t.scrollHeight+'px';
+  if(log) log.scrollTop = log.scrollHeight - log.clientHeight - end;
 }}
 t.addEventListener('input',autosize);
 autosize();

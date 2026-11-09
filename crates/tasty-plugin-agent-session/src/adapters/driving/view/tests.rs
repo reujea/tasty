@@ -67,6 +67,27 @@ fn the_composer_accepts_multiple_lines() {
     assert!(script.contains("function autosize()"), "자동 높이가 없다");
 }
 
+/// **입력칸 높이를 맞춰도 로그가 바닥에서 밀리지 않는다** — `#log` 는 남은 높이를 차지하므로 칸을
+/// `auto` 로 접는 순간 로그의 스크롤이 깎인다. 접기 전에 바닥까지의 거리를 재고 높이를 정한 뒤 그
+/// 거리로 되돌려야 한다(순서가 바뀌면 깎인 값을 재게 된다).
+#[test]
+fn autosize_keeps_the_log_distance_from_its_end() {
+    let c = Convo {
+        session_id: Some("s1".into()),
+        ..Default::default()
+    };
+    let html = render(&c, false);
+    let start = html.find("function autosize()").expect("자동 높이가 없다");
+    let body = &html[start..start + html[start..].find("\n}").expect("함수 끝")];
+    let measure = body.find("log.scrollHeight - log.scrollTop - log.clientHeight");
+    let collapse = body.find("t.style.height='auto'");
+    let restore = body.find("log.scrollTop = log.scrollHeight - log.clientHeight - end");
+    assert!(
+        matches!((measure, collapse, restore), (Some(m), Some(c), Some(r)) if m < c && c < r),
+        "autosize 가 바닥까지의 거리를 접기 전에 재고 높이를 정한 뒤 되돌려야 한다: {body}"
+    );
+}
+
 /// **세션 id 가 통째로 보인다** — 오류 문면과 맞춰 보려면 전체가 필요하다.
 ///
 /// 실측(2026-10-02): *"No conversation found with session ID:
