@@ -1,4 +1,6 @@
-#![forbid(unsafe_code)]
+// tail.rs 의 Windows file index 만 Win32 FFI 를 쓴다 — forbid 는 그 함수의 allow 를 막으므로 Windows 는 deny.
+#![cfg_attr(not(windows), forbid(unsafe_code))]
+#![cfg_attr(windows, deny(unsafe_code))]
 
 //! Claude와 Codex 플러그인의 공용 헬퍼: 프롬프트 파일, 자식 조회, 요청 인자, 완료 알림 훅,
 //! agent task 턴 보고.
