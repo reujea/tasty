@@ -1488,10 +1488,13 @@ mod tests {
             "CLAUDE_PID",
             "CLAUDECODE",
         ] {
-            assert!(child_env::stripped_env(k), "{k}");
+            assert!(child_env::stripped_env(k, std::ffi::OsStr::new("1")), "{k}");
         }
         for k in ["HOME", "CLAUDE_CONFIG_DIR", "PATH"] {
-            assert!(!child_env::stripped_env(k), "{k}");
+            assert!(
+                !child_env::stripped_env(k, std::ffi::OsStr::new("1")),
+                "{k}"
+            );
         }
     }
 

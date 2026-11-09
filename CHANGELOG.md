@@ -52,6 +52,7 @@
 
 ### Fixed
 
+- **에이전트 세션이 띄운 claude 가 사용자의 `CLAUDE_CODE_*` 설정을 그대로 받는다.** 바깥 Claude Code 세션에서 물려받은 값을 지울 때 `CLAUDE_CODE_` 로 시작하는 이름을 모두 지워, `CLAUDE_CODE_OAUTH_TOKEN` 같은 사용자 설정까지 빠졌다. 이제 claude plugin 의 `contributes.strip_inherited_env` 선언과 같은 목록만 지운다 — 세션 표지·비밀(`CLAUDECODE` · `CLAUDE_CODE_SESSION_ID` 등)과 `CLAUDE_PLUGIN_OPTION_*`, Claude Code 가 넣은 `AI_AGENT` 값. 전에는 빠졌던 `CLAUDE_EFFORT` · `CLAUDE_PLUGIN_ROOT` · `CLAUDE_PROJECT_DIR` 등도 이제 지운다. — [에이전트 세션](docs/surfaces/agent-session/index.md)
 - **에이전트 세션 대화 탭에 글을 칠 때 대화 로그가 조금씩 위로 밀리던 문제를 고쳤다.** 입력칸 높이를 맞추는 동안 로그의 스크롤이 깎이던 것을, 높이를 바꾼 뒤 바닥까지의 거리를 되돌려 막는다.
 - **에이전트 세션 탭이 대화 id 가 기록 id 와 다른 세션(이어받기 · `/clear` 뒤)에서도 이어진 채로 남는다.** 대화 id 표지와 탭 잇기가 같은 surface meta 키(`agent-session-id`)를 써서, claude 가 init 을 내면 잇기가 대화 id 로 덮였다. 그 뒤 `tasty agent-session status` · `tell` · `output` 의 `--surface` 와 복원이 "그런 세션이 없다" 로 끝났다. 이제 대화 id 표지는 `agent-session-conversation-id` 에 남고, 이미 덮인 탭은 활동 폴링의 첫 목록에서 그 대화를 가진 기록 id 로 되돌린다(그런 기록이 없거나 둘 이상이면 그대로 두고 경고를 남긴다). — [에이전트 세션](docs/surfaces/agent-session/index.md)
 - **에이전트 세션의 현행화 실패 표시가 통신이 돌아오면 사라진다.** 현행화가 실패해 compact 를 보내지 않았다는 안내 줄과 상태줄의 "현행화 멈춤" 이 다음 현행화까지 남아 있었다. 이제 오류 없이 끝난 턴이 오면 둘 다 거둔다. — [에이전트 세션](docs/surfaces/agent-session/index.md)
