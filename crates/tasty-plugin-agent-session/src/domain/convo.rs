@@ -347,9 +347,9 @@ pub fn answer_of(v: &serde_json::Value) -> String {
 /// # 왜 필요한가
 ///
 /// 탭과 세션의 짝은 `surface.meta` 에 있는데, 호스트는 복원 직후
-/// **live 가 아닌 Surface scope 를 전부 지운다**(`impl_workspace.rs:383`
-/// `purge_dead_surfaces`). `surface_id` 는 **매 실행 재발급**되므로
-/// (같은 파일 348행) 옛 id 에 달린 짝은 살아남지 못한다.
+/// **live 가 아닌 Surface scope 를 전부 지운다**(`src/runtime/surface_registry/meta.rs` 의
+/// `SurfaceMetaStore::purge_dead_surfaces`). `surface_id` 는 **매 실행 재발급**되므로
+/// 옛 id 에 달린 짝은 살아남지 못한다.
 ///
 /// 그래서 짝을 **레이아웃 스냅샷에도** 싣는다 — 이것은 호스트가
 /// 레이아웃 파일로 영속하고 복원 때 `restore_surface` 의 `data` 로

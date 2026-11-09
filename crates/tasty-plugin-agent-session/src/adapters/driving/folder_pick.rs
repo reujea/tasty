@@ -272,7 +272,7 @@ mod host_contract_tests {
 
     /// 호스트 `FilePickerTriggerReq` 가 받는 필드 이름·타입과 맞는지 본다.
     ///
-    /// 호스트 선언(`src/adapters/ipc/handler/file_picker.rs:35`):
+    /// 호스트 선언(`src/adapters/ipc/handler/file_picker.rs` 의 `FilePickerTriggerReq`):
     /// `filters: Vec<String>` · `owner_popup_instance: Option<u64>` ·
     /// `start_dir: Option<String>` · `origin_surface_id: Option<u32>` ·
     /// `mode: "open" | "save" | "folder"` · `user_navigation_url: Option<String>`.
