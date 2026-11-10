@@ -19,6 +19,7 @@
 
 ### Added
 
+- **플러그인 설정 페이지의 스위치 · 묶음 머리 아래에 설명을 두고, 글 칸을 고칠 수 있게 했다.** 매니페스트 `toggle` · `group` 의 `caption_key` 가 행 아래 설명을 그리고, `text` 의 `editable = true` 는 여러 줄 입력으로 그려 고친 글을 `storage_key` 에 저장한다(비우면 기본 글). — [플러그인 개발](docs/dev-guide/plugin-development.md#설정-페이지)
 - **에이전트 세션 답 글의 URL · 경로를 눌러 연다.** 답 · 실패 글의 `https://` · `file://` 같은 URL 과 `/a/b` · `~/a` · `./a` · `src/main.rs` 같은 경로(뒤의 줄 · 칸 번호 포함)에 밑줄을 긋고, 누르면 URL 은 기본 브라우저로, 있는 경로는 호스트 파일 열기(폴더는 탐색기)로 연다 — 터미널 링크와 같은 대상이다. — [agent-session](docs/surfaces/agent-session/index.md)
 - **에이전트 세션 입력칸에서 ⌘↑ · ⌘↓ 로 글 전체의 처음 · 끝으로 간다.** Shift 를 함께 누르면 선택을 늘린다. — [agent-session](docs/surfaces/agent-session/index.md)
 - **에이전트 세션의 사용 한도 현행화를 설정에서 켜고 끄고 문턱을 정한다.** 설정 agent_session 페이지의 **5시간·7일 사용 한도 현행화** 묶음(`limit_sync_on`, 기본 켬)과 문턱 `limit_sync_percent`(기본 90%, 1–100)다. 5시간 · 7일 한도 중 큰 쪽의 사용률이 문턱에 닿으면 한도 창마다 한 번 현행화 → compact 를 연다. 사용률은 claude.ai 로그인 프로필만 받는다.
