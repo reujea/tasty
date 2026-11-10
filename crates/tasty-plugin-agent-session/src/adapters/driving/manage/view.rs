@@ -10,43 +10,104 @@ use crate::adapters::driving::view::table::{self, Col};
 use crate::domain::convo::PickField;
 use crate::domain::i18n::t;
 
-/// 연결 탭의 역할 칸 — 늘 그린다. 명부가 비면 회색 안내와 역할 관리 탭으로 가는 단추를 둔다.
-pub fn role_picker(roles: &[Role]) -> String {
-    let label = format!(
-        r##" <label id="rl">{}</label><div class="ctl" role="group" aria-labelledby="rl">"##,
+/// 연결 탭의 역할 표 — 시작 폼 옆에 늘 그린다. 명부가 비면 회색 안내와 역할 관리 탭으로 가는 단추를 둔다.
+///
+/// 칸은 고르기 · 이름 · 경로다. 검색과 쪽 넘김은 **클라이언트**가 한다([`ROLE_SCRIPT`]) — 서버 왕복이 곧
+/// 문서 재적재라 깜빡인다. 행은 숨기기만 하므로 다른 쪽에서 고른 체크 칸도 제출에 실린다.
+pub fn role_table(roles: &[Role]) -> String {
+    let head = format!(
+        r##"<aside class="rolebox" aria-labelledby="rl"><h2 id="rl">{}</h2>"##,
         escape(&t("sup.form.roles_label"))
     );
     if roles.is_empty() {
         return format!(
-            r##"{label}<span class="roles-empty">{}</span> <button type="button" class="linkbtn" data-goto="roles">{}</button></div>
+            r##"{head}<p class="roles-empty">{} <button type="button" class="linkbtn" data-goto="roles">{}</button></p></aside>
 "##,
             escape(&t("sup.form.no_roles")),
             escape(&t("sup.form.tab_roles"))
         );
     }
-    let mut h = format!(r##"{label}<div class="roles">"##);
-    for r in roles {
-        let missing = if r.guide().is_none() {
+    let mut h = format!(
+        r##"{head}<div class="tools">
+ <input id="rq" autocomplete="off" placeholder="{search}">
+ <span class="count" id="rcount" data-fmt="{count}"></span>
+</div>"##,
+        search = escape(&t("sup.form.roles_search")),
+        count = escape(&t("sup.form.roles_count")),
+    );
+    let rows: String = roles
+        .iter()
+        .map(|r| {
+            let missing = if r.guide().is_none() {
+                format!(
+                    r##" <span class="noguide">({})</span>"##,
+                    escape(&t("sup.manage.no_guide"))
+                )
+            } else {
+                String::new()
+            };
             format!(
-                r##" <span class="noguide">({})</span>"##,
-                escape(&t("sup.manage.no_guide"))
+                r##"<tr data-k="{key}"><td class="pickcol"><input type="checkbox" name="r" value="{name}" aria-label="{name}"></td><td>{name}{missing}</td><td class="mono">{path}</td></tr>"##,
+                key = escape(&format!("{} {}", r.name, r.path).to_lowercase()),
+                name = escape(&r.name),
+                path = table::path(Some(&r.path)),
             )
-        } else {
-            String::new()
-        };
-        h.push_str(&format!(
-            r##"<label class="role" title="{path}"><input type="checkbox" name="r" value="{name}">{name}{missing}</label>"##,
-            path = escape(&r.path),
-            name = escape(&r.name),
-        ));
-    }
+        })
+        .collect();
+    let cols = [
+        Col::raw(String::new(), "pickcol", "32px"),
+        Col::new(&t("sup.form.roles_col_name"), "", "36%"),
+        Col::new(&t("sup.form.roles_col_path"), "", ""),
+    ];
+    h.push_str(&table::table("rpick", &cols, &rows, 280));
     h.push_str(&format!(
-        r##"</div><p class="help">{}</p></div>
+        r##"<p class="none" id="rnomatch" hidden>{nomatch}</p>
+<div class="pager"><button type="button" class="btn" id="rprev" aria-label="{prev}" title="{prev}">&#8249;</button><span class="count" id="rpage"></span><button type="button" class="btn" id="rnext" aria-label="{next}" title="{next}">&#8250;</button></div>
+<p class="help">{note}</p></aside>
 "##,
-        escape(&t("sup.form.roles_note"))
+        nomatch = escape(&t("sup.form.roles_no_match")),
+        prev = escape(&t("sup.form.roles_prev")),
+        next = escape(&t("sup.form.roles_next")),
+        note = escape(&t("sup.form.roles_note")),
     ));
     h
 }
+
+/// 역할 표의 검색 · 쪽 넘김 · 행 클릭 — 연결 스크립트 **뒤**에 붙인다(그 스크립트가 문서의 첫
+/// `<script>` 로 남아야 한다). 한 쪽은 8행이다(docs `index.md` 연결 탭).
+pub const ROLE_SCRIPT: &str = r#"<script>(function(){
+var tbl=document.getElementById('rpick'); if(!tbl)return;
+var PAGE=8, page=0;
+var q=document.getElementById('rq'), cnt=document.getElementById('rcount'), pg=document.getElementById('rpage');
+var prev=document.getElementById('rprev'), next=document.getElementById('rnext'), nm=document.getElementById('rnomatch');
+var all=[].slice.call(tbl.tBodies[0].rows);
+function view(){
+  var t=(q&&q.value||'').trim().toLowerCase();
+  var hits=all.filter(function(r){return !t||(r.getAttribute('data-k')||'').indexOf(t)>=0;});
+  var pages=Math.max(1,Math.ceil(hits.length/PAGE));
+  if(page>=pages)page=pages-1;
+  all.forEach(function(r){r.style.display='none';});
+  hits.slice(page*PAGE,(page+1)*PAGE).forEach(function(r){r.style.display='';});
+  var k=tbl.querySelectorAll('input[name=r]:checked').length;
+  if(cnt)cnt.textContent=(cnt.getAttribute('data-fmt')||'').replace('{n}',hits.length).replace('{k}',k);
+  if(pg)pg.textContent=(page+1)+' / '+pages;
+  if(prev)prev.classList.toggle('off',page===0);
+  if(next)next.classList.toggle('off',page>=pages-1);
+  if(nm)nm.hidden=hits.length>0;
+  if(window.supFit)window.supFit();
+}
+if(q)q.addEventListener('input',function(){page=0;view();});
+if(prev)prev.addEventListener('click',function(){if(page>0){page--;view();}});
+if(next)next.addEventListener('click',function(){page++;view();});
+tbl.addEventListener('click',function(e){
+  var r=e.target.closest&&e.target.closest('tbody tr'); if(!r)return;
+  var c=r.querySelector('input[name=r]');
+  if(c&&e.target!==c)c.checked=!c.checked;
+  view();
+});
+view();
+})();</script>
+"#;
 
 /// 편집할 때 칸을 채우는 데이터 — 이름 → 칸 값. `</` 를 끊어 `<script>` 안에서 안전하게 둔다.
 fn fill_data(profiles: &[AgentProfile]) -> String {

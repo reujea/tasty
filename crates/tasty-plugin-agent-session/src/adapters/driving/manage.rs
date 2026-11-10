@@ -33,7 +33,7 @@ use crate::application::session_surface;
 use crate::domain::i18n::t1;
 use crate::ports::host::SendHost;
 
-pub use view::{FORM_SCRIPT, render_agents, render_roles, role_picker};
+pub use view::{FORM_SCRIPT, ROLE_SCRIPT, render_agents, render_roles, role_table};
 
 pub const PROFILE_SAVE: &str = "agent-prof-save";
 pub const PROFILE_DELETE: &str = "agent-prof-del";
@@ -471,14 +471,46 @@ mod tests {
             "관리 폼 제출을 가로채는 스크립트가 없다"
         );
         assert!(a.contains(r#"<option value="pi">pi</option>"#));
-        let p = role_picker(&roles);
+        let p = role_table(&roles);
         assert!(p.contains(r#"name="r" value="builder""#), "{p}");
+    }
+
+    /// 연결 탭의 역할 표 — 고르기 · 이름 · 경로 칸, 검색 칸, 쪽 넘김. 검색 키는 이름과 경로를
+    /// 소문자로 싣는다(스크립트가 소문자로 비교한다).
+    #[test]
+    fn the_role_table_has_name_and_path_columns_a_search_box_and_pages() {
+        let roles = [Role {
+            name: "Builder".into(),
+            path: "/w/Roles/builder".into(),
+        }];
+        let p = role_table(&roles);
+        assert!(p.contains(r#"<table class="tbl" id="rpick""#), "{p}");
+        assert_eq!(p.matches(r#"scope="col""#).count(), 3, "{p}");
+        for k in ["sup.form.roles_col_name", "sup.form.roles_col_path"] {
+            assert!(p.contains(&escape(&t(k))), "{k} 머리글이 없다: {p}");
+        }
+        assert!(p.contains(r#"<input id="rq""#), "검색 칸이 없다: {p}");
+        assert!(
+            p.contains(r#"id="rprev""#) && p.contains(r#"id="rnext""#),
+            "{p}"
+        );
+        assert!(p.contains(r#"data-k="builder /w/roles/builder""#), "{p}");
+        assert!(
+            p.contains(r#"title="/w/Roles/builder""#),
+            "경로 전체가 툴팁에 없다: {p}"
+        );
+        assert!(
+            ROLE_SCRIPT.contains("PAGE=8,"),
+            "스크립트의 쪽 크기가 문서의 8행과 다르다"
+        );
+        // 쪽을 넘겨도 고른 칸이 제출에 실리려면 행을 지우지 않고 숨겨야 한다.
+        assert!(!ROLE_SCRIPT.contains("removeChild") && !ROLE_SCRIPT.contains(".remove()"));
     }
 
     /// 역할이 없어도 연결 탭에 역할 칸이 있다 — 회색 안내와 역할 관리 탭으로 가는 단추.
     #[test]
     fn the_role_picker_shows_a_way_to_the_roles_tab_when_empty() {
-        let p = role_picker(&[]);
+        let p = role_table(&[]);
         assert!(p.contains(r#"class="roles-empty""#), "{p}");
         assert!(
             p.contains(r#"data-goto="roles""#),

@@ -190,6 +190,13 @@ name_hint = "to recognise it in the list"
 roles_label = "Roles"
 roles_note = "Each picked role's CLAUDE.md is added as guidance — claude reads it through --add-dir, pi through the system prompt."
 no_roles = "No roles yet."
+roles_search = "Search roles - name, path"
+roles_count = "{n} roles · {k} picked"
+roles_col_name = "Name"
+roles_col_path = "Path"
+roles_no_match = "No roles match the search."
+roles_prev = "Previous page"
+roles_next = "Next page"
 [sup.note]
 coordinate_kept = "The coordinate is kept — the next tell revives it"
 

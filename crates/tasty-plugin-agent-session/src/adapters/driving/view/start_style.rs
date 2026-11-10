@@ -63,10 +63,15 @@ pub(super) const CSS: &str = r#"<style>
  .with-btn input{flex:1;min-width:0}
  .with-btn .btn{height:var(--ctl-h)}
  .ctl select+input{margin-top:var(--s1)}
- .roles{display:flex;flex-wrap:wrap;gap:var(--s1) var(--s3);min-height:var(--ctl-h);align-items:center}
- .roles label.role{display:inline-flex;align-items:center;gap:var(--s1);margin:0;color:var(--fg);cursor:pointer}
- .roles .noguide{color:var(--muted);font-size:var(--fs-sm)}
- .roles-empty{line-height:var(--ctl-h);color:var(--muted)}
+ .connect-split{display:grid;grid-template-columns:minmax(0,640px) minmax(280px,1fr);gap:var(--s7);align-items:start}
+ .connect-main{min-width:0}
+ .rolebox{min-width:0}
+ .rolebox>h2{margin-top:0}
+ .rolebox .tools{margin-top:0}
+ .rolebox .noguide{color:var(--muted);font-size:var(--fs-sm)}
+ #rpick tbody tr{cursor:pointer}
+ .pager{display:flex;gap:var(--s2);align-items:center;justify-content:flex-end;margin-top:var(--s2)}
+ .roles-empty{margin:0;color:var(--muted)}
  details.more{grid-column:1/-1;border-top:1px solid var(--border);padding-top:var(--s2)}
  details.more>summary{color:var(--muted);cursor:pointer;user-select:none;list-style:none;padding:var(--s1) 0;margin-left:132px}
  details.more>summary::-webkit-details-marker{display:none}
@@ -131,6 +136,7 @@ pub(super) const CSS: &str = r#"<style>
  .starting-msg{color:var(--muted)}
  .start-err{background:var(--err-bg);border:1px solid var(--err-border);color:var(--danger);
    border-radius:var(--radius);padding:var(--s2) var(--s3);margin:var(--s3) 0;max-width:640px;box-sizing:border-box}
+ @media (max-width:900px){.connect-split{grid-template-columns:minmax(0,1fr)}}
  @media (max-width:520px){
   body{padding:var(--s4) var(--s3)}
   .fgrid{grid-template-columns:minmax(0,1fr)}

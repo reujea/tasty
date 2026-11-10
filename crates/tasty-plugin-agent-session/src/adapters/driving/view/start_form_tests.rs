@@ -1124,3 +1124,49 @@ fn known_agents_become_shortcuts() {
     assert!(h.contains(">cc</a>"), "단추가 없다");
     assert!(h.contains(">pi-dev</a>"));
 }
+
+/// 역할 표는 연결 탭에서 **시작 폼 옆**에 있다 — 폼과 같은 2단 상자 안, 폼 다음 칸이다. 표의 스크립트는
+/// 표 뒤에 오고, 연결 스크립트가 문서의 첫 `<script>` 로 남는다.
+#[test]
+fn the_role_table_sits_beside_the_start_form() {
+    let roles = [crate::adapters::driven::store::roles::Role {
+        name: "builder".into(),
+        path: "/w/builder".into(),
+    }];
+    let h = start_form::render_start_with(
+        &Default::default(),
+        &[],
+        &[],
+        &[],
+        "",
+        None,
+        &start_form::Extras {
+            roles: &roles,
+            ..Default::default()
+        },
+    );
+    let connect = h.find(r#"id="tab-connect""#).expect("연결 탭이 없다");
+    let agents = h
+        .find(r#"id="tab-agents""#)
+        .expect("에이전트 관리 탭이 없다");
+    let split = h.find(r#"class="connect-split""#).expect("2단 상자가 없다");
+    let form = h.find(r#"id="sform""#).expect("시작 폼이 없다");
+    let table = h.find(r#"id="rpick""#).expect("역할 표가 없다");
+    assert!(connect < split && split < form && form < table && table < agents);
+    assert!(
+        !h[form..table].contains(r#"name="r""#),
+        "폼 안에 옛 역할 체크 칸이 남았다"
+    );
+    let role_script = h
+        .find("getElementById('rpick')")
+        .expect("역할 표 스크립트가 없다");
+    assert!(table < role_script && role_script < agents);
+    let first_script = h.find("<script").expect("스크립트가 없다");
+    assert!(
+        first_script
+            < h[..role_script]
+                .rfind("<script")
+                .expect("역할 스크립트 머리"),
+        "역할 스크립트가 문서의 첫 스크립트다 — 연결 스크립트가 첫째여야 한다"
+    );
+}

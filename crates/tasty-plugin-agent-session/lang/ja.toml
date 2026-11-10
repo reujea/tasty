@@ -190,6 +190,13 @@ name_hint = "一覧で見分けるための名前"
 roles_label = "ロール"
 roles_note = "選んだロールの CLAUDE.md を指針として追加します — claude は --add-dir、pi はシステムプロンプトで読みます。"
 no_roles = "登録されたロールがありません。"
+roles_search = "ロール検索 — 名前・パス"
+roles_count = "{n}件・選択 {k}"
+roles_col_name = "名前"
+roles_col_path = "パス"
+roles_no_match = "検索に一致するロールがありません。"
+roles_prev = "前のページ"
+roles_next = "次のページ"
 [sup.note]
 coordinate_kept = "座標は残ります — 次の tell で復帰します"
 

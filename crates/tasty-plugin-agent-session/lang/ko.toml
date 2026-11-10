@@ -190,6 +190,13 @@ name_hint = "목록에서 알아보기 위한 이름"
 roles_label = "역할"
 roles_note = "고른 역할의 CLAUDE.md를 지침으로 더합니다. claude는 --add-dir, pi는 시스템 프롬프트로 읽습니다."
 no_roles = "등록된 역할이 없습니다."
+roles_search = "역할 검색 — 이름 · 경로"
+roles_count = "{n}개 · 선택 {k}"
+roles_col_name = "이름"
+roles_col_path = "경로"
+roles_no_match = "검색과 맞는 역할이 없습니다."
+roles_prev = "이전 쪽"
+roles_next = "다음 쪽"
 [sup.note]
 coordinate_kept = "좌표는 남아 있다 — 다음 tell 이 되살린다"
 

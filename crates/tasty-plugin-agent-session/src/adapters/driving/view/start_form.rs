@@ -93,12 +93,18 @@ pub fn render_start_with(
             escape(e)
         ));
     }
-    h.push_str(&connect_form(profiles, cwd, extras.roles));
+    // 시작 폼과 역할 표를 나란히 둔다 — 좁으면 표가 폼 아래로 내려간다(CSS `.connect-split`).
+    h.push_str(r#"<div class="connect-split"><div class="connect-main">"#);
+    h.push_str(&connect_form(profiles, cwd));
     h.push_str(&known_or_hint(profiles, known));
+    h.push_str("</div>");
+    h.push_str(&crate::adapters::driving::manage::role_table(extras.roles));
+    h.push_str("</div>");
     h.push_str(&session_section(attachable, extras.this_tab));
     // 스크립트는 **요소 뒤에** 붙인다 — 앞에 있으면 `getElementById` 가 전부 `null` 이라 직접
     // 바인딩이 아무것도 안 붙는다(WKWebView 실측).
     h.push_str(&connect_script(profiles, models));
+    h.push_str(crate::adapters::driving::manage::ROLE_SCRIPT);
     h.push_str("</section>");
     // 관리 탭 둘 — 자기 스크립트를 가지므로 연결 스크립트 **뒤**다. 연결 스크립트가 문서의 첫
     // 스크립트로 남는다(그 스크립트를 재는 시험들이 첫 `<script>` 를 본다).
@@ -130,11 +136,12 @@ pub fn render_start_with(
     h
 }
 
-/// 연결 탭의 폼 — 에이전트 · 작업 폴더 · 역할 · 접힌 옵션 · 시작.
+/// 연결 탭의 폼 — 에이전트 · 작업 폴더 · 접힌 옵션 · 시작. 역할은 옆 표([`role_table`])에서 고른다.
+///
+/// [`role_table`]: crate::adapters::driving::manage::role_table
 fn connect_form(
     profiles: &[crate::adapters::driven::store::agents::AgentProfile],
     cwd: &str,
-    roles: &[crate::adapters::driven::store::roles::Role],
 ) -> String {
     let t = |k: &'static str| escape(&crate::domain::i18n::t(k));
     let mut h = format!(
@@ -152,9 +159,6 @@ fn connect_form(
         browse = t("sup.form.browse"),
         browse_note = t("sup.form.browse_note"),
     );
-    // 역할 — 여럿을 고른다(에이전트는 위 select 하나). 명부가 비어도 칸을 그리고 역할 관리 탭으로
-    // 가는 길을 둔다.
-    h.push_str(&crate::adapters::driving::manage::role_picker(roles));
     // 모델 · 이름 · 이어받기 · 권한 모드는 접는다(사용자 지정). 접는 블록에는 스타일이 같은
     // 변경에 따라와야 한다 — 브라우저 기본 `summary` 는 어두운 바탕에서 안 보인다.
     h.push_str(&format!(
