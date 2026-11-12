@@ -89,7 +89,6 @@ const SAME_AS_ENGLISH_ALLOWLIST: &[(&str, &[&str], &str)] = &[
         &["ko", "ja"],
         "statusline 축약 라벨 — Claude Code statusline 표기를 그대로 쓴다",
     ),
-    ("sup.settings.traffic_suffix", &["ko", "ja"], "단위 기호"),
     ("settings.number.unit_pt", &["ko", "ja"], "단위 기호"),
     ("settings.number.unit_s", &["ko", "ja"], "단위 기호"),
     (
