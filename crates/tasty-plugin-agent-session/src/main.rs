@@ -1289,6 +1289,42 @@ mod brief_tests {
         );
     }
 
+    /// **제목 · 프로필 · 첫 지시를 정해 탭을 띄우는 프리셋 JSON 이 모든 로케일에서 그대로 쓸 수 있는 모양이다.**
+    ///
+    /// 실측(2026-11-13, cone-NFV 감독 세션): `new tab` 에는 제목 · params 옵션이 없어 에이전트가 탭을 네 번
+    /// 다시 만들었다. 안내문의 JSON 을 복사해 `preset save` 에 주므로 깨지면 그 길이 막힌다.
+    #[test]
+    fn every_locale_brief_carries_a_parsable_tab_preset() {
+        for (name, src) in [
+            ("en", include_str!("../lang/en.toml")),
+            ("ko", include_str!("../lang/ko.toml")),
+            ("ja", include_str!("../lang/ja.toml")),
+        ] {
+            let outro = src
+                .lines()
+                .find(|l| l.starts_with("outro = "))
+                .unwrap_or_else(|| panic!("{name}: outro 가 없다"))
+                .replace("\\\"", "\"");
+            let start = outro.find("`{\"name\"").expect("프리셋 JSON 이 없다") + 1;
+            let end = start + outro[start..].find("}}}}}`").expect("JSON 끝") + 5;
+            let v: serde_json::Value = serde_json::from_str(&outro[start..end])
+                .unwrap_or_else(|e| panic!("{name}: {e}\n{}", &outro[start..end]));
+            let surface = &v["tab"]["layout"]["surface"];
+            assert_eq!(surface["kind"], "agent_session", "{name}");
+            assert!(v["tab"]["explicit_name"].is_string(), "{name}: 제목 칸");
+            for k in ["agent", "cwd", "prompt"] {
+                assert!(surface["params"][k].is_string(), "{name}: params.{k}");
+            }
+            for cmd in [
+                "preset apply --kind tab",
+                "agent-session link-list",
+                "session_id",
+            ] {
+                assert!(outro.contains(cmd), "{name}: {cmd}");
+            }
+        }
+    }
+
     /// **만들어 두고 안 보내면 아무 일도 없다.**
     ///
     /// 이 저장소에서 *"배선 ≠ 존재"* 로 여러 번 밟았다 — 함수가 있어도
