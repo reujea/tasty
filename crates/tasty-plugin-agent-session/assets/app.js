@@ -111,7 +111,7 @@
     var talk = c.prompt != null
       ? html`<div class="sab">${p.promptLabel}</div><div class="sax">${c.prompt}</div><div class="sab">${p.answerLabel}</div>${c.answer ? html`<div class="sax">${c.answer}</div>` : html`<div class="sax none">${p.noAnswer}</div>`}`
       : null;
-    return html`<details class=${'sa ' + c.cls} data-k=${c.k}><summary><span class="sat"><span class="sas">${c.mark}</span><span class="sad" title=${c.desc}>${c.desc}</span></span><span class="sam">${c.meta}</span></summary>${talk}${c.steps != null ? html`<${Steps} c=${c} />` : null}</details>`;
+    return html`<details class=${'sa ' + c.cls} data-k=${c.k}><summary><span class="sat"><span class="sas">${c.mark}</span><span class="sad" title=${c.desc}>${c.desc}</span>${c.stop != null ? html`<a class="sak" href=${'#' + p.stopMark + '=1&t=' + encodeURIComponent(c.stop)} title=${p.stopTitle}>■</a>` : null}</span><span class="sam">${c.meta}</span></summary>${talk}${c.steps != null ? html`<${Steps} c=${c} />` : null}</details>`;
   }
   function SubPanel() {
     var p = subs.panel;

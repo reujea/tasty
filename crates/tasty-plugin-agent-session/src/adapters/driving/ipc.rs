@@ -1012,6 +1012,20 @@ impl<H: crate::ports::host::SendHost, S: crate::ports::supervisor::SupervisorHan
                         IpcMethodError::new(crate::domain::i18n::t("sup.err.tab_has_no_session"))
                     })
             }
+            // 하위 에이전트 · 백그라운드 작업을 멈춘다 — `--task` 가 없으면 도는 것 전부.
+            "agent_session.stop_task" => {
+                let sid = require_surface(params)?;
+                let c = self.convos.get_mut(&sid).ok_or_else(|| {
+                    IpcMethodError::new(crate::domain::i18n::t("sup.err.tab_has_no_session"))
+                })?;
+                let r = crate::adapters::driven::subagents::stop_by_ipc(&sup, c, sid, params)?;
+                crate::application::session_surface::patch(
+                    host,
+                    sid,
+                    &crate::adapters::driven::subagents::message(c),
+                );
+                Ok(r)
+            }
             // 탭을 다시 그린다 — 자동 sync 와 사용자 호출 둘 다 쓴다.
             "agent_session.repaint" => {
                 let sid = require_surface(params)?;

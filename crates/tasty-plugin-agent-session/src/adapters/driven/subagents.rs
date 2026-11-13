@@ -23,6 +23,14 @@
 //! 7분 돈 서브에이전트 하나가 282줄 · 911KB). 백그라운드 작업은 기록이 아니라 원문 `system/task_*`
 //! 줄과 세션 행의 `background_tasks` 로 안다([`crate::adapters::driven::agent_log::BgTasks`]).
 //!
+//! # 멈추기
+//!
+//! 도는 하위 에이전트 · 백그라운드 작업 카드에는 중지 단추가 붙는다. 누르면 claude 에
+//! `control_request{subtype:"stop_task", task_id}` 를 보낸다 — 턴과 세션은 그대로다. 하위 에이전트의
+//! 작업 id 는 기록 파일 이름 `agent-<id>` 의 `<id>` 다(실측 2026-11-13, Claude Code 2.1.311: 멈추면
+//! `task_notification{status:"stopped"}` 가 오고 `.meta.json` 에 `finished` 대신 `stoppedByUser:true` 가
+//! 남는다).
+//!
 //! # 화면
 //!
 //! 새 서브에이전트가 보이면 패널이 열린다. 사람이 닫으면 다음 서브에이전트가 생길 때까지 닫혀
@@ -49,6 +57,8 @@ const MARK: &str = "agent-subs";
 const RELOAD_MARK: &str = "agent-subs-reload";
 /// 패널 머리의 닫기.
 const CLOSE_MARK: &str = "agent-subs-close";
+/// 도는 카드의 중지 — 작업 id 는 `t=` 로 싣는다. 다른 표지와 앞부분이 겹쳐도 `has_mark` 는 `=` 까지 본다.
+const STOP_MARK: &str = "agent-subs-stop";
 
 /// 한 스레드에서 보여 줄 글의 상한(글자) — 긴 지시 · 답이 문서를 무겁게 하지 않게.
 const TEXT_CAP: usize = 20_000;
@@ -65,8 +75,10 @@ pub struct Thread {
     pub id: String,
     pub description: String,
     pub agent_type: String,
-    /// `.meta.json` 의 `finished` — 없으면 아직 도는 것으로 본다.
+    /// `.meta.json` 의 `finished` 또는 `stoppedByUser` — 둘 다 없으면 아직 도는 것으로 본다.
     pub finished: bool,
+    /// 사람이 멈췄다(`stoppedByUser`) — 끝난 것이지만 답을 다 낸 것은 아니다.
+    pub stopped: bool,
     /// 맡긴 지시(첫 user 줄).
     pub prompt: String,
     /// 마지막 assistant 글 — 서브에이전트가 돌려준 답이다.
@@ -187,12 +199,14 @@ impl Panel {
 }
 
 /// 링크가 무엇을 눌렀나.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Click {
     /// 대화 기록 맨 위의 줄 — 패널을 열고 닫는다.
     Toggle,
     Reload,
     Close,
+    /// 도는 카드의 중지 — 그 작업 id.
+    Stop(String),
 }
 
 /// **하위 에이전트 링크를 눌렀나.**
@@ -200,7 +214,14 @@ pub fn parse(url: &str) -> Option<Click> {
     let q = crate::adapters::driving::url::query_of(url)?;
     let fields: Vec<&str> = q.split('&').collect();
     let has = |m| crate::adapters::driving::url::has_mark(&fields, m);
-    if has(RELOAD_MARK) {
+    if has(STOP_MARK) {
+        let id = fields
+            .iter()
+            .find_map(|kv| kv.strip_prefix("t="))
+            .map(crate::adapters::driving::url::percent_decode)
+            .filter(|id| !id.trim().is_empty())?;
+        Some(Click::Stop(id))
+    } else if has(RELOAD_MARK) {
         Some(Click::Reload)
     } else if has(CLOSE_MARK) {
         Some(Click::Close)
@@ -332,7 +353,9 @@ fn read_tail(jsonl: &Path, tail: &mut Tail) {
     };
     tail.thread.description = s("description");
     tail.thread.agent_type = s("agentType");
-    tail.thread.finished = meta.get("finished").and_then(Value::as_bool) == Some(true);
+    let flag = |k: &str| meta.get(k).and_then(Value::as_bool) == Some(true);
+    tail.thread.stopped = flag("stoppedByUser");
+    tail.thread.finished = flag("finished") || tail.thread.stopped;
 
     loop {
         match tail.reader.poll(jsonl) {
@@ -479,6 +502,7 @@ pub const STYLE: &str = r#"<style>
  #subpanel .sat{display:flex;gap:6px;align-items:baseline}
  #subpanel .sad{color:#e6e9ef;overflow:visible;text-overflow:clip;white-space:nowrap;flex:1}
  #subpanel .sas{color:#5ac17d;flex-shrink:0}
+ #subpanel .sak{color:#e06c75;text-decoration:none;flex-shrink:0;padding:0 2px}
  #subpanel .main .sas{color:#6a9bd8}
  #subpanel .done .sas{color:#5a6070}
  #subpanel .fail .sas{color:#e06c75}
@@ -540,12 +564,15 @@ fn main_card(m: Option<&MainLog>) -> Value {
 
 /// 하위 에이전트 카드 — 지시 · 답 · 단계.
 fn card(t: &Thread) -> Value {
-    let (cls, mark) = if t.finished {
-        ("done", "\u{2714}")
-    } else {
-        ("run", "\u{25CF}")
+    let (cls, mark) = match (t.finished, t.stopped) {
+        (_, true) => ("done", "\u{25A0}"),
+        (true, false) => ("done", "\u{2714}"),
+        (false, _) => ("run", "\u{25CF}"),
     };
     let mut meta = vec![t.agent_type.clone()];
+    if t.stopped {
+        meta.push(crate::domain::i18n::t("sup.chat.alog_bg_stopped"));
+    }
     if t.tools > 0 {
         meta.push(crate::domain::i18n::t1(
             "sup.chat.alog_tools",
@@ -573,6 +600,7 @@ fn card(t: &Thread) -> Value {
     let (items, omitted) = steps_json(&t.steps);
     serde_json::json!({
         "k": format!("s:{}", t.id),
+        "stop": (!t.finished).then(|| task_id(&t.id)),
         "cls": cls,
         "mark": mark,
         "desc": desc,
@@ -582,6 +610,20 @@ fn card(t: &Thread) -> Value {
         "steps": items,
         "omitted": omitted,
     })
+}
+
+/// 하위 에이전트의 작업 id — 기록 파일 이름 `agent-<id>` 의 `<id>`(`stop_task` 가 받는 값).
+fn task_id(file: &str) -> &str {
+    file.strip_prefix("agent-").unwrap_or(file)
+}
+
+/// 도는 하위 에이전트 · 백그라운드 작업의 작업 id — 내역 순서 그대로.
+pub fn running_tasks(p: &Panel) -> Vec<String> {
+    let subs = p.threads().iter().filter(|t| !t.finished);
+    let bg = p.bg.items.iter().filter(|b| b.ended.is_none());
+    subs.map(|t| task_id(&t.id).to_string())
+        .chain(bg.map(|b| b.id.clone()))
+        .collect()
 }
 
 /// 백그라운드 작업 카드 — 종류 · 설명 · 상태. 펼칠 본문은 없다.
@@ -604,7 +646,7 @@ fn bg_card(b: &crate::adapters::driven::agent_log::BgTask) -> Value {
         .collect::<Vec<_>>()
         .join(" · ");
     serde_json::json!({
-        "k": format!("b:{}", b.id), "cls": cls, "mark": mark, "desc": desc, "meta": meta,
+        "k": format!("b:{}", b.id), "stop": b.ended.is_none().then_some(&b.id), "cls": cls, "mark": mark, "desc": desc, "meta": meta,
         "prompt": null, "answer": null, "steps": null, "omitted": null,
     })
 }
@@ -654,6 +696,8 @@ pub fn state(convo: &Convo) -> Value {
             "reloadMark": RELOAD_MARK,
             "closeTitle": t("sup.chat.alog_close"),
             "closeMark": CLOSE_MARK,
+            "stopTitle": t("sup.chat.alog_stop"),
+            "stopMark": STOP_MARK,
             "resizeTitle": t("sup.chat.alog_resize"),
             "empty": empty,
             "cards": cards,
@@ -714,12 +758,21 @@ pub fn panel_html(convo: &Convo) -> String {
     }
     for c in p["cards"].as_array().into_iter().flatten() {
         h.push_str(&format!(
-            r#"<details class="sa {}" data-k="{}"><summary><span class="sat"><span class="sas">{}</span><span class="sad" title="{}">{}</span></span><span class="sam">{}</span></summary>"#,
+            r#"<details class="sa {}" data-k="{}"><summary><span class="sat"><span class="sas">{}</span><span class="sad" title="{}">{}</span>{}</span><span class="sam">{}</span></summary>"#,
             s(&c["cls"]),
             s(&c["k"]),
             s(&c["mark"]),
             s(&c["desc"]),
             s(&c["desc"]),
+            c["stop"]
+                .as_str()
+                .map(|id| format!(
+                    r##"<a class="sak" href="#{}=1&amp;t={}" title="{}">■</a>"##,
+                    s(&p["stopMark"]),
+                    escape(id),
+                    s(&p["stopTitle"]),
+                ))
+                .unwrap_or_default(),
             s(&c["meta"]),
         ));
         if c["prompt"].is_string() {
@@ -851,6 +904,15 @@ pub fn click<H: crate::ports::host::HostCall, S: Supervisor>(
     what: Click,
 ) {
     match what {
+        Click::Stop(task) => {
+            // 실패는 `stop` 이 로그로 남기고, 카드는 다시 읽어 실제 상태를 보인다.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "A failed stop is logged by `stop`; the refresh below shows the real card state."
+            )]
+            let _ = stop(sup, c, &task);
+            refresh(sup, c, Instant::now());
+        }
         Click::Close => c.subs.open = false,
         Click::Toggle if c.subs.open => c.subs.open = false,
         Click::Toggle | Click::Reload => {
@@ -859,6 +921,62 @@ pub fn click<H: crate::ports::host::HostCall, S: Supervisor>(
         }
     }
     crate::application::session_surface::patch(host, sid, &message(c));
+}
+
+/// 작업 하나를 멈춘다 — 멈춘 결과는 원문 `task_notification` 이 알리므로 다음 읽기를 앞당긴다.
+pub fn stop<S: Supervisor>(
+    sup: &S,
+    c: &mut Convo,
+    task: &str,
+) -> Result<(), crate::application::app_error::AppError> {
+    use crate::application::app_error::AppError;
+    let Some(session) = c.session_id.clone() else {
+        return Err(AppError::new(crate::domain::i18n::t(
+            "sup.err.tab_has_no_session",
+        )));
+    };
+    c.subs.dirty = true;
+    sup.stop_task(&session, task).map_err(|e| {
+        tracing::warn!("[agent_session] 작업 {task} 를 못 멈췄다: {e}");
+        AppError::from(e)
+    })
+}
+
+/// `agent_session.stop_task` — `task_id` 를 주면 그것만, 없으면 다시 읽어 도는 것 전부를 멈춘다.
+/// 전부를 멈출 때는 하나가 실패해도 나머지를 보낸다 — 보낸 것과 실패한 것이 따로 돌아온다
+/// (`broadcast` 와 같은 축). 하나만 겨눴으면 그 오류를 그대로 낸다.
+pub fn stop_by_ipc<S: Supervisor>(
+    sup: &S,
+    c: &mut Convo,
+    sid: u32,
+    params: &Value,
+) -> Result<Value, crate::application::app_error::AppError> {
+    if c.session_id.is_none() {
+        return Err(crate::application::app_error::AppError::new(
+            crate::domain::i18n::t("sup.err.tab_has_no_session"),
+        ));
+    }
+    let one = params
+        .get("task_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
+    let (mut stopped, mut failed) = (Vec::new(), Vec::new());
+    if let Some(t) = one {
+        stop(sup, c, t)?;
+        stopped.push(Value::from(t));
+    } else {
+        refresh(sup, c, Instant::now());
+        for t in running_tasks(&c.subs) {
+            match stop(sup, c, &t) {
+                Ok(()) => stopped.push(Value::from(t)),
+                Err(e) => failed.push(serde_json::json!({ "task_id": t, "reason": e.to_string() })),
+            }
+        }
+    }
+    Ok(serde_json::json!({
+        "surface_id": sid, "session_id": c.session_id, "stopped": stopped, "failed": failed,
+    }))
 }
 
 /// 읽을 때가 된 탭의 패널을 다시 읽고, 화면이 달라진 탭만 갈아 끼운다 — 같으면 안 건드린다(깜빡임 · 스크롤).
@@ -1155,6 +1273,102 @@ mod tests {
         );
         assert_eq!(parse("about:blank#agent-subs-close=1"), Some(Click::Close));
         assert_eq!(parse("about:blank#agent-older=1"), None);
+    }
+
+    #[test]
+    fn the_stop_link_carries_its_task_id_and_needs_one() {
+        assert_eq!(
+            parse("about:blank#agent-subs-stop=1&t=a9f94a70"),
+            Some(Click::Stop("a9f94a70".into()))
+        );
+        assert_eq!(
+            parse("about:blank#agent-subs-stop%3D1%26t%3Db1"),
+            None,
+            "인코딩된 구분자는 값이 아니다"
+        );
+        assert_eq!(parse("about:blank#agent-subs-stop=1&t="), None);
+        assert_eq!(parse("about:blank#agent-subs-stop=1"), None);
+    }
+
+    /// 멈춘 서브에이전트는 `finished` 없이 `stoppedByUser` 만 남긴다(실측 2026-11-13) — 끝난 것으로 읽는다.
+    #[test]
+    fn a_thread_stopped_by_the_user_is_finished() {
+        let dir = scratch();
+        std::fs::write(
+            dir.join("agent-x.jsonl"),
+            line(serde_json::json!({"type":"user","message":{"content":"맡김"}})),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("agent-x.meta.json"),
+            serde_json::json!({"description":"x","stoppedByUser":true}).to_string(),
+        )
+        .unwrap();
+        let t = read_threads(&dir, &mut HashMap::new());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(t[0].finished && t[0].stopped);
+        let c = card(&t[0]);
+        assert_eq!(c["mark"], "\u{25A0}");
+        assert!(c["stop"].is_null(), "끝난 카드에 중지 단추");
+    }
+
+    /// 도는 카드만 중지 단추를 갖고, 하위 에이전트는 기록 이름에서 `agent-` 를 뗀 id 를 싣는다.
+    #[test]
+    fn only_running_cards_offer_a_stop_with_the_task_id() {
+        let mut p = Panel::default();
+        let mut run = running("agent-a1");
+        run.id = "agent-a1".into();
+        let mut done = running("agent-d1");
+        done.id = "agent-d1".into();
+        done.finished = true;
+        p.view = View::Loaded(vec![run.clone(), done.clone()]);
+        p.bg.seed(&[serde_json::json!({"id":"b1","type":"local_bash","description":"watch"})]);
+        assert_eq!(card(&run)["stop"], "a1");
+        assert!(card(&done)["stop"].is_null());
+        assert_eq!(running_tasks(&p), ["a1", "b1"]);
+        let mut c = Convo {
+            session_id: Some("s".into()),
+            ..Convo::default()
+        };
+        c.subs = p;
+        c.subs.open = true;
+        let h = panel_html(&c);
+        assert!(h.contains(r##"href="#agent-subs-stop=1&amp;t=a1""##), "{h}");
+        assert!(h.contains(r##"href="#agent-subs-stop=1&amp;t=b1""##));
+        assert!(!h.contains("t=d1"));
+    }
+
+    /// `--task` 는 그것만 보내고, 없으면 도는 것 전부를 보낸다. 세션 없는 탭은 거절한다.
+    #[test]
+    fn stopping_by_ipc_sends_one_or_every_running_task() {
+        let sup = crate::ports::supervisor::fake::FakeSupervisor::default();
+        let mut c = Convo {
+            session_id: Some("s".into()),
+            ..Convo::default()
+        };
+        c.subs.bg.seed(&[
+            serde_json::json!({"id":"b1","type":"local_bash","description":"watch"}),
+            serde_json::json!({"id":"b2","type":"local_bash","description":"serve"}),
+        ]);
+        let r = stop_by_ipc(&sup, &mut c, 7, &serde_json::json!({"task_id":"b2"})).unwrap();
+        assert_eq!(r["stopped"], serde_json::json!(["b2"]));
+        assert_eq!(sup.calls.borrow().last().unwrap(), "stop_task:s:b2");
+        sup.calls.borrow_mut().clear();
+        let r = stop_by_ipc(&sup, &mut c, 7, &serde_json::json!({})).unwrap();
+        assert_eq!(r["stopped"], serde_json::json!(["b1", "b2"]));
+        assert_eq!(r["failed"], serde_json::json!([]));
+        assert!(
+            sup.calls
+                .borrow()
+                .iter()
+                .filter(|x| x.starts_with("stop_task:"))
+                .count()
+                == 2,
+            "{:?}",
+            sup.calls.borrow()
+        );
+        let mut none = Convo::default();
+        assert!(stop_by_ipc(&sup, &mut none, 7, &serde_json::json!({})).is_err());
     }
 
     /// 기록하는 호스트 — 갈아 끼운 탭을 센다.

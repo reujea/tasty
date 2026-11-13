@@ -141,6 +141,7 @@ pub const TOUCHING_METHODS: &[&str] = &[
     "agent_session.add_dir",
     "agent_session.remove_dir",
     "agent_session.abort",
+    "agent_session.stop_task",
 ];
 
 /// 탭이 낸 조작인가 — 조작은 `#` 꼬리표가 붙은 이동으로 온다.

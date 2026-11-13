@@ -11,6 +11,7 @@
 //! | 입력 수명 | `{"type":"command_lifecycle","command_uuid":<꼬리표>,"state":"started"}` — 그 입력이 실행에 들어갔다 |
 //! | 턴 끝 | `{"type":"result",…}` — `is_error` 로 성패 |
 //! | 턴 취소 | `{"type":"control_request","request_id":…,"request":{"subtype":"interrupt"}}` |
+//! | 하위 작업 중지 | `{"type":"control_request","request_id":…,"request":{"subtype":"stop_task","task_id":…}}` → 원문 `task_notification{status:"stopped"}` |
 //! | 권한·질문 | 읽기 `control_request{subtype:"can_use_tool"}` → 답 `control_response{behavior}` |
 //!
 //! 구독자는 줄마다 `{"result":{"event_raw":{"progress":…,"raw":<원문>,"format":"claude-stream-json"}}}`
@@ -923,6 +924,23 @@ impl Supervisor for LocalSupervisor {
         } else {
             json!({ "type": "control_request", "request_id": "abort", "request": { "subtype": "interrupt" } })
         };
+        write_line(&mut g, &line)
+    }
+
+    fn stop_task(&self, id: &str, task_id: &str) -> Result<(), ClientError> {
+        let s = self.reg().get(id)?;
+        let mut g = s.lock();
+        if g.live.is_none() {
+            return Err(invalid_state(i18n::t("sup.err.not_running")));
+        }
+        if g.rec.kind == "pi" {
+            return Err(invalid_state(i18n::t1(
+                "sup.err.stop_task_unsupported",
+                &g.rec.kind,
+            )));
+        }
+        let line = json!({ "type": "control_request", "request_id": format!("stop-{task_id}"),
+            "request": { "subtype": "stop_task", "task_id": task_id } });
         write_line(&mut g, &line)
     }
 

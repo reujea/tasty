@@ -46,6 +46,7 @@ alog_running = "running"
 alog_bg_done = "done"
 alog_bg_failed = "failed"
 alog_bg_stopped = "stopped"
+alog_stop = "Stop just this task — the turn and the session go on"
 alog_s = "{}s"
 alog_ms = "{}m {}s"
 alog_hm = "{}h {}m"
@@ -114,6 +115,7 @@ spawn_link_rolled_back = "Session {} started but could not be tied to the surfac
 spawned_without_id = "The spawned session has no id: {}"
 surface_list_not_array = "surface.list response is not an array: {}"
 tab_has_no_session = "This tab has no session tied to it"
+stop_task_unsupported = "A {} session cannot stop its tasks (claude only)"
 
 worker_spawn = "Could not start the send worker"
 add_dir_need_path = "Give the directory: /add-dir <absolute path>"
@@ -306,6 +308,9 @@ description = "Send a turn to the session tied to this surface and wait for the 
 [sup.cli.sub.abort]
 description = "Cancel the turn this surface's session is running, without ending the session. This is what Ctrl+C does in a shell tab: the work stops, the session stays and takes the next turn, and it is harmless when nothing is running. Unlike `sleep` the process stays up."
 
+[sup.cli.sub.stop-task]
+description = "Stop the subagents and background tasks this surface's session is running, without ending the turn or the session. With --task only that one stops; without it every running one does. The ids are the task ids the agent log panel shows (a subagent's id is the part after `agent-` in its transcript name). Each stopped task ends as 'stopped'."
+
 [sup.cli.sub.add-dir]
 description = "Give this surface's session another working directory, the same as /add-dir in Claude Code. The list is kept per session and passed to claude; if the session is running it is restarted at once with its conversation intact, otherwise the folder applies on the next resume. Refuses while a turn is running."
 
@@ -422,6 +427,12 @@ help = "Only sessions started under this agent profile; omit for every live sess
 
 [sup.cli.arg.surface_args.surface_id]
 help = "Surface to ask about (defaults to the caller's TASTY_SURFACE_ID)"
+
+[sup.cli.arg.stop_task_args.surface_id]
+help = "Surface whose session to act on (defaults to the caller's TASTY_SURFACE_ID)"
+
+[sup.cli.arg.stop_task_args.task_id]
+help = "Task id to stop; omit to stop every running subagent and background task"
 
 [sup.brief]
 intro = "[tasty] This conversation runs inside a tasty agent-session tab."

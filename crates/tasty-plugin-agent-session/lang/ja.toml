@@ -46,6 +46,7 @@ alog_running = "実行中"
 alog_bg_done = "完了"
 alog_bg_failed = "失敗"
 alog_bg_stopped = "停止"
+alog_stop = "この作業だけ止める — ターンとセッションはそのまま"
 alog_s = "{}秒"
 alog_ms = "{}分 {}秒"
 alog_hm = "{}時間 {}分"
@@ -114,6 +115,7 @@ spawn_link_rolled_back = "セッション {} を起動しましたが surface �
 spawned_without_id = "起動したセッションに id がありません: {}"
 surface_list_not_array = "surface.list の応答が配列ではありません: {}"
 tab_has_no_session = "このタブに接続されたセッションがありません"
+stop_task_unsupported = "{} セッションは下位の作業を止められない(claude のみ)"
 
 worker_spawn = "送信ワーカーを起動できない"
 add_dir_need_path = "フォルダを指定してください: /add-dir <絶対パス>"
@@ -304,6 +306,9 @@ description = "この surface に結ばれたセッションにターンを送�
 [sup.cli.sub.abort]
 description = "この surface のセッションが走らせているターンだけを取り消す — セッションは終えない。シェルタブの Ctrl+C と同じだ: 作業は止まり、セッションは残って次のターンを受け、何も走っていない時に押しても無害。`sleep` と違いプロセスは生きている。"
 
+[sup.cli.sub.stop-task]
+description = "この surface のセッションが走らせているサブエージェント · バックグラウンド作業を止める — ターンとセッションは終えない。--task を渡すとそれだけ、渡さなければ走っているもの全部を止める。id はエージェント履歴パネルの作業 id だ(サブエージェントは記録名の `agent-` の後)。止めた作業は「停止」で終わる。"
+
 [sup.cli.sub.add-dir]
 description = "この surface のセッションに作業フォルダを追加します — Claude Code の /add-dir と同じです。一覧はセッションごとに保たれ、claude に渡されます。セッションが起動中なら会話を保ったまますぐ再起動し、そうでなければ次の再開時に適用されます。ターン実行中は拒否します。"
 
@@ -420,6 +425,12 @@ help = "このエージェントプロファイルで起こしたセッション
 
 [sup.cli.arg.surface_args.surface_id]
 help = "尋ねる surface（省略時は呼び出し元の TASTY_SURFACE_ID）"
+
+[sup.cli.arg.stop_task_args.surface_id]
+help = "対象セッションの surface(省略すると呼び出し側の TASTY_SURFACE_ID)"
+
+[sup.cli.arg.stop_task_args.task_id]
+help = "止める作業 id — 省略すると走っているサブエージェント · バックグラウンド作業すべて"
 
 [sup.brief]
 intro = "[tasty] この会話は tasty の agent-session タブの中で動いている。"

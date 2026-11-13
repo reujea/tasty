@@ -223,6 +223,10 @@ pub trait Supervisor {
     /// 도는 턴만 취소 — 세션은 산다.
     fn abort(&self, id: &str) -> Result<(), ClientError>;
 
+    /// 하위 에이전트 · 백그라운드 작업 하나만 멈춘다(`task_id` = 원문 `system/task_started` 의 id) —
+    /// 턴과 세션은 산다. 보내기만 하고 끝은 원문 `task_notification`(`stopped`)이 알린다.
+    fn stop_task(&self, id: &str, task_id: &str) -> Result<(), ClientError>;
+
     /// agent 프로필 명부(이름 순) — [`crate::adapters::driven::store::agents`].
     fn agent_list(
         &self,
@@ -461,6 +465,10 @@ pub(crate) mod fake {
 
         fn abort(&self, id: &str) -> Result<(), ClientError> {
             self.note(&format!("abort:{id}"))
+        }
+
+        fn stop_task(&self, id: &str, task_id: &str) -> Result<(), ClientError> {
+            self.note(&format!("stop_task:{id}:{task_id}"))
         }
 
         fn add_dir(&self, id: &str, path: &str) -> Result<Value, ClientError> {

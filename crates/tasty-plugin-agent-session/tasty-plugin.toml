@@ -1,7 +1,7 @@
 manifest_version = 1
 id = "com.tasty.agent-session"
 name = "Agent Session"
-version = "0.1.41"
+version = "0.1.42"
 description = "Chat tabs that run Claude Code (stream-json) or pi (rpc) sessions, started from agent profiles and role folders"
 api_version = "1"
 
@@ -343,6 +343,7 @@ subcommands = [
     { name = "sleep", ipc_method = "agent_session.sleep", args = "surface_args", description = "Stop this surface's session process now. The conversation is kept, so the next `tell` resumes it with its context.", description_i18n_key = "sup.cli.sub.sleep.description" },
     { name = "tell", ipc_method = "agent_session.tell", args = "tell_args", description = "Send a turn to the session tied to this surface and wait for the answer. A stopped session is resumed automatically, which costs that one turn a few extra seconds. Waits up to two minutes; a turn still running by then is reported as such, and its answer can be read later with `output`. On a chat tab the turn goes through the tab's queue, so it shows up in the tab and never overlaps a turn sent there.", description_i18n_key = "sup.cli.sub.tell.description" },
     { name = "abort", ipc_method = "agent_session.abort", args = "surface_args", description = "Cancel the turn this surface's session is running, without ending the session. This is what Ctrl+C does in a shell tab: the work stops, the session stays and takes the next turn, and it is harmless when nothing is running. Unlike `sleep` the process stays up.", description_i18n_key = "sup.cli.sub.abort.description" },
+    { name = "stop-task", ipc_method = "agent_session.stop_task", args = "stop_task_args", description = "Stop the subagents and background tasks this surface's session is running, without ending the turn or the session. With --task only that one stops; without it every running one does. The ids are the task ids the agent log panel shows (a subagent's id is the part after `agent-` in its transcript name). Each stopped task ends as 'stopped'.", description_i18n_key = "sup.cli.sub.stop-task.description" },
     { name = "add-dir", ipc_method = "agent_session.add_dir", args = "dir_args", description = "Give this surface's session another working directory, the same as /add-dir in Claude Code. The list is kept per session and passed to claude; if the session is running it is restarted at once with its conversation intact, otherwise the folder applies on the next resume. Refuses while a turn is running.", description_i18n_key = "sup.cli.sub.add-dir.description" },
     { name = "remove-dir", ipc_method = "agent_session.remove_dir", args = "dir_args", description = "Take a working directory added with add-dir off this surface's session. Applies the same way as add-dir: at once if the session is running, otherwise on the next resume.", description_i18n_key = "sup.cli.sub.remove-dir.description" },
     { name = "clear", ipc_method = "agent_session.clear", args = "surface_args", description = "Start a fresh conversation in this surface's session, the same as /clear in Claude Code. The session, its tab and its settings stay; the agent forgets the earlier turns and a chat tab drops them too. Refuses while a turn is running or messages are queued, and answers once the clear has gone through.", description_i18n_key = "sup.cli.sub.clear.description" },
@@ -449,6 +450,12 @@ flags = [
 flags = [
     { name = "name", type = "string", flag = "--name", required = true, help = "Profile name (letters, digits, - _ .)", help_i18n_key = "sup.cli.arg.profile_set_args.name.help" },
     { name = "json", type = "string", flag = "--json", required = true, help = "The whole profile as a JSON object, e.g. '{\"model\":\"opus\",\"env\":{\"CLAUDE_CONFIG_DIR\":\"/path\"}}'", help_i18n_key = "sup.cli.arg.profile_set_args.json.help" },
+]
+
+[contributes.cli.arg_groups.stop_task_args]
+flags = [
+    { name = "surface_id", type = "u32", flag = "--surface", required = false, help = "Surface whose session to act on (defaults to the caller's TASTY_SURFACE_ID)", help_i18n_key = "sup.cli.arg.stop_task_args.surface_id.help" },
+    { name = "task_id", type = "string", flag = "--task", required = false, help = "Task id to stop; omit to stop every running subagent and background task", help_i18n_key = "sup.cli.arg.stop_task_args.task_id.help" },
 ]
 
 [contributes.cli.arg_groups.surface_args]
