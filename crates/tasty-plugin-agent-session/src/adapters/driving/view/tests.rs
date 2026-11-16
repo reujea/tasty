@@ -1279,7 +1279,36 @@ fn command_up_and_down_move_to_the_start_and_end_of_the_text() {
         ..Default::default()
     };
     let h = render(&c, false);
-    assert!(h.contains("var doc=e.metaKey&&!e.ctrlKey&&(k==='ArrowUp'||k==='ArrowDown');"));
+    assert!(h.contains("var cmd=e.metaKey&&!e.ctrlKey&&!e.altKey;"));
+    assert!(h.contains("var doc=cmd&&(k==='ArrowUp'||k==='ArrowDown');"));
     assert!(h.contains("if(doc)pos=k==='ArrowUp'?0:v.length;"));
-    assert!(h.contains("if(doc&&e.altKey)return;"));
+}
+
+/// **⌘← · ⌘→ 는 커서가 있는 줄의 처음 · 끝이다.** 한때 "textarea 가 기본으로 한다" 며 두었으나
+/// 실제로는 동작하지 않았다. host 는 이 키를 가져가지 않으므로(탐색기 뒤로·앞으로는
+/// `EXPLORER_ONLY_FIELDS` 라 webview 위에서 정책에 안 들어간다 — 시험
+/// `command_arrow_keys_are_left_to_the_page`) 페이지에서 Home/End 와 **같은 코드**로 옮긴다.
+///
+/// 줄은 논리 줄(`\n`)이다 — textarea 에 보이는 줄(soft wrap) 경계를 주는 API 가 없고, 이미 있는
+/// Home/End 가 논리 줄이라 같은 뜻으로 맞춘다.
+///
+/// 글자열만 보는 시험이라 **동작**은 따로 확인했다: 바뀐 스크립트를 headless Chrome 에서 실제
+/// textarea 에 걸고 키를 보내 18가지(줄 처음·끝 · 첫 줄 · 마지막 줄 · Shift 선택 방향 · IME ·
+/// ⌥·Ctrl 은 엔진에 맡김 · ⌘↑↓·Home/End 회귀)를 통과시켰고, `ArrowRight` 를 뺀 변이를 넣어
+/// 4건이 깨지는 것까지 봤다(2026-11-16).
+#[test]
+fn command_left_and_right_move_to_the_start_and_end_of_the_line() {
+    let c = Convo {
+        session_id: Some("s1".into()),
+        ..Default::default()
+    };
+    let h = render(&c, false);
+    // ⌘ 만 눌린 ← · → 를 줄 이동으로 잡는다(⌥ · Ctrl 이 붙으면 엔진에 맡긴다).
+    assert!(h.contains("var line=cmd&&(k==='ArrowLeft'||k==='ArrowRight');"));
+    assert!(h.contains("if(!doc&&!line&&((k!=='Home'&&k!=='End')||e.altKey))return;"));
+    // 줄 처음 · 끝은 Home/End 와 같은 코드를 탄다.
+    assert!(h.contains("var home=line?k==='ArrowLeft':k==='Home';"));
+    assert!(h.contains(r"else if(home)pos=v.lastIndexOf('\n',head-1)+1;"));
+    // ⌘←/→ 는 글 전체 이동(⌘+Home/End)으로 새지 않는다.
+    assert!(h.contains("else if(!line&&(e.metaKey||e.ctrlKey))pos=k==='Home'?0:v.length;"));
 }

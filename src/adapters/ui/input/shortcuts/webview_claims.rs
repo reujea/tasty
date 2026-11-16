@@ -236,6 +236,40 @@ mod tests {
         }
     }
 
+    /// webview 위의 ⌘+화살표는 host 가 가져가지 않는다 — 페이지(입력칸)의 커서 이동 키다.
+    /// 탐색기 뒤로·앞으로가 `alt+left`·`alt+right`(macOS 에서 ⌘←·⌘→)에 묶여 있어 한때
+    /// host 가 먼저 가져간다고 의심했으나, 그 둘은 `EXPLORER_ONLY_FIELDS` 라 정책에 들어가지
+    /// 않는다. 이 시험이 그 경계를 지킨다.
+    #[test]
+    fn command_arrow_keys_are_left_to_the_page() {
+        use winit::keyboard::NamedKey;
+        let kb = kb();
+        assert_eq!(
+            kb.get_bindings("explorer_back"),
+            Some(&["alt+left".to_string()][..]),
+            "sanity: 이 시험은 탐색기 뒤로가 alt+left 인 기본값을 전제한다"
+        );
+        let policy = webview_shortcut_policy(&kb, Vec::new());
+        for named in [
+            NamedKey::ArrowLeft,
+            NamedKey::ArrowRight,
+            NamedKey::ArrowUp,
+            NamedKey::ArrowDown,
+        ] {
+            let key = Key::Named(named);
+            assert!(
+                !policy.claims(&key, alt_mod()),
+                "{named:?} 를 host 가 가져간다: {:?}",
+                policy.combos()
+            );
+            assert!(
+                !policy.claims(&key, alt_mod() | ModifiersState::SHIFT),
+                "Shift+{named:?} 를 host 가 가져간다: {:?}",
+                policy.combos()
+            );
+        }
+    }
+
     /// 주소창 포커스는 주소 띠가 있는 html 페이지에서만 host가 가져가고 다른 WebView 페이지에는
     /// 남긴다. 키를 바꾸면 새 키만 가져가고 이전 키는 페이지로 간다.
     #[test]

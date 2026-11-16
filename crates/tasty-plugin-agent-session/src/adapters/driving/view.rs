@@ -275,9 +275,20 @@ t.addEventListener('keydown',function(e){{
 /* **쉘과 같은 편집 키** — 터미널 서피스는 Home/End(fn+←/→)를 줄 처음·끝으로, PageUp/PageDown
    (fn+↑/↓)을 스크롤로 쓴다. macOS 의 textarea 는 Home/End 로 커서를 옮기지 않고, 이 webview 에서는 그
    키의 기능 문자가 깨진 글자로 들어갔다(실측 2026-10-22). 같은 뜻으로 맞춘다 — Home/End 는 커서가 있는
-   줄의 처음·끝(Shift 면 선택을 늘린다, ⌘·Ctrl 이면 글 전체의 처음·끝), ⌘↑/⌘↓ 는 글 전체의 처음·끝
-   (Shift 면 선택을 늘린다), PageUp/PageDown 은 대화를 한 화면씩 넘긴다. 나머지 편집 키(⌥+화살표 ·
-   ⌘←/→ · ⌥·⌘+⌫ · fn+⌫)는 textarea 가 이미 같은 뜻으로 한다. */
+   줄의 처음·끝(Shift 면 선택을 늘린다, ⌘·Ctrl 이면 글 전체의 처음·끝), ⌘←/⌘→ 는 커서가 있는 줄의
+   처음·끝, ⌘↑/⌘↓ 는 글 전체의 처음·끝(둘 다 Shift 면 선택을 늘린다), PageUp/PageDown 은 대화를 한
+   화면씩 넘긴다. 나머지 편집 키(⌥+화살표 · ⌥·⌘+⌫ · fn+⌫)는 textarea 가 이미 같은 뜻으로 한다.
+
+   ⌘←/⌘→ 도 여기서 한다 — textarea 가 기본으로 한다고 보고 손대지 않았으나(커밋 83b42b766)
+   사용자는 동작하지 않는다고 했다. host 는 이 키를 가져가지 않는다(탐색기 뒤로·앞으로가
+   `alt+left`·`alt+right` = macOS 의 ⌘←·⌘→ 이지만 `EXPLORER_ONLY_FIELDS` 라 webview 위에서는
+   정책에 안 들어간다 — `src/adapters/ui/input/shortcuts/webview_claims.rs`). 즉 키는 페이지까지
+   오고, 엔진의 기본 동작에만 맡겨 두면 Home/End 와 같은 이유로 믿을 수 없다. Home/End 와 **같은
+   코드**로 옮겨 두 경로가 갈라지지 않게 한다.
+
+   줄은 **논리 줄(\n 기준)** 이다. macOS 관례는 보이는 줄(soft wrap)이지만 textarea 에는 보이는 줄의
+   경계를 알려주는 API 가 없어 글자 단위 측정으로 흉내 내야 하고, 이미 있는 Home/End 가 논리 줄이라
+   같은 키가 두 가지 뜻을 갖게 된다. 보고서의 결정 필요 항목에 올린다. */
 t.addEventListener('keydown',function(e){{
   if(e.isComposing||e.keyCode===229)return;
   var k=e.key;
@@ -288,17 +299,19 @@ t.addEventListener('keydown',function(e){{
     lg.scrollTop+=(k==='PageUp'?-1:1)*Math.max(40,lg.clientHeight-40);
     return;
   }}
-  // ⌘↑ · ⌘↓ = 글 전체의 처음 · 끝(macOS 관례 — 노트북에는 Home/End 키가 없다).
-  var doc=e.metaKey&&!e.ctrlKey&&(k==='ArrowUp'||k==='ArrowDown');
-  if(!doc&&((k!=='Home'&&k!=='End')||e.altKey))return;
-  if(doc&&e.altKey)return;
+  // ⌘↑ · ⌘↓ = 글 전체의 처음 · 끝, ⌘← · ⌘→ = 줄의 처음 · 끝(macOS 관례 — 노트북에는 Home/End 키가 없다).
+  var cmd=e.metaKey&&!e.ctrlKey&&!e.altKey;
+  var doc=cmd&&(k==='ArrowUp'||k==='ArrowDown');
+  var line=cmd&&(k==='ArrowLeft'||k==='ArrowRight');
+  if(!doc&&!line&&((k!=='Home'&&k!=='End')||e.altKey))return;
   e.preventDefault();
   var v=t.value, back=t.selectionDirection==='backward';
   var head=back?t.selectionStart:t.selectionEnd, anchor=back?t.selectionEnd:t.selectionStart;
+  var home=line?k==='ArrowLeft':k==='Home';
   var pos;
   if(doc)pos=k==='ArrowUp'?0:v.length;
-  else if(e.metaKey||e.ctrlKey)pos=k==='Home'?0:v.length;
-  else if(k==='Home')pos=v.lastIndexOf('\n',head-1)+1;
+  else if(!line&&(e.metaKey||e.ctrlKey))pos=k==='Home'?0:v.length;
+  else if(home)pos=v.lastIndexOf('\n',head-1)+1;
   else{{ var i=v.indexOf('\n',head); pos=i===-1?v.length:i; }}
   if(!e.shiftKey)t.setSelectionRange(pos,pos);
   else if(pos<anchor)t.setSelectionRange(pos,anchor,'backward');
