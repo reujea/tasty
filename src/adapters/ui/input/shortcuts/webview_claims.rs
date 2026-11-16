@@ -18,13 +18,17 @@ const PAGE_RESERVED_FIELDS: &[&str] = &[
 ];
 /// explorer 에 포커스가 있을 때만 동작하는 액션. webview 위에서는 실행되지 않으므로 host 가
 /// 가져가지 않는다. 특히 실행 취소 키는 페이지의 undo/redo 와, 뒤로·앞으로 키(Alt+←·Alt+→)는
-/// 페이지의 뒤로·앞으로와 같다. 주소창 포커스(`explorer_focus_address`)는 주소 띠가 있는
-/// html 페이지에서만 host 가 가져간다(`ShortcutSources::address`).
+/// 페이지의 뒤로·앞으로와 같다. 위로 가기(Alt+↑ = macOS 의 ⌘↑)는 페이지에서 **글 전체의 처음**
+/// 으로 가는 키다 — 여기 없던 동안 host 가 먼저 가져가, 입력칸의 ⌘↑ 가 먹지 않았다(실측
+/// 2026-11-16, 형제 액션들과 달리 이 하나만 빠져 있었다). 주소창 포커스
+/// (`explorer_focus_address`)는 주소 띠가 있는 html 페이지에서만 host 가 가져간다
+/// (`ShortcutSources::address`).
 const EXPLORER_ONLY_FIELDS: &[&str] = &[
     "explorer_undo",
     "explorer_redo",
     "explorer_back",
     "explorer_forward",
+    "explorer_go_up",
     "explorer_focus_address",
     "explorer_new_folder",
     "explorer_new_file",

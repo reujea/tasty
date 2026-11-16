@@ -54,6 +54,7 @@
 
 ### Fixed
 
+- **webview 위에서 ⌘↑ 를 호스트가 먹지 않는다.** 탐색기 「위로 가기」 기본값 `alt+up`(macOS 에서 ⌘↑)이 형제 액션들과 달리 webview 예외 목록에 빠져 있어, 호스트가 모든 페이지에서 이 키를 가져간 뒤 탐색기가 아니면 그냥 버렸다. 그래서 에이전트 세션 입력칸의 ⌘↑(글 전체의 처음)가 먹지 않았다. 이제 페이지로 간다. 탐색기 안에서의 ⌘↑ 는 그대로다. — [agent-session](docs/surfaces/agent-session/index.md)
 - **패닉이 연달아 나도 crash report에서 원인 패닉이 사라지지 않는다.** 이전에는 같은 초의 패닉이 앞 보고서를 덮어써서 마지막 패닉만 남을 수 있었다(Linux와 macOS에서는 `panic in a destructor during cleanup`). 이제 패닉마다 `crash-<시각>-p<PID>-<순번>.log` 파일이 하나씩 남고 이미 있는 파일을 덮어쓰지 않는다. 보고서 머리에 PID와 순번을 담은 `=== Process ===` 절이 생기고, 두 번째 패닉부터는 이 절에 그 프로세스의 첫 패닉 위치와 메시지도 적는다. 프로세스당 초당 4개를 넘는 패닉은 stderr에만 남는다.
 - **Codex 세션 helper의 문구가 설정 언어를 따른다.** `LANG` 대신 `general.language`에서 정한 `TASTY_LOCALE`을 읽고, 값이 없으면 영어로 나온다. 사용자 플러그인 번역 파일과 언어팩의 플러그인 번역도 helper 문구에 적용한다.
 
