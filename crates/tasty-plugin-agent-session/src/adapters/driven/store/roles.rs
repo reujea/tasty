@@ -42,7 +42,39 @@ impl Role {
         let p = Path::new(&self.path).join(GUIDE);
         p.is_file().then_some(p)
     }
+
+    /// 화면에 보일 **설명** — 지침 파일의 첫 뜻 있는 줄이다. 명부에는 이름과 경로만 적으므로
+    /// 설명을 따로 들고 있지 않다. 지침이 없거나 읽히는 줄이 없으면 `None`.
+    ///
+    /// 머리글 표시(`#`)와 인용 표시(`>`)는 떼고, 길면 줄인다 — 표 한 줄에 들어가야 한다.
+    pub fn summary(&self) -> Option<String> {
+        use std::io::BufRead;
+        // 앞 몇 줄만 읽는다 — 지침 파일은 수백 KB 일 수 있고 우리가 쓰는 것은 첫 줄 하나다.
+        let f = std::fs::File::open(self.guide()?).ok()?;
+        let lines: Vec<String> = std::io::BufReader::new(f)
+            .lines()
+            .take(SUMMARY_SCAN_LINES)
+            .map_while(Result::ok)
+            .collect();
+        let line = lines
+            .iter()
+            .map(|l| l.trim().trim_start_matches(['#', '>']).trim())
+            .find(|l| !l.is_empty())?;
+        let short: String = line.chars().take(SUMMARY_MAX).collect();
+        let out = if short.chars().count() < line.chars().count() {
+            format!("{short}…")
+        } else {
+            short
+        };
+        (!out.is_empty()).then_some(out)
+    }
 }
+
+/// 설명을 찾을 때 읽는 줄 수 — 앞부분만 본다(큰 지침 파일을 다 훑지 않는다).
+const SUMMARY_SCAN_LINES: usize = 40;
+
+/// 표 한 칸에 보일 설명의 글자 수 상한.
+const SUMMARY_MAX: usize = 120;
 
 /// 명부 파일 — `$TASTY_PLUGIN_DATA_DIR/roles.json`.
 pub fn default_file() -> Option<PathBuf> {

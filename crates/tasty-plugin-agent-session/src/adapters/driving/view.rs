@@ -4,6 +4,7 @@
 //! 주소를 읽는 것은 `url`, 그리는 대상인 대화 상태는 `convo` 다.
 
 pub(crate) mod clear_button;
+pub(crate) mod pager;
 mod start_form;
 mod start_style;
 pub(crate) mod table;

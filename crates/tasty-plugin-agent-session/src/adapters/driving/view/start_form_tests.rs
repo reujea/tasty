@@ -824,10 +824,11 @@ fn a_start_request_is_not_a_folder_pick() {
     assert_eq!(parse_cwd_pick("x?c=&agent-cwd=1"), None, "빈 폴더가 읽혔다");
 }
 
-/// **env 를 함께 적는다** — 이름만으로는 `cc` 와 `cc-sdk` 가 무엇이
-/// 다른지 알 수 없다. 그 둘을 가르는 것이 env 다.
+/// **항목 글은 종류와 기본 모델로 가른다**(사용자 지정). 종전에는 env 를 붙여 `cc` 와
+/// `cc-sdk` 를 갈랐는데, 이름 · 종류 · 기본 모델이 모두 같은 두 프로필은 이제 같은 글로 보인다 —
+/// 가르는 값을 사용자가 바꿨다. 환경변수는 프로필 관리 탭의 표에서 본다.
 #[test]
-fn each_profile_shows_the_env_it_carries() {
+fn each_profile_shows_its_kind_and_default_model() {
     let h = render_start(
         &[],
         &[],
@@ -835,11 +836,30 @@ fn each_profile_shows_the_env_it_carries() {
         "",
         None,
     );
-    assert!(h.contains("CLAUDE_CONFIG_DIR"), "env 이름이 없다");
     assert!(
-        h.contains("/p/dev"),
-        "env 값이 없다 — 어느 프로필인지 못 가른다"
+        h.contains(&format!(
+            ">cc(claude/{})</option>",
+            escape(&crate::domain::i18n::t("sup.form.profile_model_default"))
+        )),
+        "{h}"
     );
+    // **select 안만** 본다 — 같은 문서의 프로필 관리 탭 표는 환경변수를 **보여야** 한다.
+    let sel = h
+        .split_once(r#"<select id="a""#)
+        .and_then(|(_, r)| r.split_once("</select>"))
+        .map(|(s, _)| s)
+        .expect("프로필 select 가 없다");
+    assert!(
+        !sel.contains("CLAUDE_CONFIG_DIR"),
+        "항목 글에 환경변수가 남았다 — 새 형식은 종류 · 기본 모델이다: {sel}"
+    );
+    // 환경변수는 프로필 관리 탭의 표가 보인다.
+    let managed = crate::adapters::driving::manage::render_agents(
+        &[prof("cc", "claude", &[("CLAUDE_CONFIG_DIR", "/p/dev")])],
+        None,
+        None,
+    );
+    assert!(managed.contains("CLAUDE_CONFIG_DIR"), "{managed}");
 }
 
 /// 명부를 못 읽으면 **직접 입력으로 돌아간다** — 화면이 비지 않는다.
@@ -1169,4 +1189,296 @@ fn the_role_table_sits_beside_the_start_form() {
                 .expect("역할 스크립트 머리"),
         "역할 스크립트가 문서의 첫 스크립트다 — 연결 스크립트가 첫째여야 한다"
     );
+}
+
+/// 모델까지 정한 프로필 — 아래 시험들이 공통으로 쓴다.
+fn prof_model(
+    name: &str,
+    kind: &str,
+    model: Option<&str>,
+) -> crate::adapters::driven::store::agents::AgentProfile {
+    crate::adapters::driven::store::agents::AgentProfile {
+        name: name.into(),
+        kind: kind.into(),
+        command: kind.into(),
+        model: model.map(str::to_string),
+        ..Default::default()
+    }
+}
+
+/// 폴더를 가진 세션 한 줄.
+fn att_cwd(id: &str, state: &str, cwd: Option<&str>) -> Attachable {
+    Attachable {
+        cwd: cwd.map(str::to_string),
+        ..att(id, state, false)
+    }
+}
+
+/// **C2** — 네 표가 모두 같은 쪽 넘김을 쓴다. 표마다 한 쪽 행 수 선택 상자(5 · 10 · 20 · 50)와
+/// 이전 · 다음 단추가 있고, 역할 고르기 표만 8행 고정이라 선택 상자가 없다.
+#[test]
+fn every_table_shares_the_same_pager() {
+    let roles = vec![crate::adapters::driven::store::roles::Role {
+        name: "builder".into(),
+        path: "/w/builder".into(),
+    }];
+    let h = start_form::render_start_with(
+        &Default::default(),
+        &[],
+        &[att_cwd("s1", "running", Some("/w/a"))],
+        &[prof_model("cc", "claude", None)],
+        "",
+        None,
+        &start_form::Extras {
+            roles: &roles,
+            ..Default::default()
+        },
+    );
+    // 사용자가 고르는 표 셋 — 세션 · 프로필 · 역할 목록.
+    for id in ["rows", "agents", "roles"] {
+        assert!(
+            h.contains(&format!(r#"id="{id}-per""#)),
+            "{id} 표에 쪽당 행 수 선택 상자가 없다"
+        );
+        for n in crate::adapters::driving::view::pager::PER_PAGE {
+            assert!(
+                h.contains(&format!(r#"<option value="{n}">{n}</option>"#)),
+                "{n} 행 선택지가 없다"
+            );
+        }
+        for part in ["-prev", "-next", "-page"] {
+            assert!(
+                h.contains(&format!(r#"id="{id}{part}""#)),
+                "{id}{part} 가 없다"
+            );
+        }
+    }
+    // 역할 고르기 표는 8행 고정이라 고를 것이 없다.
+    assert!(
+        !h.contains(r#"id="rpick-per""#),
+        "고정 쪽 크기 표에 선택 상자가 붙었다"
+    );
+    assert!(h.contains(r#"id="rpick-prev""#), "역할 표에 쪽 넘김이 없다");
+    // 고른 값은 문서를 다시 그려도 남아야 한다 — 문서와 함께 사라지는 저장소면 안 된다.
+    let script = crate::adapters::driving::view::pager::script();
+    assert!(script.contains("localStorage"), "쪽당 행 수가 안 남는다");
+    assert!(h.contains(&script), "쪽 넘김 스크립트가 문서에 없다");
+}
+
+/// **A3** — 프로필 표의 머리글은 여섯이고 차례가 정해져 있다(이름 · 에이전트 종류 · 실행 명령 ·
+/// 기본 작업 폴더 · 기본 모델 · 환경변수). 종류와 명령을 한 칸에 묶지 않는다.
+#[test]
+fn the_profile_table_lists_six_columns_in_order() {
+    let h = crate::adapters::driving::manage::render_agents(
+        &[crate::adapters::driven::store::agents::AgentProfile {
+            command: "/opt/pi --x".into(),
+            kind: "pi".into(),
+            name: "pi-dev".into(),
+            model: Some("opus".into()),
+            ..Default::default()
+        }],
+        None,
+        None,
+    );
+    let t = crate::domain::i18n::t;
+    let heads = [
+        "sup.manage.name",
+        "sup.manage.agent_type",
+        "sup.manage.command",
+        "sup.manage.cwd",
+        "sup.manage.model",
+        "sup.manage.env",
+    ];
+    let mut at = 0;
+    for k in heads {
+        let head = format!(r#"scope="col">{}</th>"#, escape(&t(k)));
+        let found = h[at..]
+            .find(&head)
+            .unwrap_or_else(|| panic!("{k} 머리글이 차례에 없다: {h}"));
+        at += found + head.len();
+    }
+    assert_eq!(
+        h.matches(r#"scope="col""#).count(),
+        7,
+        "머리글 수가 여섯 + 조작 칸이 아니다"
+    );
+    assert!(
+        h.contains(r#"<td class="mono"><span title="/opt/pi --x">/opt/pi --x</span></td>"#),
+        "실행 명령이 자기 칸에 없다: {h}"
+    );
+}
+
+/// **R2** — 역할 관리 표의 머리글은 이름 · 폴더 · 설명이다. 설명은 그 역할 `CLAUDE.md` 의
+/// 첫 줄이고, 지침이 없으면 다른 빈 칸과 같이 회색 `—` 다(감독자 확인 2026-11-16).
+#[test]
+fn the_roles_table_shows_name_path_and_a_description() {
+    let d = std::env::temp_dir().join(format!("as-role-about-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join("CLAUDE.md"), "# 빌드 담당\n\n두 번째 줄\n").unwrap();
+    let roles = [
+        crate::adapters::driven::store::roles::Role {
+            name: "builder".into(),
+            path: d.display().to_string(),
+        },
+        crate::adapters::driven::store::roles::Role {
+            name: "empty".into(),
+            path: "/nowhere/at/all".into(),
+        },
+    ];
+    let h = crate::adapters::driving::manage::render_roles(&roles, None, None, None);
+    let t = crate::domain::i18n::t;
+    for k in [
+        "sup.manage.name",
+        "sup.manage.role_path",
+        "sup.manage.about",
+    ] {
+        assert!(
+            h.contains(&format!(r#"scope="col">{}</th>"#, escape(&t(k)))),
+            "{k} 머리글이 없다: {h}"
+        );
+    }
+    assert!(
+        h.contains(">빌드 담당<"),
+        "지침 첫 줄이 설명 칸에 없다: {h}"
+    );
+    assert!(!h.contains("두 번째 줄"), "첫 줄만 싣지 않았다");
+    assert!(
+        h.contains(&crate::adapters::driving::view::table::nil()),
+        "지침이 없는 역할의 설명 칸이 회색 `—` 가 아니다: {h}"
+    );
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "임시 폴더 치우기 — 실패해도 시험 판정에 영향이 없다"
+    )]
+    // 치우기만 한다. 실패해도 시험 결과와 무관하다 — 다음 실행이 같은 자리를 다시 만든다.
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// **B1** — 작업 폴더와 모델 칸에 "미 입력 시 에이전트의 기본 값이 적용 됩니다." 를 둔다.
+/// **B2** — 에이전트 칸의 이름은 "프로필" 이고 항목 글은 `{이름}({종류}/{기본 모델})` 이다.
+#[test]
+fn the_connect_form_names_the_profile_field_and_explains_the_defaults() {
+    let h = start_form::render_start(
+        &[],
+        &[],
+        &[
+            prof_model("cc", "claude", Some("opus")),
+            prof_model("bare", "pi", None),
+        ],
+        "",
+        None,
+    );
+    let t = crate::domain::i18n::t;
+    assert!(
+        h.contains(&format!(
+            r#"<label for="a">{}</label>"#,
+            escape(&t("sup.form.profile_label"))
+        )),
+        "선택 칸 이름이 프로필이 아니다: {h}"
+    );
+    let note = escape(&t("sup.form.cwd_default_note"));
+    assert_eq!(
+        h.matches(&note).count(),
+        2,
+        "기본값 설명이 작업 폴더 · 모델 두 칸에 있어야 한다"
+    );
+    assert!(h.contains(">cc(claude/opus)</option>"), "{h}");
+    // 모델을 안 정한 프로필은 그 자리에 "기본" 번역어다 — 칸을 비우면 `bare(pi/)` 가 된다.
+    assert!(
+        h.contains(&format!(
+            ">bare(pi/{})</option>",
+            escape(&t("sup.form.profile_model_default"))
+        )),
+        "기본 모델이 없는 프로필의 글이 틀렸다: {h}"
+    );
+}
+
+/// **C1** — 관리 탭의 폴더 칸에 값을 고르면 **그 탭**이 열린 채로 다시 그려진다.
+/// 종전에는 새 문서의 `sessionStorage` 가 비어 연결 탭으로 튀었다.
+#[test]
+fn picking_a_folder_keeps_the_tab_it_was_picked_in() {
+    for (field, tab) in [
+        (PickField::AgentCwd, "agents"),
+        (PickField::RolePath, "roles"),
+        (PickField::RoleScan, "roles"),
+    ] {
+        let h = start_form::render_start_with(
+            &Default::default(),
+            &[],
+            &[],
+            &[],
+            "",
+            None,
+            &start_form::Extras {
+                field_pick: Some((field, "/w/picked")),
+                ..Default::default()
+            },
+        );
+        assert!(
+            h.contains(&format!(r#"class="pane on" id="tab-{tab}""#)),
+            "{field:?} 를 고른 뒤 {tab} 탭이 안 열렸다"
+        );
+        assert!(
+            h.contains(&format!("var forced='{tab}'")),
+            "스크립트가 {tab} 탭을 못 박지 않는다"
+        );
+    }
+    // 연결 탭의 폴더는 그 탭에 그대로 머문다.
+    let plain = start_form::render_start(&[], &[], &[], "/w/picked", None);
+    assert!(plain.contains(r#"class="pane on" id="tab-connect""#));
+}
+
+/// **B5** — 작업 폴더를 고르면 세션 목록이 그 폴더로 걸러진다. 거르는 값은 행에 실려 있고
+/// 스크립트가 끝 `/` 와 대소문자를 접어 견준다.
+#[test]
+fn the_session_list_filters_by_the_chosen_folder() {
+    let h = start_form::render_start(
+        &[],
+        &[
+            att_cwd("s1", "stopped", Some("/w/a")),
+            att_cwd("s2", "stopped", Some("/w/b")),
+            att_cwd("s3", "stopped", None),
+        ],
+        &[],
+        "",
+        None,
+    );
+    assert!(h.contains(r#"data-cwd="/w/a""#), "행에 폴더 값이 없다: {h}");
+    assert!(h.contains(r#"data-cwd="/w/b""#));
+    assert!(
+        h.contains(r#"data-cwd=""#),
+        "폴더를 안 정한 세션의 값이 빠졌다"
+    );
+    assert!(h.contains("function folderFilter()"), "거르기가 없다");
+    assert!(
+        h.contains("replace(/[\\/\\\\]+$/,'')"),
+        "끝 `/` 를 접지 않는다 — 같은 폴더가 안 맞는다"
+    );
+    assert!(h.contains("data-hidden"), "거른 행을 표시하지 않는다");
+}
+
+/// **B3** — 역할 고르기 표는 한 쪽 8행 고정이고, 모자란 줄은 빈 행 `-` 로 채운다.
+#[test]
+fn the_role_picker_keeps_eight_rows_a_page() {
+    let roles: Vec<_> = (0..3)
+        .map(|i| crate::adapters::driven::store::roles::Role {
+            name: format!("r{i}"),
+            path: format!("/w/r{i}"),
+        })
+        .collect();
+    let h = crate::adapters::driving::manage::role_table(&roles);
+    assert!(
+        h.contains(&format!(
+            r#"data-pager="{}""#,
+            crate::adapters::driving::manage::ROLE_PAGE
+        )),
+        "8행 고정이 아니다: {h}"
+    );
+    assert!(h.contains("data-pager-fill"), "빈 줄을 안 채운다: {h}");
+    let script = crate::adapters::driving::view::pager::script();
+    assert!(
+        script.contains("td.textContent='-'"),
+        "빈 줄의 글자가 `-` 가 아니다"
+    );
+    assert_eq!(crate::adapters::driving::manage::ROLE_PAGE, 8);
 }

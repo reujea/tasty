@@ -41,6 +41,8 @@
 
 ### Changed
 
+- **에이전트 세션 시작 화면의 표를 쪽으로 나누고 연결 탭을 다시 적었다.** 세션 · 프로필 · 역할 표마다 한 쪽 행 수(5 · 10 · 20 · 50, 기본 10)와 쪽 넘김이 생겼고, 고른 행 수는 표마다 남아 화면을 다시 그려도 유지된다. **에이전트 관리** 탭은 **프로필 관리** 로 이름이 바뀌고 표 머리가 이름 · 에이전트 종류 · 실행 명령 · 기본 작업 폴더 · 기본 모델 · 환경변수 여섯으로 갈라졌다. 역할 관리 표의 지침 칸은 **설명**(그 역할 `CLAUDE.md` 의 첫 줄)이 됐다. 연결 탭에서는 에이전트 칸이 **프로필** 이 되고 항목 글이 `이름(종류/기본 모델)`(모델을 안 정했으면 "기본") 로, 작업 폴더 · 모델 칸에 기본값 설명이 붙었으며, 역할 표는 한 쪽 8행으로 고정돼 모자란 줄을 빈 행으로 채운다. 작업 폴더에 값을 넣으면 아래 세션 목록이 그 폴더로 걸러진다. — [agent-session](docs/surfaces/agent-session/index.md)
+
 - **에이전트 세션 설정 페이지를 다시 짜고 사용 한도 현행화 · API 트래픽 조절을 없앴다.** 묶음은 대화 기록 보관 → 컨텍스트 비용 자동 관리 → 메모리 절약 → 기타 순서다. 컨텍스트 묶음의 두 현행화는 이름을 **작업 중 현행화 (권장: 켬)** · **세션 캐시 현행화 (권장: 켬)**(예전 유휴 현행화)로, 기준 칸은 **유효 임계값** 으로 바꿨고 저장 키 · 토큰 단위는 그대로다. 유휴 세션 프로세스 회수와 메모리 절약(가려진 탭의 화면 내리기)은 메모리 절약 묶음의 **세션 최적화 (권장: 켬)** 스위치 하나로 합쳤다 — 저장 키는 `release_hidden_webview`, 기본 켬이고 예전 `idle_reclaim` 값은 읽지 않는다. 그래서 예전에 메모리 절약을 켰다 끈(`release_hidden_webview = false`) 설정은 유휴 회수도 꺼지고, 유휴 회수만 끈 설정은 회수와 화면 내리기가 다시 켜진다. 프롬프트 캐시 재작성 알림은 기타 묶음으로 옮겼다. 설명은 장전 → 실행 순서 · 1회 수행 · 권장 설정을 한 줄에 한 문장으로 적고, 설정 창은 플러그인 설명의 `- ` 줄을 목록(•)으로, `  - ` 줄을 하위 목록(–)으로 내어쓰기해 그린다(목록 줄이 없는 설명은 그대로). 사용 한도 현행화(`limit_sync_on` · `limit_sync_percent`)와 API 트래픽 조절(`traffic_on` · `traffic_up_kbps` · `traffic_down_kbps` · CLI `tasty agent-session traffic` · IPC `agent_session.traffic` · 권한 `network`)은 없앴다. — [에이전트 세션](docs/surfaces/agent-session/index.md#설정)
 - **에이전트 세션 설정의 설명을 스위치 아래로 옮기고, 컨텍스트 비용 자동 관리에 전체 스위치를 두었다.** 기능마다 따로 있던 "언제 · 왜" 글 칸을 그 스위치 아래 설명으로 바꿨다. 컨텍스트 비용 자동 관리 머리 스위치(`context_on`, 기본 켬)는 세 현행화를 한꺼번에 끈다. 묶음 설명을 줄을 나눠 다시 썼고, 현행화 지시문 · compact 초점 지시문을 설정 창에서 고칠 수 있다. — [agent-session](docs/surfaces/agent-session/index.md#설정)
 - **에이전트 세션 시작 화면에서 역할을 표로 고른다.** 연결 탭의 시작 폼 옆에 역할 표(고르기 · 이름 · 경로)를 두고, 이름 · 경로 검색과 쪽 넘김(한 쪽 8행)을 더했다. 폼 안의 역할 체크 칸 줄은 없앴다. — [agent-session](docs/surfaces/agent-session/index.md)
@@ -60,6 +62,7 @@
 
 ### Fixed
 
+- **에이전트 세션 시작 화면에서 폴더를 고르면 보던 탭이 연결 탭으로 튀던 것을 고쳤다.** 프로필 관리 · 역할 관리 탭의 **선택…** 으로 폴더를 고르면 화면이 다시 그려지면서 첫 탭이 열렸다 — 다시 그린 문서의 `sessionStorage` 가 비어 있어서다. 이제 고른 칸이 있던 탭이 그대로 열린다. — [agent-session](docs/surfaces/agent-session/index.md)
 - **에이전트 세션이 띄운 claude 가 사용자의 `CLAUDE_CODE_*` 설정을 그대로 받는다.** 바깥 Claude Code 세션에서 물려받은 값을 지울 때 `CLAUDE_CODE_` 로 시작하는 이름을 모두 지워, `CLAUDE_CODE_OAUTH_TOKEN` 같은 사용자 설정까지 빠졌다. 이제 claude plugin 의 `contributes.strip_inherited_env` 선언과 같은 목록만 지운다 — 세션 표지·비밀(`CLAUDECODE` · `CLAUDE_CODE_SESSION_ID` 등)과 `CLAUDE_PLUGIN_OPTION_*`, Claude Code 가 넣은 `AI_AGENT` 값. 전에는 빠졌던 `CLAUDE_EFFORT` · `CLAUDE_PLUGIN_ROOT` · `CLAUDE_PROJECT_DIR` 등도 이제 지운다. — [에이전트 세션](docs/surfaces/agent-session/index.md)
 - **에이전트 세션 대화 탭에 글을 칠 때 대화 로그가 조금씩 위로 밀리던 문제를 고쳤다.** 입력칸 높이를 맞추는 동안 로그의 스크롤이 깎이던 것을, 높이를 바꾼 뒤 바닥까지의 거리를 되돌려 막는다.
 - **에이전트 세션 탭이 대화 id 가 기록 id 와 다른 세션(이어받기 · `/clear` 뒤)에서도 이어진 채로 남는다.** 대화 id 표지와 탭 잇기가 같은 surface meta 키(`agent-session-id`)를 써서, claude 가 init 을 내면 잇기가 대화 id 로 덮였다. 그 뒤 `tasty agent-session status` · `tell` · `output` 의 `--surface` 와 복원이 "그런 세션이 없다" 로 끝났다. 이제 대화 id 표지는 `agent-session-conversation-id` 에 남고, 이미 덮인 탭은 활동 폴링의 첫 목록에서 그 대화를 가진 기록 id 로 되돌린다(그런 기록이 없거나 둘 이상이면 그대로 두고 경고를 남긴다). — [에이전트 세션](docs/surfaces/agent-session/index.md)

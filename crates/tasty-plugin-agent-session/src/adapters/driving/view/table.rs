@@ -29,8 +29,48 @@ impl Col {
     }
 }
 
+/// 표에 붙는 쪽 넘김 설정([`super::pager`] 가 읽는 속성).
+#[derive(Default)]
+pub struct Pager<'a> {
+    /// 한 쪽 행 수가 **고정**이면 그 수 — `None` 이면 사용자가 고른다(선택 상자).
+    pub fixed: Option<u32>,
+    /// 함께 쓰는 검색 칸 id.
+    pub search: Option<&'a str>,
+    /// 모자란 줄을 빈 행(`-`)으로 채워 행 수를 고정하나.
+    pub fill: bool,
+    /// 맞는 행이 없을 때 보일 요소 id.
+    pub empty: Option<&'a str>,
+    /// 맞는 행 수를 적을 요소 id.
+    pub count: Option<&'a str>,
+}
+
+impl Pager<'_> {
+    /// `<table>` 에 실을 속성들.
+    fn attrs(&self) -> String {
+        let mut a = format!(
+            r#" data-pager="{}""#,
+            self.fixed
+                .map_or_else(|| "auto".to_string(), |n| n.to_string())
+        );
+        if let Some(q) = self.search {
+            a.push_str(&format!(r#" data-pager-q="{q}""#));
+        }
+        if self.fill {
+            a.push_str(" data-pager-fill");
+        }
+        if let Some(e) = self.empty {
+            a.push_str(&format!(r#" data-pager-empty="{e}""#));
+        }
+        if let Some(c) = self.count {
+            a.push_str(&format!(r#" data-pager-count="{c}""#));
+        }
+        a
+    }
+}
+
 /// 표를 그린다 — `rows` 는 `<tr>…</tr>` 들이다. `min_width` 보다 좁으면 상자가 가로로 스크롤한다.
-pub fn table(id: &str, cols: &[Col], rows: &str, min_width: u32) -> String {
+/// 쪽 넘김 줄 자체는 [`super::pager::controls`] 로 표 **뒤**에 둔다.
+pub fn paged(id: &str, cols: &[Col], rows: &str, min_width: u32, pager: &Pager<'_>) -> String {
     let colgroup: String = cols
         .iter()
         .map(|c| {
@@ -45,8 +85,9 @@ pub fn table(id: &str, cols: &[Col], rows: &str, min_width: u32) -> String {
         .iter()
         .map(|c| format!(r#"<th class="{}" scope="col">{}</th>"#, c.class, c.head))
         .collect();
+    let paging = pager.attrs();
     format!(
-        r#"<div class="tbl-wrap"><table class="tbl" id="{id}" style="min-width:{min_width}px"><colgroup>{colgroup}</colgroup><thead><tr>{head}</tr></thead><tbody>{rows}</tbody></table></div>"#
+        r#"<div class="tbl-wrap"><table class="tbl" id="{id}" style="min-width:{min_width}px"{paging}><colgroup>{colgroup}</colgroup><thead><tr>{head}</tr></thead><tbody>{rows}</tbody></table></div>"#
     )
 }
 
@@ -138,11 +179,12 @@ mod tests {
 
     #[test]
     fn a_table_has_a_header_row_and_one_col_per_column() {
-        let h = table(
+        let h = paged(
             "t",
             &[Col::new("이름", "", "120px"), Col::new("폴더", "", "")],
             "<tr><td>a</td><td>b</td></tr>",
             400,
+            &Pager::default(),
         );
         assert!(h.contains(r#"<thead><tr><th class="" scope="col">이름</th>"#));
         assert_eq!(
@@ -151,6 +193,37 @@ mod tests {
         );
         assert!(h.contains(r#"<col style="width:120px">"#));
         assert!(h.starts_with(r#"<div class="tbl-wrap">"#));
+    }
+
+    /// 쪽 넘김 설정은 표의 속성으로 나간다 — 스크립트가 그것만 보고 표를 맡는다.
+    #[test]
+    fn the_pager_settings_ride_on_the_table_element() {
+        let cols = [Col::new("이름", "", "")];
+        let auto = paged("a", &cols, "", 100, &Pager::default());
+        assert!(auto.contains(r#"data-pager="auto""#), "{auto}");
+        assert!(!auto.contains("data-pager-fill"), "{auto}");
+        let fixed = paged(
+            "b",
+            &cols,
+            "",
+            100,
+            &Pager {
+                fixed: Some(8),
+                search: Some("bq"),
+                fill: true,
+                empty: Some("bempty"),
+                count: Some("bcount"),
+            },
+        );
+        for a in [
+            r#"data-pager="8""#,
+            r#"data-pager-q="bq""#,
+            "data-pager-fill",
+            r#"data-pager-empty="bempty""#,
+            r#"data-pager-count="bcount""#,
+        ] {
+            assert!(fixed.contains(a), "{a} 가 없다: {fixed}");
+        }
     }
 
     #[test]

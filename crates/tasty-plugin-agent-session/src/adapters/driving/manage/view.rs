@@ -59,53 +59,47 @@ pub fn role_table(roles: &[Role]) -> String {
         Col::new(&t("sup.form.roles_col_name"), "", "36%"),
         Col::new(&t("sup.form.roles_col_path"), "", ""),
     ];
-    h.push_str(&table::table("rpick", &cols, &rows, 280));
+    // 한 쪽은 **8행 고정**이고 모자란 줄은 빈 행 `-` 으로 채운다 — 쪽을 넘길 때 표 높이가 흔들리면
+    // 그 아래 단추가 따라 움직인다.
+    h.push_str(&table::paged(
+        "rpick",
+        &cols,
+        &rows,
+        280,
+        &table::Pager {
+            fixed: Some(ROLE_PAGE),
+            search: Some("rq"),
+            fill: true,
+            empty: Some("rnomatch"),
+            count: Some("rcount"),
+        },
+    ));
     h.push_str(&format!(
         r##"<p class="none" id="rnomatch" hidden>{nomatch}</p>
-<div class="pager"><button type="button" class="btn" id="rprev" aria-label="{prev}" title="{prev}">&#8249;</button><span class="count" id="rpage"></span><button type="button" class="btn" id="rnext" aria-label="{next}" title="{next}">&#8250;</button></div>
+{pager}
 <p class="help">{note}</p></aside>
 "##,
         nomatch = escape(&t("sup.form.roles_no_match")),
-        prev = escape(&t("sup.form.roles_prev")),
-        next = escape(&t("sup.form.roles_next")),
+        pager = crate::adapters::driving::view::pager::controls("rpick", Some(ROLE_PAGE)),
         note = escape(&t("sup.form.roles_note")),
     ));
     h
 }
 
-/// 역할 표의 검색 · 쪽 넘김 · 행 클릭 — 연결 스크립트 **뒤**에 붙인다(그 스크립트가 문서의 첫
-/// `<script>` 로 남아야 한다). 한 쪽은 8행이다(docs `index.md` 연결 탭).
+/// 연결 탭 역할 표의 한 쪽 행 수 — **8행 고정**이다(docs `index.md` 연결 탭).
+pub const ROLE_PAGE: u32 = 8;
+
+/// 역할 표의 행 클릭 — 검색과 쪽 넘김은 공용 쪽 넘김([`crate::adapters::driving::view::pager`])이
+/// 맡는다. 연결 스크립트 **뒤**에 붙인다(그 스크립트가 문서의 첫 `<script>` 로 남아야 한다).
 pub const ROLE_SCRIPT: &str = r#"<script>(function(){
 var tbl=document.getElementById('rpick'); if(!tbl)return;
-var PAGE=8, page=0;
-var q=document.getElementById('rq'), cnt=document.getElementById('rcount'), pg=document.getElementById('rpage');
-var prev=document.getElementById('rprev'), next=document.getElementById('rnext'), nm=document.getElementById('rnomatch');
-var all=[].slice.call(tbl.tBodies[0].rows);
-function view(){
-  var t=(q&&q.value||'').trim().toLowerCase();
-  var hits=all.filter(function(r){return !t||(r.getAttribute('data-k')||'').indexOf(t)>=0;});
-  var pages=Math.max(1,Math.ceil(hits.length/PAGE));
-  if(page>=pages)page=pages-1;
-  all.forEach(function(r){r.style.display='none';});
-  hits.slice(page*PAGE,(page+1)*PAGE).forEach(function(r){r.style.display='';});
-  var k=tbl.querySelectorAll('input[name=r]:checked').length;
-  if(cnt)cnt.textContent=(cnt.getAttribute('data-fmt')||'').replace('{n}',hits.length).replace('{k}',k);
-  if(pg)pg.textContent=(page+1)+' / '+pages;
-  if(prev)prev.classList.toggle('off',page===0);
-  if(next)next.classList.toggle('off',page>=pages-1);
-  if(nm)nm.hidden=hits.length>0;
-  if(window.supFit)window.supFit();
-}
-if(q)q.addEventListener('input',function(){page=0;view();});
-if(prev)prev.addEventListener('click',function(){if(page>0){page--;view();}});
-if(next)next.addEventListener('click',function(){page++;view();});
 tbl.addEventListener('click',function(e){
   var r=e.target.closest&&e.target.closest('tbody tr'); if(!r)return;
+  if(r.classList.contains('filler'))return;
   var c=r.querySelector('input[name=r]');
   if(c&&e.target!==c)c.checked=!c.checked;
-  view();
+  if(window.supPage)window.supPage('rpick');
 });
-view();
 })();</script>
 "#;
 
@@ -161,16 +155,13 @@ fn folder_input(id: &str, form: &str, field: PickField, picked: Option<&str>) ->
     )
 }
 
-/// 종류 칸 — 실행 명령이 종류와 같으면 한 번만, 다르면 둘 다.
-pub(super) fn kind_cell(p: &AgentProfile) -> String {
+/// 실행 명령 칸 — 비었으면 종류 이름을 그대로 실행하므로 회색 `—` 다(폼의 설명과 같은 뜻).
+/// 전체 값은 툴팁에 둔다 — 인자가 붙은 명령은 칸보다 길다.
+pub(super) fn command_cell(p: &AgentProfile) -> String {
     if p.command.is_empty() || p.command == p.kind {
-        escape(&p.kind)
+        table::nil()
     } else {
-        format!(
-            r#"<span title="{c}">{} · <span class="mono">{c}</span></span>"#,
-            escape(&p.kind),
-            c = escape(&p.command)
-        )
+        format!(r#"<span title="{c}">{c}</span>"#, c = escape(&p.command))
     }
 }
 
@@ -207,8 +198,9 @@ pub fn render_agents(
         .map(|p| {
             let name = escape(&p.name);
             format!(
-                r##"<tr><td title="{name}">{name}</td><td>{kind}</td><td class="mono">{cwd}</td><td class="mono">{model}</td><td class="mono">{env}</td><td class="acts"><button type="button" class="btn mg-edit" data-name="{name}">{edit}</button><a class="btn danger del" href="#pn={name}&amp;{PROFILE_DELETE}=1">{delete}</a></td></tr>"##,
-                kind = kind_cell(p),
+                r##"<tr><td title="{name}">{name}</td><td>{kind}</td><td class="mono">{command}</td><td class="mono">{cwd}</td><td class="mono">{model}</td><td class="mono">{env}</td><td class="acts"><button type="button" class="btn mg-edit" data-name="{name}">{edit}</button><a class="btn danger del" href="#pn={name}&amp;{PROFILE_DELETE}=1">{delete}</a></td></tr>"##,
+                kind = escape(&p.kind),
+                command = command_cell(p),
                 cwd = table::path(p.cwd.as_deref()),
                 model = p.model.as_deref().map_or_else(table::nil, escape),
                 env = env_cell(p),
@@ -223,15 +215,22 @@ pub fn render_agents(
             escape(&t("sup.manage.no_profiles"))
         )
     } else {
+        // 머리글 여섯은 사용자가 정한 차례다 — 이름 · 에이전트 종류 · 실행 명령 · 기본 작업 폴더 ·
+        // 기본 모델 · 환경변수. 종류와 명령을 한 칸에 묶지 않는다(묶으면 명령 칸이 머리글에 없다).
         let cols = [
             Col::new(&t("sup.manage.name"), "", "140px"),
-            Col::new(&t("sup.manage.agent_type"), "", "140px"),
+            Col::new(&t("sup.manage.agent_type"), "", "120px"),
+            Col::new(&t("sup.manage.command"), "", "150px"),
             Col::new(&t("sup.manage.cwd"), "", ""),
             Col::new(&t("sup.manage.model"), "", "120px"),
             Col::new(&t("sup.manage.env"), "", ""),
             Col::raw(String::new(), "acts", "112px"),
         ];
-        table::table("agents", &cols, &rows, 720)
+        format!(
+            "{}{}",
+            table::paged("agents", &cols, &rows, 840, &table::Pager::default()),
+            crate::adapters::driving::view::pager::controls("agents", None)
+        )
     };
     let new_title = escape(&t("sup.manage.create"));
     let create = escape(&t("sup.manage.create_button"));
@@ -282,16 +281,14 @@ pub fn render_roles(
     let rows: String = roles
         .iter()
         .map(|r| {
-            let guide = if r.guide().is_some() {
-                escape(&t("sup.manage.guide_yes"))
-            } else {
-                format!(
-                    r#"<span class="guide-no">{}</span>"#,
-                    escape(&t("sup.manage.no_guide"))
-                )
+            // 설명은 그 역할 `CLAUDE.md` 의 첫 줄이다(감독자 확인 2026-11-16). 지침이 없거나
+            // 읽히는 줄이 없으면 다른 빈 칸과 같이 회색 `—` 다.
+            let about = match r.summary() {
+                Some(s) => format!(r#"<span title="{s}">{s}</span>"#, s = escape(&s)),
+                None => table::nil(),
             };
             format!(
-                r##"<tr><td title="{name}">{name}</td><td class="mono">{path}</td><td>{guide}</td><td class="acts"><a class="btn danger del" href="#rd={name}&amp;{ROLE_DELETE}=1">{delete}</a></td></tr>"##,
+                r##"<tr><td title="{name}">{name}</td><td class="mono">{path}</td><td>{about}</td><td class="acts"><a class="btn danger del" href="#rd={name}&amp;{ROLE_DELETE}=1">{delete}</a></td></tr>"##,
                 name = escape(&r.name),
                 path = table::path(Some(&r.path)),
                 delete = escape(&t("sup.manage.delete")),
@@ -306,11 +303,15 @@ pub fn render_roles(
     } else {
         let cols = [
             Col::new(&t("sup.manage.name"), "", "160px"),
-            Col::new(&t("sup.manage.role_path"), "", ""),
-            Col::new(&t("sup.manage.guide"), "", "136px"),
+            Col::new(&t("sup.manage.role_path"), "", "240px"),
+            Col::new(&t("sup.manage.about"), "", ""),
             Col::raw(String::new(), "acts", "72px"),
         ];
-        table::table("roles", &cols, &rows, 520)
+        format!(
+            "{}{}",
+            table::paged("roles", &cols, &rows, 560, &table::Pager::default()),
+            crate::adapters::driving::view::pager::controls("roles", None)
+        )
     };
     let restore = restore(note, Tab::Roles);
     format!(

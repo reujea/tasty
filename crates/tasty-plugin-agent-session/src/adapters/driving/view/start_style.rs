@@ -71,6 +71,11 @@ pub(super) const CSS: &str = r#"<style>
  .rolebox .noguide{color:var(--muted);font-size:var(--fs-sm)}
  #rpick tbody tr{cursor:pointer}
  .pager{display:flex;gap:var(--s2);align-items:center;justify-content:flex-end;margin-top:var(--s2)}
+ .pager .perpage{color:var(--muted);font-size:var(--fs-sm);white-space:nowrap}
+ .pager .perpage-sel{width:auto;height:24px;padding:0 var(--s1);font-size:var(--fs-sm)}
+ .tbl tbody tr.filler{cursor:default}
+ .tbl tbody tr.filler:hover{background:none}
+ .tbl tbody tr.filler td{color:var(--faint)}
  .roles-empty{margin:0;color:var(--muted)}
  details.more{grid-column:1/-1;border-top:1px solid var(--border);padding-top:var(--s2)}
  details.more>summary{color:var(--muted);cursor:pointer;user-select:none;list-style:none;padding:var(--s1) 0;margin-left:132px}

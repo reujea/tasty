@@ -53,7 +53,15 @@ pub fn render_start_with(
     let mut h = String::with_capacity(16 * 1024);
     // 관리 탭에서 한 일(저장 · 역할 추가)의 결과는 그 탭에서 보여야 한다 — 문서가 다시 그려져도
     // 그 탭으로 연다. 그 밖에는 스크립트가 마지막으로 고른 탭을 되살린다.
-    let forced = extras.manage_note.map(|n| n.tab.id());
+    //
+    // **폴더를 고르면 그 칸이 있던 탭으로 연다**(사용자 보고). 고르기는 문서를 통째로 다시 싣고,
+    // 새 문서의 `sessionStorage` 는 비어 있어 기본값인 연결 탭이 열렸다 — 관리 탭에서 폴더를
+    // 고른 사람에게는 화면이 제멋대로 바뀐 것으로 보인다. 어느 칸의 답인지는 plugin 이 알고
+    // 있으므로(`field_pick`) 여기서 그 탭을 못 박는다.
+    let forced = extras
+        .manage_note
+        .map(|n| n.tab.id())
+        .or_else(|| extras.field_pick.map(|(f, _)| tab_of(f)));
     let on = |tab: &str| match forced {
         Some(f) if f == tab => " on",
         None if tab == "connect" => " on",
@@ -137,6 +145,9 @@ pub fn render_start_with(
     h.push_str("</section>");
     h.push_str(crate::adapters::driving::manage::FORM_SCRIPT);
     h.push_str(table::SCRIPT);
+    // 쪽 넘김은 **맨 뒤**다 — 세 탭의 표가 모두 문서에 있어야 한 번에 맡는다. 먼저 돈 스크립트가
+    // 표를 쓰려면 `supPagerReady` 에 줄을 선다(연결 탭의 폴더 거르기).
+    h.push_str(&super::pager::script());
     h.push_str(&tab_script(forced));
     h
 }
@@ -152,9 +163,10 @@ fn connect_form(
     let mut h = format!(
         r##"<form method="get" action="#" class="fgrid" id="sform">
  <label for="a">{agent}</label><div class="ctl">{field}</div>
- <label for="c">{cwd_label}</label><div class="ctl"><div class="with-btn"><input id="c" name="c" autocomplete="off" value="{cwd}" class="mono" placeholder="{cwd_hint}"><a class="btn" href="#{BROWSE_MARK}=1">{browse}</a></div><p class="help">{browse_note}</p></div>
+ <label for="c">{cwd_label}</label><div class="ctl"><div class="with-btn"><input id="c" name="c" autocomplete="off" value="{cwd}" class="mono" placeholder="{cwd_hint}"><a class="btn" href="#{BROWSE_MARK}=1">{browse}</a></div><p class="help">{default_note}</p><p class="help">{browse_note}</p></div>
 "##,
-        agent = t("sup.form.agent_label"),
+        agent = t("sup.form.profile_label"),
+        default_note = t("sup.form.cwd_default_note"),
         field = agent_field(profiles),
         cwd_label = t("sup.form.cwd_label"),
         // 고른 폴더를 되싣는다 — 단추를 누르면 이 함수가 다시 돌고, 그때 칸이 비어 있으면 누른
@@ -168,7 +180,7 @@ fn connect_form(
     // 변경에 따라와야 한다 — 브라우저 기본 `summary` 는 어두운 바탕에서 안 보인다.
     h.push_str(&format!(
         r##" <details class="more"><summary>{options}</summary><div class="fgrid">
- <label for="m">{model_label}</label><div class="ctl">{model_pick}<input id="m" name="m" autocomplete="off" class="mono" placeholder="{model_hint}"><p class="help" id="mnote"></p></div>
+ <label for="m">{model_label}</label><div class="ctl">{model_pick}<input id="m" name="m" autocomplete="off" class="mono" placeholder="{model_hint}"><p class="help">{default_note}</p><p class="help" id="mnote"></p></div>
  <label for="n">{name_label}</label><div class="ctl"><input id="n" name="n" autocomplete="off" placeholder="{name_hint}"></div>
  <label for="ad">{adopt_label}</label><div class="ctl"><input id="ad" name="ad" autocomplete="off" class="mono" placeholder="{adopt_hint}"><p class="help">{adopt_note}</p></div>
  <label for="pm">{pm_label}</label><div class="ctl"><select id="pm" name="pm">{pm_options}</select><p class="help">{pm_note}</p></div>
@@ -178,6 +190,7 @@ fn connect_form(
 </form>
 "##,
         options = t("sup.form.section_options"),
+        default_note = t("sup.form.cwd_default_note"),
         model_label = t("sup.form.model_label"),
         model_hint = t("sup.form.model_hint"),
         // 프로필을 고를 수 있을 때만 목록을 놓는다 — 직접 치는 프로필 칸이면 무엇을 보일지 모른다.
@@ -213,27 +226,43 @@ fn agent_field(profiles: &[crate::adapters::driven::store::agents::AgentProfile]
     for kind in crate::adapters::driven::store::agents::kinds(profiles) {
         h.push_str(&format!(r##"<optgroup label="{}">"##, escape(&kind)));
         for a in crate::adapters::driven::store::agents::of_kind(profiles, &kind) {
-            // env 를 라벨에 싣는다 — 이름만으로는 `cc` 와 `cc-sdk` 가 무엇이 다른지 알 수 없다.
-            let env: Vec<String> = a.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
-            let tail = if env.is_empty() {
-                String::new()
-            } else {
-                format!("  ({})", env.join(" "))
-            };
             // cwd 를 option 에 싣는다 — 고르면 스크립트가 그 값을 입력칸에 채운다. 별도 표를 두면
             // 프로필이 바뀔 때 한쪽만 고쳐져 **틀린 폴더로 세션이 뜬다**(실제 사고가 있던 축).
             h.push_str(&format!(
-                r##"<option value="{}" data-cwd="{}">{}{}</option>"##,
+                r##"<option value="{}" data-cwd="{}">{}</option>"##,
                 escape(&a.name),
                 escape(a.cwd.as_deref().unwrap_or_default()),
-                escape(&a.name),
-                escape(&tail)
+                escape(&profile_option_label(a)),
             ));
         }
         h.push_str("</optgroup>");
     }
     h.push_str("</select>");
     h
+}
+
+/// 폴더 칸이 **어느 탭**에 있나 — 고른 값을 되싣는 문서는 그 탭을 연다.
+fn tab_of(f: PickField) -> &'static str {
+    match f {
+        PickField::Start => "connect",
+        PickField::AgentCwd => "agents",
+        PickField::RolePath | PickField::RoleScan => "roles",
+    }
+}
+
+/// 프로필 한 항목의 **보이는 글** — `{프로필명}({에이전트 종류}/{기본 모델})`(사용자 확정
+/// 2026-11-16). 모델을 안 정한 프로필은 그 자리에 "기본" 번역어를 넣는다 — 칸을 비우면
+/// `이름(claude/)` 가 되어 값이 빠진 것처럼 보인다.
+///
+/// 형식을 바꿀 자리가 여기 **하나**다. 종전에는 이름 뒤에 환경변수를 붙였다 — 가르는 값이
+/// 종류와 기본 모델로 바뀌었고, 프로필은 `profiles/<이름>.json` 파일 하나라 이름이 겹치지
+/// 않으므로 항목 글도 겹치지 않는다. 환경변수는 프로필 관리 탭의 표에서 본다.
+fn profile_option_label(p: &crate::adapters::driven::store::agents::AgentProfile) -> String {
+    let model = match p.model.as_deref().filter(|m| !m.is_empty()) {
+        Some(m) => m.to_string(),
+        None => crate::domain::i18n::t("sup.form.profile_model_default"),
+    };
+    format!("{}({}/{})", p.name, p.kind, model)
 }
 
 /// 명부가 있으면 고치는 곳을 알리고, 없으면 지금 도는 세션의 agent 를 단추로 놓는다.
@@ -339,7 +368,18 @@ fn session_section(attachable: &[Attachable], this_tab: Option<u32>) -> String {
         Col::new(&crate::domain::i18n::t("sup.form.col_tab"), "num", "48px"),
         Col::raw(String::new(), "acts", "184px"),
     ];
-    h.push_str(&table::table("rows", &cols, &rows, 960));
+    h.push_str(&table::paged(
+        "rows",
+        &cols,
+        &rows,
+        960,
+        &table::Pager {
+            search: Some("q"),
+            empty: Some("nomatch"),
+            ..Default::default()
+        },
+    ));
+    h.push_str(&super::pager::controls("rows", None));
     // 여러 개 고르기 — 고른 것은 스크립트의 집합(`picks`)이 쥔다. 검색은 행을 숨길 뿐이라 DOM
     // 질의로 뽑으면 숨은 행이 섞이거나 빠진다. 삭제는 단건과 같은 두 단계다.
     h.push_str(&format!(
@@ -347,7 +387,7 @@ fn session_section(attachable: &[Attachable], this_tab: Option<u32>) -> String {
  <span id="picked"></span>
  <a class="btn danger del" id="delsel" href="#">{}</a>
 </div>
-<p class="none" id="nomatch" style="display:none">{}</p></div>"##,
+<p class="none" id="nomatch" hidden>{}</p></div>"##,
         t("sup.form.delete_selected"),
         t("sup.form.no_match")
     ));
@@ -448,8 +488,10 @@ fn session_row(a: &Attachable, this_tab: Option<u32>) -> String {
     // 세션 id 는 **통째로** 싣는다(2026-10-02 · 상태줄과 같은 축). 오류 문면이 전체 id 로 오므로
     // 앞 8자만 보이면 대조하려고 CLI 를 따로 띄워야 한다. 칸이 좁으면 가운데만 줄인다.
     format!(
-        r##"<tr data-k="{key}"><td class="pickcol">{pick}</td><td><span class="dot {cls}"></span>{label}</td><td title="{agent}">{agent}</td><td class="path mono">{cwd}</td><td class="rem">{rem}</td><td class="mono">{sid}</td><td class="mono">{agent_session}</td><td class="num">{tab}</td><td class="acts">{open}{del}</td></tr>"##,
+        r##"<tr data-k="{key}" data-cwd="{row_cwd}"><td class="pickcol">{pick}</td><td><span class="dot {cls}"></span>{label}</td><td title="{agent}">{agent}</td><td class="path mono">{cwd}</td><td class="rem">{rem}</td><td class="mono">{sid}</td><td class="mono">{agent_session}</td><td class="num">{tab}</td><td class="acts">{open}{del}</td></tr>"##,
         key = escape(&key),
+        // 폴더 거르기(연결 탭)가 쓰는 값 — 비교는 스크립트가 끝 `/` 와 대소문자를 접고 한다.
+        row_cwd = escape(a.cwd.as_deref().unwrap_or_default()),
         label = escape(&label),
         agent = escape(&a.agent),
         sid = table::id(Some(&a.id)),
@@ -544,26 +586,45 @@ document.addEventListener('click',function(e){{
   if(a&&ov&&!a.classList.contains('del')){{if(om)om.textContent='{starting}';ov.classList.add('on');}}
 }});
 
-/* search: hide rows, scroll instead of pages */
+/* search + folder filter: the pager owns which rows show. We only mark rows out
+   with data-hidden (the folder filter) and redraw; the search box is wired to the
+   pager by data-pager-q. */
 var q=$('q'), tbl=$('rows');
-if(q&&tbl){{
-  var all=[].slice.call(tbl.tBodies[0].rows);
-  function view(){{
-    var t=(q.value||'').trim().toLowerCase();
-    var n=0;
-    all.forEach(function(r){{
-      var hit=!t||(r.getAttribute('data-k')||'').indexOf(t)>=0;
-      r.style.display=hit?'':'none';
-      if(hit)n++;
-    }});
-    var c=$('count'); if(c)c.textContent='{count}'.replace('{{n}}',n);
-    var nm=$('nomatch'); if(nm)nm.style.display=(n?'none':'');
-    syncAll();
-    if(window.supFit)window.supFit();
+function cwdKey(v){{return (v||'').trim().replace(/[\/\\]+$/,'').toLowerCase();}}
+function folderFilter(){{
+  if(!tbl)return;
+  var want=cwdKey(cwd?cwd.value:'');
+  var rows=window.supPageRows?window.supPageRows('rows'):[];
+  for(var i=0;i<rows.length;i++){{
+    var own=cwdKey(rows[i].getAttribute('data-cwd'));
+    var out=want&&own!==want;
+    rows[i].setAttribute('data-hidden',out?'1':'0');
   }}
-  q.addEventListener('input',view);
-  view();
+  if(window.supPage)window.supPage('rows');
 }}
+function view(){{
+  if(!tbl)return;
+  var t=(q&&q.value||'').trim().toLowerCase();
+  var rows=window.supPageRows?window.supPageRows('rows'):[];
+  var n=0;
+  for(var i=0;i<rows.length;i++){{
+    if(rows[i].getAttribute('data-hidden')==='1')continue;
+    if(!t||(rows[i].getAttribute('data-k')||'').indexOf(t)>=0)n++;
+  }}
+  var c=$('count'); if(c)c.textContent='{count}'.replace('{{n}}',n);
+  syncAll();
+}}
+if(q)q.addEventListener('input',view);
+/* picking a folder narrows the session list to that folder (B5) */
+if(cwd){{
+  cwd.addEventListener('input',function(){{folderFilter();view();}});
+  cwd.addEventListener('change',function(){{folderFilter();view();}});
+}}
+if(sel)sel.addEventListener('change',function(){{folderFilter();view();}});
+/* the pager script is the last one in the document (every pane's table must exist
+   first), so the first pass waits for it instead of running on a table it cannot
+   see yet. */
+(window.supPagerReady=window.supPagerReady||[]).push(function(){{folderFilter();view();}});
 
 /* multi-select. NOT `sel` - that name is the agent <select> above, in the same IIFE */
 var picks={{}};

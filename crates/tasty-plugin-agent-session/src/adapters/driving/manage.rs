@@ -33,6 +33,9 @@ use crate::application::session_surface;
 use crate::domain::i18n::t1;
 use crate::ports::host::SendHost;
 
+/// 연결 탭 역할 표의 한 쪽 행 수 — 화면 시험이 문서의 8행과 대조한다.
+#[cfg(test)]
+pub use view::ROLE_PAGE;
 pub use view::{FORM_SCRIPT, ROLE_SCRIPT, render_agents, render_roles, role_table};
 
 pub const PROFILE_SAVE: &str = "agent-prof-save";
@@ -268,7 +271,7 @@ impl<H: crate::ports::host::SendHost, S: crate::ports::supervisor::SupervisorHan
 
 #[cfg(test)]
 mod tests {
-    use super::view::{env_cell, kind_cell};
+    use super::view::{command_cell, env_cell};
     use super::*;
     use crate::adapters::driven::store::roles::Role;
     use crate::adapters::driving::html::escape;
@@ -491,7 +494,7 @@ mod tests {
         }
         assert!(p.contains(r#"<input id="rq""#), "검색 칸이 없다: {p}");
         assert!(
-            p.contains(r#"id="rprev""#) && p.contains(r#"id="rnext""#),
+            p.contains(r#"id="rpick-prev""#) && p.contains(r#"id="rpick-next""#),
             "{p}"
         );
         assert!(p.contains(r#"data-k="builder /w/roles/builder""#), "{p}");
@@ -500,11 +503,17 @@ mod tests {
             "경로 전체가 툴팁에 없다: {p}"
         );
         assert!(
-            ROLE_SCRIPT.contains("PAGE=8,"),
-            "스크립트의 쪽 크기가 문서의 8행과 다르다"
+            p.contains(&format!(r#"data-pager="{ROLE_PAGE}""#)),
+            "표의 쪽 크기가 문서의 8행과 다르다: {p}"
         );
         // 쪽을 넘겨도 고른 칸이 제출에 실리려면 행을 지우지 않고 숨겨야 한다.
-        assert!(!ROLE_SCRIPT.contains("removeChild") && !ROLE_SCRIPT.contains(".remove()"));
+        let pager = crate::adapters::driving::view::pager::script();
+        for js in [ROLE_SCRIPT, &pager] {
+            assert!(
+                !js.contains("removeChild") && !js.contains(".remove()"),
+                "{js}"
+            );
+        }
     }
 
     /// 역할이 없어도 연결 탭에 역할 칸이 있다 — 회색 안내와 역할 관리 탭으로 가는 단추.
@@ -549,17 +558,23 @@ mod tests {
         assert!(FORM_SCRIPT.contains("'Escape'"), "Esc 로 편집을 못 끝낸다");
     }
 
-    /// 종류와 실행 명령이 같으면 한 번만, 다르면 둘 다 보인다. 환경 값의 홈은 `~` 로 줄인다.
+    /// 실행 명령 칸은 종류와 같을 때 회색 `—` 다(그 종류를 그대로 실행한다). 다르면 명령을
+    /// 싣고 전체 값을 툴팁에 둔다. 환경 값의 홈은 `~` 로 줄인다.
     #[test]
-    fn the_kind_shows_the_command_only_when_it_differs() {
+    fn the_command_cell_is_empty_when_it_is_just_the_kind() {
         let same = AgentProfile::default_claude();
-        assert_eq!(kind_cell(&same), "claude");
+        assert_eq!(command_cell(&same), table::nil());
         let other = AgentProfile {
             command: "/opt/pi --x".into(),
             kind: "pi".into(),
             ..AgentProfile::default()
         };
-        assert!(kind_cell(&other).contains("pi · <span class=\"mono\">/opt/pi --x</span>"));
+        let c = command_cell(&other);
+        assert!(c.contains("/opt/pi --x"), "{c}");
+        assert!(
+            c.contains(r#"title="/opt/pi --x""#),
+            "전체 값이 툴팁에 없다: {c}"
+        );
         let mut env = AgentProfile::default_claude();
         env.env.insert("K".into(), "v".into());
         assert!(env_cell(&env).contains(">K=v<"));
