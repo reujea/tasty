@@ -15,6 +15,7 @@ pub(crate) mod lazy_webview;
 pub(crate) mod overdue_close;
 pub(crate) mod plugin;
 pub(crate) mod prompts;
+pub(crate) mod prune;
 pub(crate) mod request;
 pub(crate) mod retry_resend;
 pub(crate) mod session_log;

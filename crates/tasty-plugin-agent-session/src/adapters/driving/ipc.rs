@@ -497,6 +497,36 @@ pub(crate) fn handle_delete(
     Ok(json!({ "session_id": id, "deleted": true }))
 }
 
+/// **유령 세션 정리** — `apply` 가 없으면 미리보기다. `ids` 를 주면 그중 지금도 유령인 것만 지운다
+/// (미리보기에서 확인한 목록). 탭에 물린 세션 · 판정 못 한 세션은 지우지 않고 답에 싣는다.
+pub(crate) fn handle_prune(
+    host: &impl crate::ports::host::HostCall,
+    sup: &impl Supervisor,
+    params: &Value,
+) -> Result<Value, IpcMethodError> {
+    let apply = params
+        .get("apply")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let ids: Option<Vec<String>> = match params.get("ids") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(a)) => Some(
+            a.iter()
+                .map(|v| v.as_str().map(str::to_string))
+                .collect::<Option<_>>()
+                .ok_or_else(|| IpcMethodError::new(crate::domain::i18n::t("sup.err.prune_ids")))?,
+        ),
+        Some(_) => {
+            return Err(IpcMethodError::new(crate::domain::i18n::t(
+                "sup.err.prune_ids",
+            )));
+        }
+    };
+    crate::application::prune::run(host, sup, apply, ids.as_deref())
+        .map(|p| p.to_json())
+        .map_err(to_ipc_error)
+}
+
 /// 세션을 새로 띄우고 **이 surface 에 바로 잇는다**.
 ///
 /// # 왜 한 번에 하나
@@ -988,6 +1018,7 @@ impl<H: crate::ports::host::SendHost, S: crate::ports::supervisor::SupervisorHan
             }
             "agent_session.abort" => handle_abort(host, &sup, params),
             "agent_session.delete" => handle_delete(&sup, params),
+            "agent_session.prune" => handle_prune(host, &sup, params),
             "agent_session.start" => {
                 let r = handle_start_or_copy(host, &sup, params);
                 self.reopen_linked(r.is_ok(), params);

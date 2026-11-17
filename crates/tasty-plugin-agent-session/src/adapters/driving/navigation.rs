@@ -13,6 +13,7 @@ use crate::adapters::driving::manage;
 use crate::adapters::driving::statusline;
 use crate::application::lazy_webview;
 use crate::application::prompts;
+use crate::application::prune;
 use crate::application::session_surface;
 use crate::application::surface_link;
 use crate::application::sync_compact;
@@ -134,38 +135,8 @@ impl<H: crate::ports::host::SendHost, S: crate::ports::supervisor::SupervisorHan
             return;
         }
 
-        // **세션 삭제** — 되돌릴 수 없다. 확인을 거친 것만 실행한다.
-        //
-        // 첫 클릭(`confirmed=false`)은 **아무것도 하지 않는다** — 화면이
-        // 그 행을 확인으로 바꾸는 일은 스크립트가 맡는다. 여기서 다시
-        // 그리면 문서가 재적재되어 사용자가 방금 친 검색어가 날아간다.
-        // **목록 새로고침** — 읽기라 확인 단계가 없다.
-        //
-        // 데몬이 정본이고 이 화면은 열 때 받은 값을 들고 있다. 다른
-        // 곳에서 세션이 생기거나 사라져도 **이 탭은 모른다** — 그때
-        // 쓰는 단추다.
-        if crate::adapters::driving::url::parse_refresh(url) {
-            self.refresh_attachable(sid);
-            if let Some(c) = self.convos.get(&sid) {
-                session_surface::push(&host, &self.sup, sid, c, false);
-            }
-            return;
-        }
-
-        if let Some((ids, confirmed)) = crate::adapters::driving::url::parse_delete_many(url) {
-            if !confirmed {
-                return;
-            }
-            delete_sessions(&self.sup, &ids);
-            // 목록을 다시 그린다 — 지운 것이 사라져야 지워진 줄 안다.
-            //
-            // **붙을 수 있는 목록을 새로 받아야 한다.** `Convo` 의
-            // `attachable` 은 폼을 그릴 때 담아 둔 값이라, 그대로 다시
-            // 그리면 방금 지운 세션이 **그대로 남는다**.
-            self.refresh_attachable(sid);
-            if let Some(c) = self.convos.get(&sid) {
-                session_surface::push(&host, &self.sup, sid, c, false);
-            }
+        // 세션 목록의 조작 — 새로고침 · 유령 정리 · 일괄 삭제.
+        if self.session_list_action(&host, sid, url) {
             return;
         }
 
@@ -239,6 +210,62 @@ impl<H: crate::ports::host::SendHost, S: crate::ports::supervisor::SupervisorHan
     }
 
     /// 호스트가 민 이벤트 — 우클릭 메뉴 선택 · webview 생성 · 폴더 피커 결과.
+    /// 세션 목록의 조작 — 새로고침 · 유령 정리 · 일괄 삭제. 처리했으면 `true`.
+    fn session_list_action(&mut self, host: &H, sid: u32, url: &str) -> bool {
+        // **목록 새로고침** — 읽기라 확인 단계가 없다.
+        //
+        // 데몬이 정본이고 이 화면은 열 때 받은 값을 들고 있다. 다른
+        // 곳에서 세션이 생기거나 사라져도 **이 탭은 모른다** — 그때
+        // 쓰는 단추다.
+        if crate::adapters::driving::url::parse_refresh(url) {
+            self.redraw_session_list(host, sid);
+            return true;
+        }
+        if let Some(req) = crate::adapters::driving::url::parse_prune(url) {
+            self.prune_from_tab(host, sid, req);
+            return true;
+        }
+        // **세션 삭제** — 되돌릴 수 없다. 확인을 거친 것만 실행한다.
+        //
+        // 첫 클릭(`confirmed=false`)은 **아무것도 하지 않는다** — 화면이
+        // 그 행을 확인으로 바꾸는 일은 스크립트가 맡는다. 여기서 다시
+        // 그리면 문서가 재적재되어 사용자가 방금 친 검색어가 날아간다.
+        if let Some((ids, confirmed)) = crate::adapters::driving::url::parse_delete_many(url) {
+            if !confirmed {
+                return true;
+            }
+            delete_sessions(&self.sup, &ids);
+            self.redraw_session_list(host, sid);
+            return true;
+        }
+        false
+    }
+
+    /// 목록을 다시 그린다 — 지운 것이 사라져야 지워진 줄 안다.
+    ///
+    /// **붙을 수 있는 목록을 새로 받아야 한다.** `Convo` 의 `attachable` 은 폼을 그릴 때 담아 둔
+    /// 값이라, 그대로 다시 그리면 방금 지운 세션이 **그대로 남는다**.
+    fn redraw_session_list(&mut self, host: &H, sid: u32) {
+        self.refresh_attachable(sid);
+        if let Some(c) = self.convos.get(&sid) {
+            session_surface::push(host, &self.sup, sid, c, false);
+        }
+    }
+
+    /// 유령 정리 — 미리보기 · 적용 · 닫기. 결과를 탭에 두고 목록을 새로 받아 다시 그린다.
+    fn prune_from_tab(&mut self, host: &H, sid: u32, req: crate::adapters::driving::url::PruneNav) {
+        use crate::adapters::driving::url::PruneNav;
+        let note = match req {
+            PruneNav::Close => None,
+            PruneNav::Preview => Some(prune::run(host, &self.sup, false, None)),
+            PruneNav::Apply(ids) => Some(prune::run(host, &self.sup, true, Some(&ids))),
+        };
+        if let Some(c) = self.convos.get_mut(&sid) {
+            c.prune_note = note.map(|r| r.map_err(|e| e.to_string()));
+        }
+        self.redraw_session_list(host, sid);
+    }
+
     pub(crate) fn on_host_event(&mut self, key: &str, payload: &Value) {
         if key == context_menu::SELECTED_EVENT {
             if let Some(host) = self.host.clone() {

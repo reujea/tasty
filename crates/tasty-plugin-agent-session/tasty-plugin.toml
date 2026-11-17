@@ -1,7 +1,7 @@
 manifest_version = 1
 id = "com.tasty.agent-session"
 name = "Agent Session"
-version = "0.1.46"
+version = "0.1.47"
 description = "Chat tabs that run Claude Code (stream-json) or pi (rpc) sessions, started from agent profiles and role folders"
 api_version = "1"
 
@@ -351,6 +351,7 @@ subcommands = [
     { name = "start", ipc_method = "agent_session.start", args = "start_args", description = "Spawn a new agent session and tie it to this surface in one step. Refuses if the surface already holds a session, because a surface can only carry one and overwriting would orphan the first. With --copy-of, the new session copies another chat tab's profile and settings.", description_i18n_key = "sup.cli.sub.start.description" },
     { name = "broadcast", ipc_method = "agent_session.broadcast", args = "broadcast_args", description = "Send the same turn to every session started under one agent profile, or to all live sessions when no agent is named. Partial failure does not cancel the rest \u2014 sent and failed come back separately.", description_i18n_key = "sup.cli.sub.broadcast.description" },
     { name = "delete", ipc_method = "agent_session.delete", args = "session_args", description = "Permanently remove a session record. This is not `sleep` and not `abort`: it erases the coordinate, so the conversation that session held can never be resumed. Refuses while the session is alive \u2014 stop it first. There is deliberately no button for this anywhere in the UI.", description_i18n_key = "sup.cli.sub.delete.description" },
+    { name = "prune", ipc_method = "agent_session.prune", args = "prune_args", description = "Find ghost sessions: the record says there is a conversation to resume, but its conversation file (jsonl) is not in the profile folder. By default this is a preview that deletes nothing and lists the targets (orphans), the ones it could not judge (undetermined) and the ones open in a tab (linked). With --yes the ghosts are deleted. Undetermined, linked and running sessions are never deleted.", description_i18n_key = "sup.cli.sub.prune.description" },
     { name = "output", ipc_method = "agent_session.output", args = "output_args", description = "What this surface's session said most recently. Unlike `watch`, this looks backwards \u2014 it answers even for turns that ran while nothing was watching, and for a session that has since been put to sleep.", description_i18n_key = "sup.cli.sub.output.description" },
     { name = "watch", ipc_method = "agent_session.watch", args = "watch_args", description = "Follow the turn this surface's session is running, event by event, and return what arrived. Works for a turn started anywhere, including a `tell` from this same plugin; while it watches, other calls to this plugin wait.", description_i18n_key = "sup.cli.sub.watch.description" },
     { name = "sync", ipc_method = "agent_session.sync", args = "no_args", description = "Bring every linked tab's attention highlight in line with what its session is actually doing.", description_i18n_key = "sup.cli.sub.sync.description" },
@@ -387,6 +388,11 @@ flags = [
 
 # 본문은 위치 인자나 `--text` 중 하나 — claude plugin 의 `tell` 이 위치 인자로 받아서, 그 형태로 부르다
 # `--text` 누락으로 실패하는 일이 잦았다. 둘 다 없거나 둘 다 있으면 plugin 이 사용법을 담아 거절한다.
+[contributes.cli.arg_groups.prune_args]
+flags = [
+    { name = "apply", type = "bool", flag = "--yes", required = false, help = "Actually delete the ghost sessions. This cannot be undone. Without it, only a preview", help_i18n_key = "sup.cli.arg.prune_args.apply.help" },
+]
+
 [contributes.cli.arg_groups.tell_args]
 positional = [
     { name = "message", type = "string", required = false, help = "The turn to send (same as --text; give only one)", help_i18n_key = "sup.cli.arg.tell_args.message.help" },

@@ -139,6 +139,11 @@ pub(super) const CSS: &str = r#"<style>
    border-radius:50%;animation:sp .8s linear infinite}
  @keyframes sp{to{transform:rotate(360deg)}}
  .starting-msg{color:var(--muted)}
+ .prune-note{border:1px solid var(--border);border-radius:var(--radius);padding:var(--s2) var(--s3);margin:0 0 var(--s2)}
+ .prune-note p{margin:0 0 var(--s1)}
+ .prune-note.err p,.prune-note .warn{color:var(--danger)}
+ .prune-note ul.ids{margin:0 0 var(--s2);padding-left:var(--s4)}
+ .prune-note .acts{display:flex;gap:var(--s2);align-items:center}
  .start-err{background:var(--err-bg);border:1px solid var(--err-border);color:var(--danger);
    border-radius:var(--radius);padding:var(--s2) var(--s3);margin:var(--s3) 0;max-width:640px;box-sizing:border-box}
  @media (max-width:900px){.connect-split{grid-template-columns:minmax(0,1fr)}}

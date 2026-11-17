@@ -105,6 +105,8 @@ pub struct Convo {
     pub roles: Vec<crate::adapters::driven::store::roles::Role>,
     /// 관리 탭(에이전트 · 역할)의 마지막 결과 — 화면을 다시 그릴 때 그 탭 위에 보인다.
     pub manage_note: Option<crate::adapters::driving::manage::Note>,
+    /// 유령 정리의 마지막 결과(미리보기 · 적용) 또는 실패 사유 — 세션 목록 위에 보인다.
+    pub prune_note: Option<Result<crate::domain::orphan::Pruned, String>>,
     /// 열린 폴더 피커의 답을 넣을 칸 — 찾기 단추가 정한다.
     pub pick_target: PickField,
     /// 관리 탭의 폴더 칸에 고른 값 — 한 번 그리고 비운다(`cwd_pick` 과 달리 연결 폼 칸이 아니다).

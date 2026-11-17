@@ -32,6 +32,9 @@ pub(crate) const BROWSE_MARK: &str = "agent-browse";
 /// 지운다. 두 링크가 같은 표에 나란히 있어 오조작이 쉬운 자리다.
 pub(crate) const DELETE_MARK: &str = "agent-del";
 
+/// 유령 세션 정리 — 표식만 오면 미리보기, `s=` 와 `ok=1` 이 함께 오면 그 id 만 지운다.
+pub(crate) const PRUNE_MARK: &str = "agent-prune";
+
 /// 목록 새로고침 — 삭제(`DELETE_MARK`)와 **반드시 달라야 한다**:
 /// 같으면 새로 받으려다 세션을 지운다.
 pub(crate) const REFRESH_MARK: &str = "agent-refresh";
@@ -167,6 +170,41 @@ pub fn parse_stop(url: &str) -> bool {
         return false;
     };
     has_mark(&q.split('&').collect::<Vec<_>>(), STOP_MARK)
+}
+
+/// 유령 정리 요청.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PruneNav {
+    /// 대상을 찾아 보인다 — 아무것도 안 지운다.
+    Preview,
+    /// 미리보기에서 확인한 id 만 지운다.
+    Apply(Vec<String>),
+    /// 결과 칸을 닫는다.
+    Close,
+}
+
+/// 유령 정리 요청인가. 지우기는 `ok=1` 과 id 가 **둘 다** 있어야 한다 — 하나라도 빠지면
+/// 미리보기로 읽는다(되돌릴 수 없는 쪽으로 넘겨짚지 않는다).
+pub fn parse_prune(url: &str) -> Option<PruneNav> {
+    let q = query_of(url)?;
+    let fields: Vec<&str> = q.split('&').collect();
+    if !has_mark(&fields, PRUNE_MARK) {
+        return None;
+    }
+    if fields.contains(&"no=1") {
+        return Some(PruneNav::Close);
+    }
+    let mut ids: Vec<String> = Vec::new();
+    for raw in fields.iter().filter_map(|kv| kv.strip_prefix("s=")) {
+        let id = percent_decode(raw);
+        if !id.trim().is_empty() && !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    if fields.contains(&"ok=1") && !ids.is_empty() {
+        return Some(PruneNav::Apply(ids));
+    }
+    Some(PruneNav::Preview)
 }
 
 pub fn parse_delete_many(url: &str) -> Option<(Vec<String>, bool)> {
@@ -361,5 +399,40 @@ mod clear_mark_tests {
         assert!(parse_clear_click("about:blank%23agent-clear=3"));
         assert!(!parse_clear_click("about:blank#agent-stop=1"));
         assert!(!parse_clear_click("about:blank#agent-send=1&t=%2Fclear"));
+    }
+}
+
+#[cfg(test)]
+mod prune_mark_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_confirmed_request_with_ids_deletes() {
+        assert_eq!(
+            parse_prune("about:blank#agent-prune=1"),
+            Some(PruneNav::Preview)
+        );
+        assert_eq!(
+            parse_prune("about:blank#s=a&s=b%2Dc&s=a&agent-prune=1&ok=1"),
+            Some(PruneNav::Apply(vec!["a".into(), "b-c".into()]))
+        );
+        // id 없이 확인만 오거나 id 만 오면 미리보기다.
+        assert_eq!(
+            parse_prune("about:blank#agent-prune=1&ok=1"),
+            Some(PruneNav::Preview)
+        );
+        assert_eq!(
+            parse_prune("about:blank#s=a&agent-prune=1"),
+            Some(PruneNav::Preview)
+        );
+        assert_eq!(
+            parse_prune("about:blank#agent-prune=1&no=1"),
+            Some(PruneNav::Close)
+        );
+        assert_eq!(parse_prune("about:blank#s=a&agent-del=1&ok=1"), None);
+        assert_eq!(
+            parse_delete_many("about:blank#s=a&agent-prune=1&ok=1"),
+            None
+        );
     }
 }

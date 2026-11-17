@@ -83,6 +83,7 @@ add_dir = "Give the session another working directory — /add-dir <absolute pat
 compacted = "Compacted the conversation into a summary to free context."
 
 [sup.err]
+prune_ids = "ids must be an array of session id strings"
 failed_with_output = "{} (output: {})"
 stream_ended = "The stream ended before the turn finished"
 not_running = "The session is not running"
@@ -159,6 +160,18 @@ delete_yes = "Delete"
 delete_no = "Cancel"
 delete_running = "A running session cannot be deleted. Stop it first."
 refresh = "Refresh"
+prune = "Clean up ghosts"
+prune_tip = "Find session records whose conversation file is gone. The list is shown first; nothing is deleted until you confirm."
+prune_found = "{} ghost sessions: the record says there is a conversation but its file is missing ({} checked)"
+prune_none = "No ghost sessions to clean up ({} checked)"
+prune_undetermined = "{} undetermined: the conversation file could not be checked, so they are kept"
+prune_linked = "{} ghosts open in a tab: close that tab and clean up again"
+prune_apply = "Delete {}"
+prune_close = "Close"
+prune_done = "Deleted {} ({} checked)"
+prune_delete_failed = "{} could not be deleted"
+prune_left = "{} ghosts kept because they were not in the confirmed list: clean up again to see them"
+prune_failed = "Could not clean up"
 select_all = "Select all"
 delete_selected = "Delete selected"
 picked = "{n} selected"
@@ -335,6 +348,9 @@ description = "Send the same turn to every session started under one agent profi
 [sup.cli.sub.delete]
 description = "Permanently remove a session record. This is not `sleep` and not `abort`: it erases the coordinate, so the conversation that session held can never be resumed. Refuses while the session is alive — stop it first. There is deliberately no button for this anywhere in the UI."
 
+[sup.cli.sub.prune]
+description = "Find ghost sessions: the record says there is a conversation to resume, but its conversation file (jsonl) is not in the profile folder. By default this is a preview that deletes nothing and lists the targets (orphans), the ones it could not judge (undetermined) and the ones open in a tab (linked). With --yes the ghosts are deleted. Undetermined, linked and running sessions are never deleted."
+
 [sup.cli.sub.output]
 description = "What this surface's session said most recently. Unlike `watch`, this looks backwards — it answers even for turns that ran while nothing was watching, and for a session that has since been put to sleep."
 
@@ -379,6 +395,9 @@ help = "Surface whose session to change (defaults to the caller's TASTY_SURFACE_
 
 [sup.cli.arg.dir_args.path]
 help = "Absolute path of the directory (~/ is expanded)"
+
+[sup.cli.arg.prune_args.apply]
+help = "Actually delete the ghost sessions. This cannot be undone. Without it, only a preview"
 
 [sup.cli.arg.session_args.session_id]
 help = "Session id"

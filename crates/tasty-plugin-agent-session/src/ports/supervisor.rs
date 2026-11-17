@@ -192,6 +192,20 @@ impl SessionRow {
     }
 }
 
+/// [`Supervisor::prune`] 의 범위.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PruneScope<'a> {
+    /// `false` 면 미리보기 — 아무것도 안 지운다.
+    pub apply: bool,
+    /// 지워도 되는 id — 미리보기에서 사람이 확인한 목록. `None` 이면 지금 판정한 유령 전부.
+    ///
+    /// 미리보기와 적용 사이에 새로 생긴 유령은 사람이 못 본 것이라 이 목록으로 막는다.
+    pub only: Option<&'a [String]>,
+    /// 탭에 물린 세션 — 유령이어도 지우지 않고 `linked` 로 돌려준다. `None` 은 연결을 못 읽었다는
+    /// 뜻이라 유령을 모두 판정 불가로 돌린다(물렸는지 모르는 것은 지우지 않는다).
+    pub linked: Option<&'a [String]>,
+}
+
 /// 세션 쪽이 해 주는 일 전부.
 ///
 /// ⚠️ **여기 없는 것은 일부러 없다** — 재개는 `send_input` 이 자동으로 하므로 따로 내면
@@ -219,6 +233,10 @@ pub trait Supervisor {
     /// GUI 단추는 **안 만든다** — 좌표가 사라져 대화로 돌아갈 길이 없어지므로, 실수로
     /// 누를 수 있는 자리에 두지 않는다. IPC 로만 연다.
     fn delete(&self, id: &str) -> Result<(), ClientError>;
+
+    /// **유령 세션을 정리한다** — 기록은 대화가 있다는데 대화 파일이 없는 세션을 찾고,
+    /// `scope.apply` 면 지운다. 판정 규칙은 [`crate::domain::orphan`].
+    fn prune(&self, scope: &PruneScope<'_>) -> Result<crate::domain::orphan::Pruned, ClientError>;
 
     /// 도는 턴만 취소 — 세션은 산다.
     fn abort(&self, id: &str) -> Result<(), ClientError>;
@@ -461,6 +479,20 @@ pub(crate) mod fake {
                 });
             }
             Ok(())
+        }
+
+        fn prune(
+            &self,
+            scope: &super::PruneScope<'_>,
+        ) -> Result<crate::domain::orphan::Pruned, ClientError> {
+            self.note(&format!(
+                "prune:apply={} only={:?} linked={:?}",
+                scope.apply, scope.only, scope.linked
+            ))?;
+            Ok(crate::domain::orphan::Pruned {
+                applied: scope.apply,
+                ..Default::default()
+            })
         }
 
         fn abort(&self, id: &str) -> Result<(), ClientError> {

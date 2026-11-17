@@ -4,6 +4,7 @@ pub(crate) mod commands;
 pub(crate) mod convo;
 pub(crate) mod i18n;
 pub(crate) mod models;
+pub(crate) mod orphan;
 pub(crate) mod overdue;
 pub(crate) mod own_turns;
 pub(crate) mod rate_block;

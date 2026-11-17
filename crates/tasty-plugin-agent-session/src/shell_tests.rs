@@ -200,3 +200,33 @@ fn sync_done_settles_the_compact_phase() {
         "실패 사유를 탭에 안 보였다"
     );
 }
+
+/// 세션 목록의 유령 정리 — 미리보기 · 확인한 적용 · 닫기가 정리를 부르고 결과를 탭에 실어 다시 그린다.
+#[test]
+fn the_prune_links_preview_apply_and_close_through_the_tab() {
+    let (mut p, host) = plugin("prune");
+    p.convos.insert(5, Convo::default());
+    let drawn = |h: &SharedHost| {
+        h.calls()
+            .iter()
+            .filter(|(m, _)| m == "webview.set_url")
+            .count()
+    };
+
+    p.navigate(5, "about:blank#agent-prune=1");
+    let note = p.convos[&5].prune_note.clone().expect("미리보기 결과");
+    assert!(
+        !note.expect("정리 성공").applied,
+        "미리보기는 지우지 않는다"
+    );
+    let after_preview = drawn(&host);
+    assert!(after_preview > 0, "결과를 그리지 않았다");
+
+    p.navigate(5, "about:blank#s=gone&agent-prune=1&ok=1");
+    let note = p.convos[&5].prune_note.clone().expect("적용 결과");
+    assert!(note.expect("정리 성공").applied, "확인한 요청은 적용이다");
+    assert!(drawn(&host) > after_preview);
+
+    p.navigate(5, "about:blank#agent-prune=1&no=1");
+    assert!(p.convos[&5].prune_note.is_none(), "닫기는 결과를 지운다");
+}

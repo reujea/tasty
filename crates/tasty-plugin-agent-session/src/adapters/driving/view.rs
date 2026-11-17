@@ -5,6 +5,7 @@
 
 pub(crate) mod clear_button;
 pub(crate) mod pager;
+mod prune_panel;
 mod start_form;
 mod start_style;
 pub(crate) mod table;
@@ -31,6 +32,7 @@ pub fn render(convo: &Convo, busy: bool) -> String {
             &start_form::Extras {
                 roles: &convo.roles,
                 manage_note: convo.manage_note.as_ref(),
+                prune: convo.prune_note.as_ref(),
                 this_tab: convo.tab_id,
                 field_pick: convo.field_pick.as_ref().map(|(f, v)| (*f, v.as_str())),
             },

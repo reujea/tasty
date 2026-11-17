@@ -35,7 +35,9 @@
 
 mod background;
 mod child_env;
+mod id;
 mod pi;
+mod prune;
 mod turns;
 
 use std::collections::{HashMap, VecDeque};
@@ -52,8 +54,9 @@ use crate::adapters::driven::store::{agents, roles};
 use crate::adapters::driven::{harness, shell_path};
 use crate::application::prompts::Answer;
 use crate::domain::i18n;
-use crate::ports::supervisor::{ClientError, SessionRow, SpawnOpts, Supervisor};
+use crate::ports::supervisor::{ClientError, PruneScope, SessionRow, SpawnOpts, Supervisor};
 
+pub use id::new_id;
 use turns::{feed, settle_exit};
 
 /// 원문 구독 프레임의 `format`.
@@ -80,40 +83,6 @@ fn now_unix() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
-}
-
-/// 새 세션 id — UUID v4 모양(claude 의 `--session-id` 가 그 모양만 받는다).
-pub fn new_id() -> String {
-    use std::hash::{BuildHasher, Hasher};
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let mut words = [0u64; 2];
-    for (i, w) in words.iter_mut().enumerate() {
-        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        h.write_u128(
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0),
-        );
-        h.write_u64(SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-        h.write_usize(i);
-        h.write_u32(std::process::id());
-        *w = h.finish();
-    }
-    let mut b = [0u8; 16];
-    b[..8].copy_from_slice(&words[0].to_be_bytes());
-    b[8..].copy_from_slice(&words[1].to_be_bytes());
-    b[6] = (b[6] & 0x0f) | 0x40;
-    b[8] = (b[8] & 0x3f) | 0x80;
-    let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
-    format!(
-        "{}-{}-{}-{}-{}",
-        &hex[0..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..32]
-    )
 }
 
 /// 디스크에 남는 것 — plugin 이 다시 떠도 대화로 돌아갈 좌표와 기동 정책.
@@ -915,6 +884,10 @@ impl Supervisor for LocalSupervisor {
         self.reg().table().remove(id);
         self.reg().save();
         Ok(())
+    }
+
+    fn prune(&self, scope: &PruneScope<'_>) -> Result<crate::domain::orphan::Pruned, ClientError> {
+        Ok(prune::run(self, self.reg(), scope))
     }
 
     fn abort(&self, id: &str) -> Result<(), ClientError> {
@@ -2032,6 +2005,125 @@ done
             "다시 뜰 때 대화를 잇는다: {said}"
         );
         sup.stop(&id).unwrap();
+    }
+
+    /// 유령 정리 — 미리보기는 아무것도 안 지우고, 적용은 확인한 유령만 지운다. 정상 · 빈 세션 ·
+    /// 도는 세션은 어느 목록에도 없고, 판정 못 한 것(프로필 없음 · pi)과 탭에 물린 것은 남는다.
+    #[cfg(unix)]
+    #[test]
+    fn prune_previews_then_deletes_only_confirmed_unlinked_orphans() {
+        let (reg, dir) = fake_registry("prune");
+        let sup = LocalSupervisor::with(reg);
+        let cfg = dir.join("cfg");
+        std::fs::create_dir_all(cfg.join("projects/-w")).unwrap();
+        std::fs::write(cfg.join("projects/-w/c-ok.jsonl"), b"{}\n").unwrap();
+        let ghost = json!({ "env": { "CLAUDE_CONFIG_DIR": cfg.display().to_string() } });
+        std::fs::write(dir.join("profiles/ghost.json"), ghost.to_string()).unwrap();
+        let put = |id: &str, agent: &str, kind: &str, coord: &str, convo: bool, t: u64| {
+            let rec = Record {
+                id: id.into(),
+                agent_name: agent.into(),
+                kind: kind.into(),
+                coord: coord.into(),
+                has_conversation: convo,
+                created_unix: t,
+                ..Default::default()
+            };
+            reg.table().insert(
+                id.into(),
+                Arc::new(Session {
+                    inner: Mutex::new(Inner {
+                        rec,
+                        ..Inner::default()
+                    }),
+                }),
+            );
+        };
+        put("ghost", "ghost", "claude", "c-gone", true, 1);
+        put("ok", "ghost", "claude", "c-ok", true, 2);
+        put("fresh", "ghost", "claude", "c-new", false, 3);
+        put("noprofile", "missing", "claude", "c-gone2", true, 4);
+        put("pi", "ghost", "pi", "c-gone3", true, 5);
+        put("tabbed", "ghost", "claude", "c-gone4", true, 6);
+        put("late", "ghost", "claude", "c-gone5", true, 7);
+        // 도는 세션 — 기록이 대화를 주장하고 파일이 없어도 건드리지 않는다.
+        let live = sup
+            .spawn(&SpawnOpts {
+                agent: "fake",
+                ..Default::default()
+            })
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        {
+            let s = reg.get(&live).unwrap();
+            let mut g = s.lock();
+            assert!(g.live.is_some(), "가짜 claude 가 떠 있어야 한다");
+            g.rec.agent_name = "ghost".into();
+            g.rec.coord = "c-gone6".into();
+            g.rec.has_conversation = true;
+        }
+        let tabbed = vec!["tabbed".to_string()];
+        let ids = |v: &[String]| v.join(",");
+
+        let p = sup
+            .prune(&PruneScope {
+                linked: Some(&tabbed),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            (p.applied, p.scanned, ids(&p.orphans)),
+            (false, 8, "ghost,late".into())
+        );
+        assert_eq!(ids(&p.undetermined), "noprofile,pi");
+        assert_eq!(ids(&p.linked), "tabbed");
+        assert!(reg.get("ghost").is_ok(), "미리보기는 아무것도 안 지운다");
+
+        // 연결을 못 읽었으면 유령을 모두 판정 불가로 돌린다.
+        let p = sup.prune(&PruneScope::default()).unwrap();
+        assert!(p.orphans.is_empty(), "{p:?}");
+        assert_eq!(ids(&p.undetermined), "ghost,noprofile,pi,tabbed,late");
+        let p = sup
+            .prune(&PruneScope {
+                apply: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(p.deleted.is_empty(), "연결을 모르면 지우지 않는다: {p:?}");
+
+        // 적용 — 확인한 `ghost` 만 지운다. 확인 뒤에 보인 `late` 는 남긴다.
+        let only = vec!["ghost".to_string()];
+        let p = sup
+            .prune(&PruneScope {
+                apply: true,
+                only: Some(&only),
+                linked: Some(&tabbed),
+            })
+            .unwrap();
+        assert_eq!(ids(&p.deleted), "ghost");
+        assert_eq!(ids(&p.orphans), "late");
+        assert!(p.failed.is_empty(), "{p:?}");
+        assert!(reg.get("ghost").is_err());
+        for kept in [
+            "ok",
+            "fresh",
+            "noprofile",
+            "pi",
+            "tabbed",
+            "late",
+            live.as_str(),
+        ] {
+            assert!(reg.get(kept).is_ok(), "{kept} 는 남아야 한다");
+        }
+        let saved = std::fs::read_to_string(dir.join("sessions.json")).unwrap();
+        assert!(
+            !saved.contains(r#""id":"ghost""#),
+            "지운 것이 기록에서도 빠진다"
+        );
+        assert!(saved.contains(r#""id":"late""#));
+        sup.stop(&live).unwrap();
     }
 
     #[cfg(unix)]

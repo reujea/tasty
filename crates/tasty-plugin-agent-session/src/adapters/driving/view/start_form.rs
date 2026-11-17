@@ -38,6 +38,8 @@ pub struct Extras<'a> {
     pub this_tab: Option<u32>,
     /// 관리 탭의 폴더 칸(`pw` · `rp` · `rs`)에 피커로 고른 값 — 한 번만 실린다.
     pub field_pick: Option<(PickField, &'a str)>,
+    /// 유령 정리의 마지막 결과 — 세션 목록 위에 보인다.
+    pub prune: Option<&'a Result<crate::domain::orphan::Pruned, String>>,
 }
 
 /// [`render_start`] 에 데몬에서 받아 둔 프로필별 모델(`models`)을 함께 싣는다 — 없는 프로필은 별칭이다.
@@ -113,7 +115,7 @@ pub fn render_start_with(
     h.push_str("</div>");
     h.push_str(&crate::adapters::driving::manage::role_table(extras.roles));
     h.push_str("</div>");
-    h.push_str(&session_section(attachable, extras.this_tab));
+    h.push_str(&session_section(attachable, extras.this_tab, extras.prune));
     // 스크립트는 **요소 뒤에** 붙인다 — 앞에 있으면 `getElementById` 가 전부 `null` 이라 직접
     // 바인딩이 아무것도 안 붙는다(WKWebView 실측).
     h.push_str(&connect_script(profiles, models));
@@ -314,12 +316,20 @@ fn state_label(a: &Attachable) -> (&'static str, String) {
 }
 
 /// 세션 목록 — 검색 · 새로고침 · 표 · 일괄 삭제 바.
-fn session_section(attachable: &[Attachable], this_tab: Option<u32>) -> String {
+fn session_section(
+    attachable: &[Attachable],
+    this_tab: Option<u32>,
+    prune: Option<&Result<crate::domain::orphan::Pruned, String>>,
+) -> String {
     let t = |k: &'static str| escape(&crate::domain::i18n::t(k));
     let mut h = format!(
         r##"<div class="sect"><h2>{}</h2>"##,
         t("sup.form.attach_title")
     );
+    // 정리 결과는 목록이 비어도 보인다 — 마지막 유령을 지운 뒤가 그렇다.
+    if let Some(p) = prune {
+        h.push_str(&super::prune_panel::render(p));
+    }
     if attachable.is_empty() {
         h.push_str(&format!(
             r##"<p class="none">{}</p></div>"##,
@@ -333,10 +343,14 @@ fn session_section(attachable: &[Attachable], this_tab: Option<u32>) -> String {
  <input id="q" autocomplete="off" placeholder="{search}">
  <span class="count" id="count"></span>
  <a class="btn refresh" id="refresh" href="#{REFRESH}=1">{refresh}</a>
+ <a class="btn prune" id="prune" href="#{PRUNE}=1" title="{prune_tip}">{prune}</a>
 </div>"##,
         search = t("sup.form.search_placeholder"),
         REFRESH = REFRESH_MARK,
         refresh = t("sup.form.refresh"),
+        PRUNE = PRUNE_MARK,
+        prune = t("sup.form.prune"),
+        prune_tip = t("sup.form.prune_tip"),
     ));
     let rows: String = attachable
         .iter()

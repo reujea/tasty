@@ -83,6 +83,7 @@ add_dir = "セッションに作業フォルダを追加する — /add-dir <絶
 compacted = "会話を要約してコンテキストを空けました。"
 
 [sup.err]
+prune_ids = "ids はセッション id 文字列の配列である必要があります"
 failed_with_output = "{} (出力: {})"
 stream_ended = "ターンが完了する前にストリームが終了しました"
 not_running = "セッションは実行中ではありません"
@@ -159,6 +160,18 @@ delete_yes = "削除"
 delete_no = "キャンセル"
 delete_running = "実行中のセッションは削除できません。先に停止してください。"
 refresh = "再読込"
+prune = "幽霊セッション整理"
+prune_tip = "会話ファイルが消えたセッション記録を探します。先に一覧を表示し、確認するまで削除しません。"
+prune_found = "幽霊セッション {}件 — 記録はあるのに会話ファイルがありません(全 {}件を確認)"
+prune_none = "整理する幽霊セッションはありません(全 {}件を確認)"
+prune_undetermined = "判定不能 {}件 — 会話ファイルを確認できないため削除しません"
+prune_linked = "タブで開いている幽霊 {}件 — そのタブを閉じてから再度整理してください"
+prune_apply = "{}件を削除"
+prune_close = "閉じる"
+prune_done = "{}件を削除しました(全 {}件を確認)"
+prune_delete_failed = "削除失敗 {}件"
+prune_left = "確認した一覧に無いため残した幽霊 {}件 — 再度整理すると表示されます"
+prune_failed = "整理できませんでした"
 select_all = "すべて選択"
 delete_selected = "選択したセッションを削除"
 picked = "{n}件選択"
@@ -333,6 +346,9 @@ description = "一つのエージェントプロファイルで起こした全�
 [sup.cli.sub.delete]
 description = "セッション記録を恒久的に消す。`sleep` でも `abort` でもない — 座標を消すので、そのセッションが持っていた会話は二度と再開できない。生きている間は拒否する（先に止める）。UI のどこにもこのボタンを意図的に置いていない。"
 
+[sup.cli.sub.prune]
+description = "幽霊セッションを探します — 記録上は再開できる会話があるのに、その会話ファイル(jsonl)がプロファイルフォルダにないセッションです。既定はプレビューで何も削除せず、対象(orphans)・判定不能(undetermined)・タブで開いているもの(linked)を表示します。--yes を付けると幽霊を削除します。判定不能・タブで開いているもの・実行中のセッションは削除しません。"
+
 [sup.cli.sub.output]
 description = "この surface のセッションが直近に言ったこと。`watch` と違い後ろを見る — 誰も見ていない間に走ったターンにも、その後眠らせたセッションにも答える。"
 
@@ -377,6 +393,9 @@ help = "変更するセッションの surface (省略時は呼び出し元の T
 
 [sup.cli.arg.dir_args.path]
 help = "フォルダの絶対パス (~/ は展開します)"
+
+[sup.cli.arg.prune_args.apply]
+help = "幽霊セッションを実際に削除します。元に戻せません。省略するとプレビューのみ"
 
 [sup.cli.arg.session_args.session_id]
 help = "セッション id"
