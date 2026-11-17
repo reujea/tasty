@@ -1,6 +1,6 @@
-//! 역할 폴더 명부 — 세션을 띄울 때 여러 개를 골라 얹는 지침 묶음.
+//! 역할 폴더 명부 — 세션을 띄울 때 여러 개를 골라 얹는 지침 · 하네스 설정 묶음.
 //!
-//! 역할 폴더는 `CLAUDE.md`(지침) 를 가진 폴더 하나다. 명부는 `$TASTY_PLUGIN_DATA_DIR/roles.json`
+//! 역할 폴더는 `CLAUDE.md`(지침) 나 하네스 폴더(`.claude/` · `.pi/`)를 가진 폴더 하나다. 명부는 `$TASTY_PLUGIN_DATA_DIR/roles.json`
 //! 한 파일이고 이름 → 경로를 적는다.
 //!
 //! ```json
@@ -14,6 +14,19 @@
 //! | claude | `--add-dir <폴더>` + 환경 `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1`(추가 폴더의 `CLAUDE.md` 를 읽게 한다) |
 //! | pi | `--append-system-prompt <폴더>/CLAUDE.md`(pi 는 추가 폴더가 없다) |
 //!
+//! 하네스 폴더는 그 종류의 세션에만 얹는다(`harness`):
+//!
+//! | 자리 | 종류 | 얹는 법 |
+//! |---|---|---|
+//! | `.claude/skills` · `commands` · `agents` | claude | `--add-dir <폴더>` 로 claude 가 직접 읽는다(스킬 이름에 앞붙이가 없다) |
+//! | `.claude/role-settings.json` | claude | hooks · enabledPlugins · env · permissions 등 — 다른 역할 · 프로필 `settings` 와 합쳐 `--settings` 하나로 |
+//! | `.pi/skills/<스킬>` | pi | 항목마다 `--skill` |
+//! | `.pi/extensions/<항목>` | pi | 항목마다 `-e` |
+//! | `.pi/prompts` | pi | `--prompt-template` |
+//!
+//! `role-settings.json` 은 일부러 `settings.json` 이 아니다 — 역할 폴더를 작업 폴더로 열었을 때 claude 가
+//! 프로젝트 설정으로 한 번 더 읽지 않게 한다.
+//!
 //! 프로필은 세션 하나에 하나만 고르고, 역할은 여럿을 고른다.
 
 use std::path::{Path, PathBuf};
@@ -22,6 +35,15 @@ use serde_json::{Value, json};
 
 /// 역할의 지침 파일 이름.
 pub const GUIDE: &str = "CLAUDE.md";
+
+/// claude 하네스 폴더.
+pub const CLAUDE_DIR: &str = ".claude";
+
+/// pi 하네스 폴더.
+pub const PI_DIR: &str = ".pi";
+
+/// claude 역할 설정 파일 — `CLAUDE_DIR` 아래.
+pub const ROLE_SETTINGS: &str = "role-settings.json";
 
 /// claude 가 `--add-dir` 폴더의 `CLAUDE.md` 를 읽게 하는 환경.
 pub const CLAUDE_ADD_DIR_GUIDE_ENV: &str = "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD";
@@ -34,7 +56,63 @@ pub struct Role {
 
 impl Role {
     pub fn to_json(&self) -> Value {
-        json!({ "name": self.name, "path": self.path, "guide": self.guide().is_some() })
+        json!({
+            "name": self.name,
+            "path": self.path,
+            "guide": self.guide().is_some(),
+            "harness": self.harness(),
+        })
+    }
+
+    /// 하네스 폴더를 가진 종류 — `claude` · `pi` 순.
+    pub fn harness(&self) -> Vec<&'static str> {
+        let root = Path::new(&self.path);
+        [("claude", CLAUDE_DIR), ("pi", PI_DIR)]
+            .into_iter()
+            .filter(|(_, d)| root.join(d).is_dir())
+            .map(|(k, _)| k)
+            .collect()
+    }
+
+    /// claude 역할 설정 — 파일이 없으면 `None`, 못 읽으면 로그를 남기고 `None`(세션은 뜬다).
+    pub fn claude_settings(&self) -> Option<Value> {
+        let file = Path::new(&self.path).join(CLAUDE_DIR).join(ROLE_SETTINGS);
+        let text = std::fs::read_to_string(&file).ok()?;
+        match serde_json::from_str::<Value>(&text) {
+            Ok(v) if v.is_object() => Some(v),
+            Ok(_) => {
+                tracing::warn!("역할 설정이 객체가 아니다({})", file.display());
+                None
+            }
+            Err(e) => {
+                tracing::warn!("역할 설정을 못 읽었다({}): {e}", file.display());
+                None
+            }
+        }
+    }
+
+    /// pi 하네스 항목 — `.pi/<sub>` 아래 항목을 이름 순으로. 숨김 항목은 뺀다.
+    pub fn pi_entries(&self, sub: &str) -> Vec<PathBuf> {
+        let Ok(entries) = std::fs::read_dir(Path::new(&self.path).join(PI_DIR).join(sub)) else {
+            return Vec::new();
+        };
+        let mut out: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| !n.starts_with('.'))
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// pi 프롬프트 폴더 — 없으면 `None`.
+    pub fn pi_prompts(&self) -> Option<PathBuf> {
+        let d = Path::new(&self.path).join(PI_DIR).join("prompts");
+        d.is_dir().then_some(d)
     }
 
     /// 지침 파일 — 없으면 `None`.
@@ -146,14 +224,19 @@ pub fn add(file: &Path, name: &str, path: &str) -> Result<Role, String> {
     Ok(role)
 }
 
-/// 폴더 아래에서 `CLAUDE.md` 를 가진 하위 폴더를 모두 역할로 더한다(이름 = 폴더 이름).
+/// 역할 폴더인가 — 지침 파일이나 하네스 폴더가 있다.
+fn is_role_dir(p: &Path) -> bool {
+    p.join(GUIDE).is_file() || p.join(CLAUDE_DIR).is_dir() || p.join(PI_DIR).is_dir()
+}
+
+/// 폴더 아래에서 역할 폴더([`is_role_dir`])를 모두 역할로 더한다(이름 = 폴더 이름).
 /// 이름 규칙에 안 맞는 폴더는 건너뛴다. 더한 역할을 돌려준다.
 pub fn scan(file: &Path, parent: &str) -> Result<Vec<Role>, String> {
     let entries = std::fs::read_dir(parent).map_err(|e| format!("{parent}: {e}"))?;
     let mut found: Vec<(String, PathBuf)> = entries
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.join(GUIDE).is_file())
+        .filter(|p| is_role_dir(p))
         .filter_map(|p| {
             let name = p.file_name()?.to_str()?.to_string();
             crate::adapters::driven::store::agents::valid_name(&name).then_some((name, p))
@@ -288,19 +371,64 @@ mod tests {
         assert!(names_of(&json!({})).is_empty());
     }
 
-    /// 템플릿 폴더 하나로 역할을 한꺼번에 더한다 — `CLAUDE.md` 없는 폴더는 역할이 아니다.
+    /// 템플릿 폴더 하나로 역할을 한꺼번에 더한다 — 지침도 하네스 폴더도 없는 폴더는 역할이 아니다.
     #[test]
-    fn scanning_a_parent_adds_every_folder_with_a_guide() {
+    fn scanning_a_parent_adds_every_folder_with_a_guide_or_a_harness() {
         let d = tmp("scan");
         let parent = d.join("_role_template");
         role_dir(&parent, "builder", true);
         role_dir(&parent, "legal", true);
         role_dir(&parent, "notes", false);
+        std::fs::create_dir_all(role_dir(&parent, "plugs", false).join(CLAUDE_DIR)).unwrap();
+        std::fs::create_dir_all(role_dir(&parent, "pi-only", false).join(PI_DIR)).unwrap();
         let file = d.join("roles.json");
         let added = scan(&file, parent.to_str().unwrap()).unwrap();
         assert_eq!(
             added.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
-            vec!["builder", "legal"]
+            vec!["builder", "legal", "pi-only", "plugs"]
         );
+    }
+
+    /// 하네스 폴더는 종류별로 읽는다 — claude 설정은 객체만, pi 항목은 숨김을 빼고 이름 순.
+    #[test]
+    fn harness_assets_are_read_per_agent_type() {
+        let d = tmp("harness");
+        let root = role_dir(&d, "mix", false);
+        let role = Role {
+            name: "mix".into(),
+            path: root.display().to_string(),
+        };
+        assert!(role.harness().is_empty() && role.claude_settings().is_none());
+        std::fs::create_dir_all(root.join(CLAUDE_DIR)).unwrap();
+        std::fs::write(
+            root.join(CLAUDE_DIR).join(ROLE_SETTINGS),
+            r#"{"enabledPlugins":{"p@m":true}}"#,
+        )
+        .unwrap();
+        for sub in [
+            "skills/b",
+            "skills/a",
+            "skills/.hidden",
+            "extensions/e.ts",
+            "prompts",
+        ] {
+            std::fs::create_dir_all(root.join(PI_DIR).join(sub)).unwrap();
+        }
+        assert_eq!(role.harness(), vec!["claude", "pi"]);
+        assert_eq!(
+            role.claude_settings().unwrap()["enabledPlugins"]["p@m"],
+            true
+        );
+        let skills: Vec<String> = role
+            .pi_entries("skills")
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(skills, vec!["a", "b"]);
+        assert_eq!(role.pi_entries("extensions").len(), 1);
+        assert!(role.pi_prompts().is_some());
+        assert_eq!(role.to_json()["harness"], json!(["claude", "pi"]));
+        std::fs::write(root.join(CLAUDE_DIR).join(ROLE_SETTINGS), "[1]").unwrap();
+        assert!(role.claude_settings().is_none(), "객체가 아니면 버린다");
     }
 }

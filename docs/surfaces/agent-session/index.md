@@ -41,6 +41,12 @@ Claude Code(stream-json 모드)나 pi(rpc 모드)를 터미널 TUI 가 아니라
 | `add_dirs` | 늘 붙일 추가 폴더 | `--add-dir` 반복 |
 | `args` | 맨 뒤에 붙일 인자 | 그대로 |
 | `cache_ttl` | 프롬프트 캐시 수명 `5m` · `1h` — 탭이 캐시 종류를 아직 관측하지 못했을 때 유휴 기한에 쓴다. 다른 값은 거절한다 | — |
+| `no_op` | `true` 면 인증 전용 프로필(아래) | `--setting-sources project,local` |
+
+**인증 전용 프로필**(`no_op: true`)은 설정 폴더의 로그인만 쓰고 그 폴더의 hook · 스킬 · 플러그인 · 지침(`CLAUDE.md`)을 끈다. 필요한 하네스 설정은 세션을 띄울 때 역할로 얹는다. 이름은 `no-op-<원래 프로필>` 로 짓고, 시작 화면은 앞붙이 `no-op-` 를 떼고 `[no-op] <이름>` 으로 보인다(앞붙이가 없는 이름은 그대로 `[no-op] <이름>`).
+
+- claude: `-p` 앞에 `--setting-sources project,local` 을 붙여 user 설정 출처를 뺀다. 작업 폴더의 프로젝트 · 로컬 설정과 managed 설정은 그대로 읽힌다. `--bare` 는 OAuth · 키체인을 읽지 않아 쓰지 않는다. 인증을 설정 폴더 `settings.json` 의 `env` 에 둔 프로필(게이트웨이 토큰)은 그 env 가 같이 꺼지므로, 띄울 때마다 그 파일에서 인증 칸만 읽어 자식 환경에 넣는다 — `ANTHROPIC_` · `CLAUDE_CODE_USE_` 로 시작하는 이름과 `CLAUDE_CODE_OAUTH_TOKEN` · `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS`. 설정 칸의 `apiKeyHelper` 는 `--settings` 로 옮긴다. 값을 프로필 파일에 베끼지 않는다. 프로필 `env` 가 뒤에 얹혀 이긴다.
+- pi: `--mode rpc` 뒤에 `--no-extensions --no-skills --no-prompt-templates` 를 붙인다. 역할이 주는 `--skill` · `-e` · `--prompt-template` 는 그대로 읽힌다.
 
 자식 환경에서는 `TASTY_*` · `CLAUDE_CODE_*` · `CLAUDE_PID` · `CLAUDECODE` 를 뺀다 — 자식의 hook 이 tasty 를 부모로 오인하지 않게 한다.
 
@@ -50,12 +56,24 @@ pi 프로필은 `model` · `env` · `cwd` · `args` 와 `add_dirs` 만 쓴다(`p
 
 ### 역할 폴더
 
-역할 폴더는 `CLAUDE.md`(지침)를 가진 폴더다. 명부는 `$TASTY_PLUGIN_DATA_DIR/roles.json` 이고 이름 → 경로를 적는다. 세션을 띄울 때 여럿을 고른다(시작 화면 연결 탭의 역할 표 · CLI `start --roles a,b` · 탭 복제는 원본의 역할을 옮긴다). 모르는 이름이 있으면 띄우기 전에 거절하고, 띄운 뒤 명부에서 빠진 역할은 로그를 남기고 빼고 다시 띄운다.
+역할 폴더는 `CLAUDE.md`(지침)나 하네스 폴더(`.claude/` · `.pi/`)를 가진 폴더다. 명부는 `$TASTY_PLUGIN_DATA_DIR/roles.json` 이고 이름 → 경로를 적는다. 세션을 띄울 때 여럿을 고른다(시작 화면 연결 탭의 역할 표 · CLI `start --roles a,b` · 탭 복제는 원본의 역할을 옮긴다). 모르는 이름이 있으면 띄우기 전에 거절하고, 띄운 뒤 명부에서 빠진 역할은 로그를 남기고 빼고 다시 띄운다.
 
 | 종류 | 역할 폴더 하나당 |
 |---|---|
 | claude | `--add-dir <폴더>` 를 붙이고, 자식 환경에 `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1` 을 넣어 그 폴더의 `CLAUDE.md` 를 읽게 한다 |
 | pi | `--append-system-prompt <폴더>/CLAUDE.md` (`CLAUDE.md` 가 없는 폴더는 건너뛴다) |
+
+하네스 폴더는 그 종류의 세션에만 얹는다. 역할 하나에 두 종류를 함께 둘 수 있다.
+
+| 자리 | 종류 | 얹는 법 |
+|---|---|---|
+| `.claude/skills` · `.claude/commands` · `.claude/agents` | claude | 위의 `--add-dir` 로 claude 가 직접 읽는다. 스킬 이름에 앞붙이가 붙지 않는다 |
+| `.claude/role-settings.json` | claude | hooks · `enabledPlugins` · `env` · `permissions` 같은 설정. 프로필 `settings`, 고른 역할의 설정을 차례로 합쳐 `--settings` 하나로 넘긴다. 객체는 칸마다 깊게 합치고, 배열(사건별 hooks · `permissions.deny`)은 없는 항목만 뒤에 붙이며, 나머지 값은 뒤가 이긴다. `enabledPlugins` 의 플러그인은 그 설정 폴더에 설치돼 있어야 켜진다 |
+| `.pi/skills/<항목>` | pi | 항목마다 `--skill` |
+| `.pi/extensions/<항목>` | pi | 항목마다 `-e` |
+| `.pi/prompts` | pi | `--prompt-template` |
+
+claude 설정 파일 이름이 `settings.json` 이 아닌 까닭: 역할 폴더를 작업 폴더로 열었을 때 claude 가 그 파일을 프로젝트 설정으로 한 번 더 읽지 않게 하려는 것이다. 항목은 이름 순이고 `.` 으로 시작하는 항목은 뺀다. 역할 표는 하네스 폴더가 있는 종류를 이름 뒤 회색 꼬리표(`claude` · `pi`)로 보인다. 대화 탭 `/` 목록의 스킬도 고른 역할 폴더를 추가 폴더처럼 훑고, 인증 전용 프로필이면 사용자 스킬과 user 설정이 켠 플러그인을 빼고 역할 설정이 켠 플러그인을 더한다.
 
 세션 기록과 세션 행은 고른 역할 이름(`roles`)을 싣는다.
 
@@ -65,10 +83,10 @@ pi 프로필은 `model` · `env` · `cwd` · `args` 와 `add_dirs` 만 쓴다(`p
 
 - 에이전트 폼: 이름 · 에이전트 종류 · 실행 명령 · 작업 폴더(옆의 **선택…** 이 폴더 피커를 연다) · 모델 · 환경(줄마다 `KEY=VALUE`). 모드가 둘이다.
   - 새로 만들기: 제목 "새 에이전트", 단추 "만들기". 목록에 있는 이름(폴더가 비었을 때의 기본 `claude` 포함)이면 거절하고 아무것도 쓰지 않는다. 거절 판정은 plugin 이 한다(폼 값 `pmode=new`).
-  - 편집: 표의 **편집** 으로 들어간다. 제목 "에이전트 편집", 단추 "저장", 이름은 잠기고 **취소** 단추가 생긴다. Esc 도 편집을 끝낸다. 적은 칸만 바꾸고 폼에 없는 칸(`settings` · `add_dirs` · `args` · `permission_mode`)은 둔다. 없는 이름의 편집은 거절한다(`pmode=edit`).
+  - 편집: 표의 **편집** 으로 들어간다. 제목 "에이전트 편집", 단추 "저장", 이름은 잠기고 **취소** 단추가 생긴다. Esc 도 편집을 끝낸다. 적은 칸만 바꾸고 폼에 없는 칸(`settings` · `add_dirs` · `args` · `permission_mode` · `no_op`)은 둔다. 없는 이름의 편집은 거절한다(`pmode=edit`).
   - Enter 는 제출이다(환경 칸 안에서는 줄바꿈). 실패한 제출과 폴더 선택은 화면을 다시 그리므로 친 값을 webview 의 `sessionStorage` 에 두었다가 되살린다. 폴더를 고른 뒤의 화면은 **그 칸이 있던 탭**으로 열린다 — 다시 그린 문서의 `sessionStorage` 는 비어 있어, 어느 칸의 답인지 아는 plugin 이 탭을 정한다.
 - 에이전트 표: 이름 · 에이전트 종류 · 실행 명령(종류 이름을 그대로 실행하면 `—`) · 기본 작업 폴더 · 기본 모델 · 환경변수(`KEY=값`, 값의 홈 폴더는 `~`) · 조작(편집 · 삭제). 쪽을 나눈다.
-- 역할 관리 탭: 새 역할(이름 · 폴더 + **선택…**, 추가) · 가져오기(상위 폴더 + **선택…**: `CLAUDE.md` 가 있는 하위 폴더를 폴더 이름으로 모두 더한다) · 역할 표(이름 · 폴더 · 설명 · 삭제, 쪽을 나눈다). 설명은 그 역할의 `CLAUDE.md` 첫 뜻 있는 줄이다 — 머리글 `#` 과 인용 `>` 표시를 떼고 120자까지, 파일 앞 40줄에서 찾는다. 명부(`roles.json`)에는 설명 칸이 없어 파일에서 읽으며, 지침 파일이 없거나 읽히는 줄이 없으면 다른 빈 칸과 같이 회색 `—` 다. 역할 삭제는 폴더를 건드리지 않는다.
+- 역할 관리 탭: 새 역할(이름 · 폴더 + **선택…**, 추가) · 가져오기(상위 폴더 + **선택…**: `CLAUDE.md` 나 하네스 폴더가 있는 하위 폴더를 폴더 이름으로 모두 더한다) · 역할 표(이름 · 폴더 · 설명 · 삭제, 쪽을 나눈다). 설명은 그 역할의 `CLAUDE.md` 첫 뜻 있는 줄이다 — 머리글 `#` 과 인용 `>` 표시를 떼고 120자까지, 파일 앞 40줄에서 찾는다. 명부(`roles.json`)에는 설명 칸이 없어 파일에서 읽으며, 지침 파일이 없거나 읽히는 줄이 없으면 다른 빈 칸과 같이 회색 `—` 다. 역할 삭제는 폴더를 건드리지 않는다.
 - 삭제(세션 · 에이전트 · 역할)는 두 단계다. 첫 클릭에 그 칸이 "삭제할까요? 삭제 · 취소" 로 바뀌고, 확인을 눌러야 지운다.
 
 ## 상태 소유자
@@ -164,6 +182,9 @@ kind 는 헤드리스에서도 등록된다(webview kind 공통 규칙, [작업 
 - Given 권한 확인이 필요한 도구를 claude 가 쓰려 한다 When 탭의 허용 단추를 누른다 Then 그 도구가 실행되고 턴이 이어진다.
 - Given `agent_type` 이 `pi` 인 프로필 When 그 프로필로 세션을 시작해 말을 보낸다 Then `pi --mode rpc --session-id <좌표>` 로 떠 답이 대화 탭에 온다. `/clear` 뒤에는 새 좌표로 다시 뜬다.
 - Given 역할 `builder` 를 골랐다 When claude 세션을 시작한다 Then 인자에 `--add-dir <builder 폴더>` 가 붙고 자식 환경에 `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1` 이 들어간다. pi 세션이면 `--append-system-prompt <builder>/CLAUDE.md` 가 붙는다.
+- Given `no_op: true` 인 claude 프로필 `no-op-dev` 와 `.claude/role-settings.json` 을 가진 역할 `hooks` When 둘로 세션을 시작한다 Then 인자가 `--setting-sources project,local -p` 로 시작하고, 프로필 `settings` 와 역할 설정이 합쳐진 `--settings` 하나와 `--add-dir <hooks 폴더>` 가 붙는다. 시작 화면 select 에는 `[no-op] dev(claude/…)` 로 보인다.
+- Given 인증을 설정 폴더 `settings.json` 의 `env.ANTHROPIC_AUTH_TOKEN` 에 둔 인증 전용 claude 프로필 When 세션을 시작한다 Then 자식 환경에 그 값이 들어가 로그인되고, 같은 파일의 다른 env 와 `enabledPlugins` 는 들어가지 않는다.
+- Given `.pi/skills/s` 를 가진 역할과 인증 전용 pi 프로필 When 세션을 시작한다 Then 인자에 `--no-extensions --no-skills --no-prompt-templates` 와 `--skill <역할>/.pi/skills/s` 가 붙는다.
 - Given 앱으로 띄워 plugin PATH 에 `~/.local/bin` 이 없고 `claude` 가 거기에만 있다 When 기본 프로필로 세션을 시작한다 Then 로그인 셸 PATH 에서 찾은 절대 경로로 떠서 답한다(`No such file or directory` 가 나지 않는다).
 - Given 탭 스트립 빈 곳 우클릭 When **새 에이전트 세션** 을 고른다 Then 그 pane 에 agent_session 탭이 생기고 시작 화면의 연결 탭이 열린다.
 - Given 시작 화면에 세션이 여럿 있다 When 옆에 surface 를 열어 폭이 607px 로 준다 Then 문서의 가로 스크롤 폭이 창 폭과 같고, 세션 표는 자기 상자 안에서 가로로 스크롤한다.

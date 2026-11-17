@@ -14,7 +14,8 @@
 //!   "settings": { "includeCoAuthoredBy": false },
 //!   "add_dirs": ["/shared"],
 //!   "args": [],
-//!   "cache_ttl": "1h"
+//!   "cache_ttl": "1h",
+//!   "no_op": false
 //! }
 //! ```
 //!
@@ -24,6 +25,10 @@
 //!
 //! `cache_ttl`(`5m` · `1h`)은 그 프로필 세션의 프롬프트 캐시 수명이다. 탭이 턴에서 캐시 종류를 아직
 //! 못 본 때(비우기 직후 · plugin 재기동 직후) 유휴 판정이 이 값을 쓴다 — 관측한 값이 늘 먼저다.
+//!
+//! `no_op` 을 켠 프로필은 **인증 전용**이다 — 그 설정 폴더의 hook · 스킬 · 플러그인 · 지침을 끄고 인증만 쓴다.
+//! 필요한 하네스 설정은 역할(`roles`)로 얹는다. 끄는 법은 종류마다 다르다(`harness`). 이름은 보통
+//! [`NO_OP_PREFIX`] 로 시작하고, 화면에는 [`AgentProfile::label`] 의 `[no-op] <이름>` 으로 보인다.
 //!
 //! 폴더가 비었으면 [`DEFAULT_NAME`] 하나를 낸다 — 설정 없이도 `claude` 를 띄울 수 있어야 한다.
 //! 목록은 이름 순이다.
@@ -35,6 +40,12 @@ use serde_json::{Value, json};
 
 /// 폴더가 비었을 때 내는 프로필 이름.
 pub const DEFAULT_NAME: &str = "claude";
+
+/// 인증 전용 프로필 이름의 앞붙이 — 화면 표기에서는 떼고 [`NO_OP_TAG`] 를 앞에 단다.
+pub const NO_OP_PREFIX: &str = "no-op-";
+
+/// 인증 전용 프로필의 화면 표기 앞붙이.
+pub const NO_OP_TAG: &str = "[no-op]";
 
 /// 띄울 수 있는 agent 종류 — 실행기(`local`)가 종류마다 명령줄과 줄 형식을 안다.
 pub const AGENT_TYPES: &[&str] = &["claude", "pi"];
@@ -63,6 +74,8 @@ pub struct AgentProfile {
     pub args: Vec<String>,
     /// 프롬프트 캐시 수명 — 탭이 아직 관측하지 못한 때 유휴 판정이 쓴다.
     pub cache_ttl: Option<CacheTtl>,
+    /// 인증 전용 — 설정 폴더의 hook · 스킬 · 플러그인 · 지침을 끄고 띄운다.
+    pub no_op: bool,
 }
 
 /// 프로필이 밝힌 프롬프트 캐시 수명.
@@ -102,6 +115,19 @@ impl AgentProfile {
             command: "claude".into(),
             ..Self::default()
         }
+    }
+
+    /// 화면에 보일 이름 — 인증 전용이면 `[no-op] <이름>`(이름의 [`NO_OP_PREFIX`] 는 뗀다).
+    pub fn label(&self) -> String {
+        if !self.no_op {
+            return self.name.clone();
+        }
+        let base = self
+            .name
+            .strip_prefix(NO_OP_PREFIX)
+            .filter(|b| !b.is_empty())
+            .unwrap_or(&self.name);
+        format!("{NO_OP_TAG} {base}")
     }
 
     /// 파일 본문을 읽는다 — 이름은 파일 이름에서 온다.
@@ -154,6 +180,7 @@ impl AgentProfile {
             add_dirs: list("add_dirs"),
             args: list("args"),
             cache_ttl,
+            no_op: obj.get("no_op").and_then(Value::as_bool).unwrap_or(false),
         })
     }
 
@@ -184,6 +211,9 @@ impl AgentProfile {
         }
         if let Some(t) = self.cache_ttl {
             o.insert("cache_ttl".into(), json!(t.as_str()));
+        }
+        if self.no_op {
+            o.insert("no_op".into(), json!(true));
         }
         v
     }
@@ -384,6 +414,21 @@ mod tests {
         let mut bad = AgentProfile::default_claude();
         bad.name = "../escape".into();
         assert!(save(&d, &bad).is_err());
+    }
+
+    /// 인증 전용 표시는 파일을 오가도 남고, 화면 이름은 앞붙이를 떼고 `[no-op]` 을 단다.
+    #[test]
+    fn the_no_op_flag_round_trips_and_labels_the_profile() {
+        let p = AgentProfile::from_json("no-op-dev", &json!({ "no_op": true })).unwrap();
+        assert!(p.no_op);
+        assert_eq!(p.to_json()["no_op"], true);
+        assert_eq!(p.label(), "[no-op] dev");
+        let bare = AgentProfile::from_json("plain", &json!({ "no_op": true })).unwrap();
+        assert_eq!(bare.label(), "[no-op] plain", "앞붙이가 없으면 이름 그대로");
+        let off = AgentProfile::from_json("dev", &json!({})).unwrap();
+        assert!(!off.no_op);
+        assert!(off.to_json().get("no_op").is_none(), "끈 값은 싣지 않는다");
+        assert_eq!(off.label(), "dev");
     }
 
     /// 종류는 `agent_type` 칸이다 — 옛 `kind` 도 읽고, 쓸 때는 `agent_type` 으로 쓴다. 명령을 비우면

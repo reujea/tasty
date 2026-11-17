@@ -48,8 +48,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use crate::adapters::driven::shell_path;
 use crate::adapters::driven::store::{agents, roles};
+use crate::adapters::driven::{harness, shell_path};
 use crate::application::prompts::Answer;
 use crate::domain::i18n;
 use crate::ports::supervisor::{ClientError, SessionRow, SpawnOpts, Supervisor};
@@ -485,7 +485,8 @@ fn write_line(inner: &mut Inner, v: &Value) -> Result<(), ClientError> {
 /// 띄울 명령 — 프로필과 레코드에서 만든다. 순서가 계약이다(시험이 잰다).
 ///
 /// 역할 폴더는 claude 면 `--add-dir` 로 얹는다(지침 `CLAUDE.md` 는 [`roles::CLAUDE_ADD_DIR_GUIDE_ENV`]
-/// 가 읽게 한다). pi 는 [`build_pi_args`] 가 만든다.
+/// 가 읽게 한다). 프로필 `settings` 와 역할 설정(`role-settings.json`)은 `--settings` 하나로 합치고,
+/// 인증 전용 프로필은 끄는 인자를 `-p` 앞에 단다([`harness`]). pi 는 [`build_pi_args`] 가 만든다.
 pub fn build_args(
     profile: &agents::AgentProfile,
     rec: &Record,
@@ -499,6 +500,7 @@ pub fn build_args(
     let mut words = profile.command.split_whitespace().map(str::to_string);
     let program = words.next().unwrap_or_else(|| "claude".into());
     let mut args: Vec<String> = words.collect();
+    args.extend(harness::no_op_args(profile).iter().map(|a| a.to_string()));
     args.extend(
         [
             "-p",
@@ -529,7 +531,7 @@ pub fn build_args(
     {
         args.extend(["--permission-mode".into(), m.clone()]);
     }
-    if let Some(s) = &profile.settings {
+    if let Some(s) = harness::claude_settings(profile, roles) {
         args.extend(["--settings".into(), s.to_string()]);
     }
     if rec.permission_prompts {
@@ -549,7 +551,7 @@ pub fn build_args(
 /// 만들고 있으면 잇는다(실측 2026-10-30) — 새 세션과 재개가 같은 인자다.
 ///
 /// pi 에는 추가 폴더가 없다 — 역할은 지침 파일을 `--append-system-prompt` 로 싣고, 추가 폴더는 그
-/// 목록을 지침 끝에 한 줄로 알린다.
+/// 목록을 지침 끝에 한 줄로 알린다. 역할의 `.pi/` 자산은 지침 뒤에 붙인다([`harness::pi_role_args`]).
 fn build_pi_args(
     profile: &agents::AgentProfile,
     rec: &Record,
@@ -560,6 +562,7 @@ fn build_pi_args(
     let program = words.next().unwrap_or_else(|| "pi".into());
     let mut args: Vec<String> = words.collect();
     args.extend(pi::RPC_ARGS.iter().map(|a| a.to_string()));
+    args.extend(harness::no_op_args(profile).iter().map(|a| a.to_string()));
     args.extend(["--session-id".into(), rec.coord.clone()]);
     if fresh_name && let Some(n) = &rec.name {
         args.extend(["--name".into(), n.clone()]);
@@ -570,6 +573,7 @@ fn build_pi_args(
     for g in roles.iter().filter_map(roles::Role::guide) {
         args.extend(["--append-system-prompt".into(), g.display().to_string()]);
     }
+    args.extend(harness::pi_role_args(roles));
     let dirs: Vec<&str> = profile
         .add_dirs
         .iter()
@@ -1476,6 +1480,64 @@ mod tests {
             !resumed.contains("--name"),
             "재개는 이름을 다시 안 단다: {resumed}"
         );
+    }
+
+    /// 인증 전용 프로필은 끄는 인자를 `-p` 앞에 달고, 역할 설정은 프로필 settings 와 한 `--settings` 로 합친다.
+    /// pi 는 끄는 인자를 rpc 인자 뒤에, 역할의 `.pi/` 자산을 지침 뒤에 단다.
+    #[test]
+    fn a_no_op_profile_and_role_harness_shape_the_args() {
+        let dir =
+            std::env::temp_dir().join(format!("agent-session-noop-args-{}", std::process::id()));
+        let root = dir.join("hooks");
+        let claude = root.join(roles::CLAUDE_DIR);
+        std::fs::create_dir_all(&claude).unwrap();
+        std::fs::create_dir_all(root.join(".pi/skills/s")).unwrap();
+        std::fs::write(claude.join(roles::ROLE_SETTINGS), r#"{"b":2}"#).unwrap();
+        let role = roles::Role {
+            name: "hooks".into(),
+            path: root.display().to_string(),
+        };
+        let profile = agents::AgentProfile {
+            name: "no-op-cc".into(),
+            kind: "claude".into(),
+            command: "claude".into(),
+            settings: Some(json!({"a":1})),
+            no_op: true,
+            ..Default::default()
+        };
+        let rec = Record {
+            coord: "c".into(),
+            ..Default::default()
+        };
+        let (_, args) = build_args(&profile, &rec, false, false, std::slice::from_ref(&role));
+        let joined = args.join(" ");
+        assert!(
+            joined.starts_with("--setting-sources project,local -p "),
+            "{joined}"
+        );
+        assert!(
+            joined.contains(&format!(
+                r#"--settings {{"a":1,"b":2}} --add-dir {}"#,
+                role.path
+            )),
+            "{joined}"
+        );
+        let pi = agents::AgentProfile {
+            kind: "pi".into(),
+            command: "pi".into(),
+            ..profile
+        };
+        let (_, args) = build_args(&pi, &rec, false, false, std::slice::from_ref(&role));
+        let joined = args.join(" ");
+        assert!(
+            joined.contains("--no-extensions --no-skills --no-prompt-templates --session-id c"),
+            "{joined}"
+        );
+        assert!(
+            joined.ends_with(&format!("--skill {}/.pi/skills/s", role.path)),
+            "{joined}"
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

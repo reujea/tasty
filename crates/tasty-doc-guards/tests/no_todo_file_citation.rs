@@ -36,6 +36,13 @@ const ALLOWLIST: &[(&str, &[&str])] = &[
         "crates/tasty-plugin-agent-session/src/adapters/driven/skills.rs",
         &["P6"],
     ),
+    // 역할 폴더의 claude 하네스 자리도 Claude Code 가 정한 설정 폴더 이름이다. 정의(roles.rs)와
+    // 사용자가 폴더 이름을 알아야 하는 문서만 면제한다 — 다른 곳은 상수 `roles::CLAUDE_DIR` 를 쓴다.
+    (
+        "crates/tasty-plugin-agent-session/src/adapters/driven/store/roles.rs",
+        &["P6"],
+    ),
+    ("docs/surfaces/agent-session/index.md", &["P6"]),
     ("tests/agent_session_gui.rs", &["P6"]),
     ("vendor/tiny_http/src/response.rs", &["P7"]),
     ("vendor/epaint/src/stats.rs", &["P7"]),

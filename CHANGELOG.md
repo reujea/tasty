@@ -19,6 +19,7 @@
 
 ### Added
 
+- **에이전트 세션에 인증 전용 프로필과 하네스별 역할 설정을 더했다.** 프로필 칸 `no_op: true` 는 설정 폴더의 로그인만 쓰고 hook · 스킬 · 플러그인 · `CLAUDE.md` 를 끈다(claude: `--setting-sources project,local`, 설정 폴더 `settings.json` 의 인증 env 는 띄울 때 옮긴다 · pi: `--no-extensions --no-skills --no-prompt-templates`). 시작 화면은 `[no-op] <이름>` 으로 보인다. 역할 폴더는 `CLAUDE.md` 없이 claude · pi 하네스 폴더만 가져도 되고, claude 하네스 폴더의 `role-settings.json`(hooks · `enabledPlugins` · `env` · `permissions`)은 프로필 `settings` 와 합쳐 `--settings` 로, pi 하네스 폴더의 `skills` · `extensions` · `prompts` 는 `--skill` · `-e` · `--prompt-template` 로 넘긴다. 역할 표는 하네스 종류 꼬리표를 보이고, `/` 목록의 스킬은 고른 역할 폴더도 훑는다. — [에이전트 세션](docs/surfaces/agent-session/index.md)
 - **플러그인 설정 페이지의 스위치 · 묶음 머리 아래에 설명을 두고, 글 칸을 고칠 수 있게 했다.** 매니페스트 `toggle` · `group` 의 `caption_key` 가 행 아래 설명을 그리고, `text` 의 `editable = true` 는 여러 줄 입력으로 그려 고친 글을 `storage_key` 에 저장한다(비우면 기본 글). — [플러그인 개발](docs/dev-guide/plugin-development.md#설정-페이지)
 - **에이전트 세션 답 글의 URL · 경로를 눌러 연다.** 답 · 실패 글의 `https://` · `file://` 같은 URL 과 `/a/b` · `~/a` · `./a` · `src/main.rs` 같은 경로(뒤의 줄 · 칸 번호 포함)에 밑줄을 긋고, 누르면 URL 은 기본 브라우저로, 있는 경로는 호스트 파일 열기(폴더는 탐색기)로 연다 — 터미널 링크와 같은 대상이다. — [agent-session](docs/surfaces/agent-session/index.md)
 - **에이전트 세션 입력칸에서 ⌘↑ · ⌘↓ 로 글 전체의 처음 · 끝, ⌘← · ⌘→ 로 커서가 있는 줄의 처음 · 끝으로 간다.** Shift 를 함께 누르면 선택을 늘린다. 줄은 `\n` 으로 나뉜 논리 줄이고, ⌥ · Ctrl 을 함께 누른 화살표와 조합 중인 글자(IME)는 그대로 둔다. — [agent-session](docs/surfaces/agent-session/index.md)

@@ -351,7 +351,7 @@ description = "List agent profiles. Each profile is one JSON file in the plugin'
 description = "Show one agent profile as JSON."
 
 [sup.cli.sub.profile-set]
-description = "Create or replace an agent profile. Fields: agent_type (claude or pi), command, cwd, env, model, permission_mode, settings, add_dirs, args, cache_ttl (5m or 1h). Sessions already running keep the profile they started with."
+description = "Create or replace an agent profile. Fields: agent_type (claude or pi), command, cwd, env, model, permission_mode, settings, add_dirs, args, cache_ttl (5m or 1h), no_op (true makes it auth-only: the config folder's hooks, skills, plugins and guidance are turned off and only its login is used). Sessions already running keep the profile they started with."
 
 [sup.cli.sub.profile-remove]
 description = "Delete an agent profile file. Sessions started from it keep running, but cannot resume until a profile of that name exists again."
@@ -576,13 +576,13 @@ role_removed = "Deleted role {}"
 failed = "Failed: {}"
 
 [sup.cli.sub.role-list]
-description = "List role folders. A role is a folder with a CLAUDE.md; pick several when starting a session and their guidance is added (claude: --add-dir, pi: system prompt)."
+description = "List role folders. A role is a folder with a CLAUDE.md or a claude or pi harness folder; pick several when starting a session and their guidance and that agent type's harness settings are added (claude: --add-dir and the harness folder's role-settings.json merged into --settings, pi: system prompt and the harness folder's skills, extensions and prompts)."
 
 [sup.cli.sub.role-add]
 description = "Register a role folder under a name, or point an existing name at another folder."
 
 [sup.cli.sub.role-scan]
-description = "Register every subfolder that holds a CLAUDE.md as a role named after the folder."
+description = "Register every subfolder that holds a CLAUDE.md or a claude or pi harness folder as a role named after the folder."
 
 [sup.cli.sub.role-remove]
 description = "Remove a role from the list. The folder itself is not touched."

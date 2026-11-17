@@ -349,7 +349,7 @@ description = "agent 프로필 목록. 프로필 하나는 plugin 프로필 폴�
 description = "agent 프로필 하나를 JSON 으로 보인다."
 
 [sup.cli.sub.profile-set]
-description = "agent 프로필을 만들거나 통째로 바꾼다. 칸: agent_type(claude · pi) · command · cwd · env · model · permission_mode · settings · add_dirs · args · cache_ttl(5m · 1h). 이미 도는 세션은 시작할 때의 프로필을 그대로 쓴다."
+description = "agent 프로필을 만들거나 통째로 바꾼다. 칸: agent_type(claude · pi) · command · cwd · env · model · permission_mode · settings · add_dirs · args · cache_ttl(5m · 1h) · no_op(true 면 인증 전용 — 설정 폴더의 hook · 스킬 · 플러그인 · 지침을 끄고 인증만 쓴다). 이미 도는 세션은 시작할 때의 프로필을 그대로 쓴다."
 
 [sup.cli.sub.profile-remove]
 description = "agent 프로필 파일을 지운다. 그 프로필로 띄운 세션은 계속 돌지만, 같은 이름의 프로필이 다시 생기기 전에는 재개할 수 없다."
@@ -574,13 +574,13 @@ role_removed = "{} 역할을 삭제했습니다."
 failed = "실패: {}"
 
 [sup.cli.sub.role-list]
-description = "역할 폴더 목록. 역할은 CLAUDE.md 를 가진 폴더다 — 세션을 띄울 때 여럿을 고르면 그 지침이 얹힌다(claude: --add-dir, pi: 시스템 프롬프트)."
+description = "역할 폴더 목록. 역할은 CLAUDE.md 나 claude · pi 하네스 폴더를 가진 폴더다 — 세션을 띄울 때 여럿을 고르면 그 지침과 그 종류의 하네스 설정이 얹힌다(claude: --add-dir · 하네스 폴더의 role-settings.json 을 --settings 에, pi: 시스템 프롬프트 · 하네스 폴더의 스킬 · 확장 · 프롬프트)."
 
 [sup.cli.sub.role-add]
 description = "역할 폴더를 이름으로 등록한다. 있는 이름이면 다른 폴더로 바꾼다."
 
 [sup.cli.sub.role-scan]
-description = "CLAUDE.md 를 가진 하위 폴더를 모두 폴더 이름의 역할로 등록한다."
+description = "CLAUDE.md 나 claude · pi 하네스 폴더를 가진 하위 폴더를 모두 폴더 이름의 역할로 등록한다."
 
 [sup.cli.sub.role-remove]
 description = "목록에서 역할을 지운다. 폴더 자체는 건드리지 않는다."

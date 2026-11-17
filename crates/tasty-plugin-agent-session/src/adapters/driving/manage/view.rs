@@ -47,9 +47,10 @@ pub fn role_table(roles: &[Role]) -> String {
                 String::new()
             };
             format!(
-                r##"<tr data-k="{key}"><td class="pickcol"><input type="checkbox" name="r" value="{name}" aria-label="{name}"></td><td>{name}{missing}</td><td class="mono">{path}</td></tr>"##,
+                r##"<tr data-k="{key}"><td class="pickcol"><input type="checkbox" name="r" value="{name}" aria-label="{name}"></td><td>{name}{harness}{missing}</td><td class="mono">{path}</td></tr>"##,
                 key = escape(&format!("{} {}", r.name, r.path).to_lowercase()),
                 name = escape(&r.name),
+                harness = harness_tags(r),
                 path = table::path(Some(&r.path)),
             )
         })
@@ -84,6 +85,14 @@ pub fn role_table(roles: &[Role]) -> String {
         note = escape(&t("sup.form.roles_note")),
     ));
     h
+}
+
+/// 역할이 하네스 폴더를 가진 종류 — 이름 뒤 회색 꼬리표(`claude` · `pi`). 종류 이름은 고유명이라 번역하지 않는다.
+fn harness_tags(r: &Role) -> String {
+    r.harness()
+        .iter()
+        .map(|k| format!(r##" <span class="noguide">{k}</span>"##))
+        .collect()
 }
 
 /// 연결 탭 역할 표의 한 쪽 행 수 — **8행 고정**이다(docs `index.md` 연결 탭).
@@ -198,7 +207,8 @@ pub fn render_agents(
         .map(|p| {
             let name = escape(&p.name);
             format!(
-                r##"<tr><td title="{name}">{name}</td><td>{kind}</td><td class="mono">{command}</td><td class="mono">{cwd}</td><td class="mono">{model}</td><td class="mono">{env}</td><td class="acts"><button type="button" class="btn mg-edit" data-name="{name}">{edit}</button><a class="btn danger del" href="#pn={name}&amp;{PROFILE_DELETE}=1">{delete}</a></td></tr>"##,
+                r##"<tr><td title="{name}">{label}</td><td>{kind}</td><td class="mono">{command}</td><td class="mono">{cwd}</td><td class="mono">{model}</td><td class="mono">{env}</td><td class="acts"><button type="button" class="btn mg-edit" data-name="{name}">{edit}</button><a class="btn danger del" href="#pn={name}&amp;{PROFILE_DELETE}=1">{delete}</a></td></tr>"##,
+                label = escape(&p.label()),
                 kind = escape(&p.kind),
                 command = command_cell(p),
                 cwd = table::path(p.cwd.as_deref()),
@@ -288,8 +298,9 @@ pub fn render_roles(
                 None => table::nil(),
             };
             format!(
-                r##"<tr><td title="{name}">{name}</td><td class="mono">{path}</td><td>{about}</td><td class="acts"><a class="btn danger del" href="#rd={name}&amp;{ROLE_DELETE}=1">{delete}</a></td></tr>"##,
+                r##"<tr><td title="{name}">{name}{harness}</td><td class="mono">{path}</td><td>{about}</td><td class="acts"><a class="btn danger del" href="#rd={name}&amp;{ROLE_DELETE}=1">{delete}</a></td></tr>"##,
                 name = escape(&r.name),
+                harness = harness_tags(r),
                 path = table::path(Some(&r.path)),
                 delete = escape(&t("sup.manage.delete")),
             )

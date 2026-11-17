@@ -349,7 +349,7 @@ description = "エージェントプロファイルの一覧。プロファイ�
 description = "エージェントプロファイル 1 つを JSON で表示する。"
 
 [sup.cli.sub.profile-set]
-description = "エージェントプロファイルを作成または置き換える。項目: agent_type(claude・pi)・command・cwd・env・model・permission_mode・settings・add_dirs・args・cache_ttl(5m・1h)。実行中のセッションは開始時のプロファイルのまま。"
+description = "エージェントプロファイルを作成または置き換える。項目: agent_type(claude・pi)・command・cwd・env・model・permission_mode・settings・add_dirs・args・cache_ttl(5m・1h)・no_op(true なら認証専用 — 設定フォルダの hook・スキル・プラグイン・指針を切り、認証だけを使う)。実行中のセッションは開始時のプロファイルのまま。"
 
 [sup.cli.sub.profile-remove]
 description = "エージェントプロファイルのファイルを削除する。そのプロファイルで起動したセッションは動き続けるが、同名のプロファイルが再び存在するまで再開できない。"
@@ -574,13 +574,13 @@ role_removed = "ロール {} を削除しました"
 failed = "失敗: {}"
 
 [sup.cli.sub.role-list]
-description = "ロールフォルダの一覧。ロールは CLAUDE.md を持つフォルダです — セッション起動時に複数選ぶとその指針が追加されます(claude: --add-dir、pi: システムプロンプト)。"
+description = "ロールフォルダの一覧。ロールは CLAUDE.md または claude・pi ハーネスフォルダを持つフォルダです — セッション起動時に複数選ぶとその指針とその種類のハーネス設定が追加されます(claude: --add-dir とハーネスフォルダの role-settings.json を --settings に、pi: システムプロンプトとハーネスフォルダのスキル・拡張・プロンプト)。"
 
 [sup.cli.sub.role-add]
 description = "ロールフォルダを名前で登録します。既存の名前なら別のフォルダに変えます。"
 
 [sup.cli.sub.role-scan]
-description = "CLAUDE.md を持つサブフォルダをすべてフォルダ名のロールとして登録します。"
+description = "CLAUDE.md または claude・pi ハーネスフォルダを持つサブフォルダをすべてフォルダ名のロールとして登録します。"
 
 [sup.cli.sub.role-remove]
 description = "一覧からロールを削除します。フォルダ自体は変更しません。"

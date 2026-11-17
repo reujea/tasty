@@ -12,6 +12,10 @@
 //! | 플러그인 | `<config>/plugins/installed_plugins.json` 의 `installPath` 중 `settings.json` `enabledPlugins` 가 켠 것의 `skills/*/SKILL.md` | `<플러그인>:<스킬>` |
 //! | 프로젝트 | 작업 폴더와 그 모든 상위 · 각 추가 폴더의 `.claude/skills/*/SKILL.md` | 앞머리 `name`, 없으면 폴더 이름 |
 //!
+//! 인증 전용(`no_op`) 프로필은 사용자 출처와 user `settings.json` 의 `enabledPlugins` 를 보지 않는다 —
+//! claude 도 그 둘을 읽지 않는다(`harness`). 고른 역할 폴더는 추가 폴더처럼 훑고, 역할 설정
+//! (`role-settings.json`)이 켠 플러그인을 더한다.
+//!
 //! 내장 번들 스킬(`code-review` · `simplify` 등)은 디스크에 없어 잡히지 않는다 — 싣지 않기로 한 것과 같다.
 //! 앞머리에 `user-invocable: false` 가 있으면 뺀다 — claude 도 init `skills` · `slash_commands` 양쪽에서
 //! 뺀다(실측 2026-11-05, 2.1.311). `disable-model-invocation: true` 는 사람이 부르는 것을 막지 않아 둔다.
@@ -191,14 +195,65 @@ pub fn for_session<S: crate::ports::supervisor::Supervisor>(
         })
         .unwrap_or_default();
     add_dirs.extend(profile.add_dirs.iter().map(PathBuf::from));
-    Some(scan(&config, cwd.as_deref(), &add_dirs))
+    let picked: Vec<String> = st
+        .get("roles")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let roles: Vec<crate::adapters::driven::store::roles::Role> = if picked.is_empty() {
+        Vec::new()
+    } else {
+        crate::adapters::driven::store::roles::load(
+            crate::adapters::driven::store::roles::default_file().as_deref(),
+        )
+        .into_iter()
+        .filter(|r| picked.contains(&r.name))
+        .collect()
+    };
+    add_dirs.extend(roles.iter().map(|r| PathBuf::from(&r.path)));
+    let role_plugins = crate::adapters::driven::harness::claude_settings(
+        &crate::adapters::driven::store::agents::AgentProfile {
+            no_op: false,
+            ..profile.clone()
+        },
+        &roles,
+    )
+    .and_then(|s| s.get("enabledPlugins").cloned())
+    .unwrap_or(Value::Null);
+    Some(scan_with(
+        &config,
+        cwd.as_deref(),
+        &add_dirs,
+        !profile.no_op,
+        &role_plugins,
+    ))
 }
 
 /// 세 출처를 훑어 이름 순으로 낸다. 같은 이름은 먼저 찾은 것(사용자 → 프로젝트 → 플러그인)만 둔다.
+#[cfg(test)]
 pub fn scan(config: &Path, cwd: Option<&Path>, add_dirs: &[PathBuf]) -> Vec<Skill> {
+    scan_with(config, cwd, add_dirs, true, &Value::Null)
+}
+
+/// [`scan`] 의 출처를 고른다 — `user` 가 거짓이면 사용자 스킬과 user 설정의 `enabledPlugins` 를 빼고,
+/// `extra_plugins`(`enabledPlugins` 꼴)가 켠 플러그인을 더한다.
+pub fn scan_with(
+    config: &Path,
+    cwd: Option<&Path>,
+    add_dirs: &[PathBuf],
+    user: bool,
+    extra_plugins: &Value,
+) -> Vec<Skill> {
     let mut counts = Counts::default();
     let mut found = Vec::new();
-    collect(&config.join("skills"), None, &mut found, &mut counts);
+    if user {
+        collect(&config.join("skills"), None, &mut found, &mut counts);
+    }
     if let Some(cwd) = cwd {
         for dir in cwd.ancestors() {
             collect(&dir.join(".claude/skills"), None, &mut found, &mut counts);
@@ -207,7 +262,7 @@ pub fn scan(config: &Path, cwd: Option<&Path>, add_dirs: &[PathBuf]) -> Vec<Skil
     for dir in add_dirs {
         collect(&dir.join(".claude/skills"), None, &mut found, &mut counts);
     }
-    for (plugin, root) in enabled_plugins(config, cwd) {
+    for (plugin, root) in enabled_plugins(config, cwd, user, extra_plugins) {
         collect(&root.join("skills"), Some(&plugin), &mut found, &mut counts);
     }
     let mut seen = BTreeSet::new();
@@ -276,16 +331,31 @@ fn collect(dir: &Path, plugin: Option<&str>, out: &mut Vec<Skill>, counts: &mut 
 }
 
 /// 켜진 플러그인의 (이름, 설치 폴더). 프로젝트 범위로 설치한 것은 그 프로젝트 안에서만 켠다.
-fn enabled_plugins(config: &Path, cwd: Option<&Path>) -> Vec<(String, PathBuf)> {
+fn enabled_plugins(
+    config: &Path,
+    cwd: Option<&Path>,
+    user: bool,
+    extra: &Value,
+) -> Vec<(String, PathBuf)> {
     let read = |p: PathBuf| -> Option<Value> {
         serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()
     };
     let Some(installed) = read(config.join("plugins/installed_plugins.json")) else {
         return Vec::new();
     };
-    let enabled = read(config.join("settings.json"))
-        .and_then(|s| s.get("enabledPlugins").cloned())
-        .unwrap_or(Value::Null);
+    let mut enabled = if user {
+        read(config.join("settings.json"))
+            .and_then(|s| s.get("enabledPlugins").cloned())
+            .unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
+    if extra.is_object() {
+        if !enabled.is_object() {
+            enabled = Value::Object(serde_json::Map::new());
+        }
+        crate::adapters::driven::harness::merge(&mut enabled, extra);
+    }
     let Some(plugins) = installed.get("plugins").and_then(Value::as_object) else {
         tracing::warn!("[agent_session] installed_plugins.json 에 plugins 가 없다");
         return Vec::new();
@@ -485,6 +555,44 @@ mod tests {
         assert_eq!(got.len(), 6, "개수: {got:?}");
         let one = got.iter().find(|s| s.name == "user-one").expect("user-one");
         assert_eq!(one.description, "first");
+    }
+
+    /// 인증 전용이면 사용자 스킬과 user 설정이 켠 플러그인을 빼고, 역할 설정이 켠 플러그인만 더한다.
+    #[test]
+    fn a_no_op_scan_skips_user_sources_and_takes_role_plugins() {
+        let root = tmp("noop");
+        let config = root.0.join("config");
+        skill(&config.join("skills"), "u", "---\nname: user\n---\n");
+        let a = root.0.join("plug-a");
+        skill(&a.join("skills"), "s", "---\nname: a\n---\n");
+        let b = root.0.join("plug-b");
+        skill(&b.join("skills"), "s", "---\nname: b\n---\n");
+        std::fs::create_dir_all(config.join("plugins")).expect("plugins");
+        std::fs::write(
+            config.join("plugins/installed_plugins.json"),
+            serde_json::json!({ "version": 2, "plugins": {
+                "pa@m": [{ "scope": "user", "installPath": a }],
+                "pb@m": [{ "scope": "user", "installPath": b }],
+            }})
+            .to_string(),
+        )
+        .expect("installed");
+        std::fs::write(
+            config.join("settings.json"),
+            r#"{"enabledPlugins":{"pa@m":true}}"#,
+        )
+        .expect("settings");
+        let role = root.0.join("role");
+        skill(
+            &role.join(".claude/skills"),
+            "r",
+            "---\nname: role-skill\n---\n",
+        );
+        let extra = serde_json::json!({"pb@m": true});
+        let got = scan_with(&config, None, std::slice::from_ref(&role), false, &extra);
+        assert_eq!(names(&got), vec!["pb:b", "role-skill"]);
+        let full = scan_with(&config, None, std::slice::from_ref(&role), true, &extra);
+        assert_eq!(names(&full), vec!["pa:a", "pb:b", "role-skill", "user"]);
     }
 
     /// 자식을 띄울 때처럼 세션 `cwd` 가 없으면 프로필 `cwd` 를 쓰고, 추가 폴더는 세션 것과 프로필 것을 다 본다.

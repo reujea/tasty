@@ -1,4 +1,4 @@
-//! 자식 프로세스의 환경 — 물려받은 것 중 뺄 것, 역할 지침, 프로필 `env`.
+//! 자식 프로세스의 환경 — 물려받은 것 중 뺄 것, 역할 지침, 인증 전용 프로필의 인증 env, 프로필 `env`.
 
 use std::ffi::OsStr;
 use std::process::Command;
@@ -43,7 +43,7 @@ pub(super) fn stripped_env(key: &str, value: &OsStr) -> bool {
                 .is_some_and(|v| AI_AGENT_CLAUDE_VALUES.iter().any(|p| v.starts_with(p))))
 }
 
-/// 자식 환경을 채운다 — 뺄 것을 빼고, 프로필 `env` 를 얹는다.
+/// 자식 환경을 채운다 — 뺄 것을 빼고, 인증 전용이면 설정 폴더의 인증 env 를, 끝으로 프로필 `env` 를 얹는다.
 pub(super) fn apply(cmd: &mut Command, profile: &AgentProfile, has_roles: bool) {
     for (k, v) in std::env::vars_os() {
         if k.to_str().is_some_and(|k| stripped_env(k, &v)) {
@@ -56,6 +56,7 @@ pub(super) fn apply(cmd: &mut Command, profile: &AgentProfile, has_roles: bool) 
             "1",
         );
     }
+    cmd.envs(crate::adapters::driven::harness::auth_env(profile));
     cmd.envs(&profile.env);
 }
 

@@ -262,7 +262,7 @@ fn profile_option_label(p: &crate::adapters::driven::store::agents::AgentProfile
         Some(m) => m.to_string(),
         None => crate::domain::i18n::t("sup.form.profile_model_default"),
     };
-    format!("{}({}/{})", p.name, p.kind, model)
+    format!("{}({}/{})", p.label(), p.kind, model)
 }
 
 /// 명부가 있으면 고치는 곳을 알리고, 없으면 지금 도는 세션의 agent 를 단추로 놓는다.
