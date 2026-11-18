@@ -214,7 +214,7 @@ roles_prev = "Previous page"
 roles_next = "Next page"
 per_page = "Per page"
 profile_label = "Profile"
-profile_model_default = "default"
+profile_model_default = "default model"
 cwd_default_note = "Left empty, the agent's default is used."
 [sup.note]
 coordinate_kept = "The coordinate is kept — the next tell revives it"
@@ -575,6 +575,8 @@ delete = "Delete"
 role_new = "New role"
 role_path = "Folder"
 role_path_hint = "Choose a folder that has a CLAUDE.md (guidance)."
+role_type_none = "Not set"
+role_type_hint = "Display only — shown as a label in the Connect tab role table. The role can still be picked with a profile of any type. Adding the same name again changes its folder and type."
 add = "Add"
 scan_title = "Import"
 scan_label = "Parent folder"
@@ -598,7 +600,7 @@ failed = "Failed: {}"
 description = "List role folders. A role is a folder with a CLAUDE.md or a claude or pi harness folder; pick several when starting a session and their guidance and that agent type's harness settings are added (claude: --add-dir and the harness folder's role-settings.json merged into --settings, pi: system prompt and the harness folder's skills, extensions and prompts)."
 
 [sup.cli.sub.role-add]
-description = "Register a role folder under a name, or point an existing name at another folder."
+description = "Register a role folder under a name, or point an existing name at another folder. --agent-type sets the label shown in the role table."
 
 [sup.cli.sub.role-scan]
 description = "Register every subfolder that holds a CLAUDE.md or a claude or pi harness folder as a role named after the folder."
@@ -614,6 +616,9 @@ help = "Role name (letters, digits, - _ .)"
 
 [sup.cli.arg.role_add_args.path]
 help = "Role folder (must exist)"
+
+[sup.cli.arg.role_add_args.agent_type]
+help = "Agent type shown as a label on the role (claude or pi; none clears it). Display only — the role can still be picked for any profile. Left as is when omitted."
 
 [sup.cli.arg.role_scan_args.path]
 help = "Folder whose subfolders are roles"

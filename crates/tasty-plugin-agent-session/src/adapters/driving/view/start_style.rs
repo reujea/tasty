@@ -69,6 +69,7 @@ pub(super) const CSS: &str = r#"<style>
  .rolebox>h2{margin-top:0}
  .rolebox .tools{margin-top:0}
  .rolebox .noguide{color:var(--muted);font-size:var(--fs-sm)}
+ .rolebox .rtype{display:inline-block;padding:0 6px;border:1px solid var(--accent);border-radius:var(--radius);color:var(--accent);font-size:var(--fs-sm);line-height:1.5}
  #rpick tbody tr{cursor:pointer}
  .pager{display:flex;gap:var(--s2);align-items:center;justify-content:flex-end;margin-top:var(--s2)}
  .pager .perpage{color:var(--muted);font-size:var(--fs-sm);white-space:nowrap}

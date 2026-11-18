@@ -19,6 +19,8 @@
 
 ### Added
 
+- **에이전트 세션 역할에 에이전트 타입을 더했다.** 역할 관리 탭의 새 역할 폼에 에이전트 종류(지정 안 함 · claude · pi)를 고르고, 역할 표에 종류 칸과 편집 단추(폼을 그 행 값으로 채운다)를 두었다. 연결 탭 역할 표는 타입을 정한 역할 이름 뒤에 라벨을 붙이고, 폴더에서 찾은 회색 하네스 꼬리표는 싣지 않는다. 표시만 하며 다른 종류의 프로필로도 고를 수 있다. 명부 `roles.json` 의 `agent_type` · CLI `role-add --agent-type claude|pi|none`(빼면 그대로) · IPC `agent_session.role_add` 의 `agent_type` · `role-list` 답의 `agent_type`. 다시 가져오기(`role-scan`)는 정한 타입을 두고 바꾸지 않는다.
+
 - **에이전트 세션에 유령 세션 정리를 더했다.** 기록은 재개할 대화가 있다고 하는데 그 대화 파일이 프로필 폴더에 없는 세션을 찾는다. CLI `tasty agent-session prune` · IPC `agent_session.prune` 은 기본이 미리보기(`orphans` · `undetermined` · `linked`)이고, `--yes`(`apply: true`)면 지운다. 실행 중 · 판정 못 한 세션과 탭에 열린 세션은 지우지 않는다. 시작 화면 세션 목록의 **유령 정리** 단추는 미리보기를 보인 뒤 확인을 받아 지운다. — [에이전트 세션](docs/surfaces/agent-session/index.md#ipccli)
 - **에이전트 세션에 인증 전용 프로필과 하네스별 역할 설정을 더했다.** 프로필 칸 `no_op: true` 는 설정 폴더의 로그인만 쓰고 hook · 스킬 · 플러그인 · `CLAUDE.md` 를 끈다(claude: `--setting-sources project,local`, 설정 폴더 `settings.json` 의 인증 env 는 띄울 때 옮긴다 · pi: `--no-extensions --no-skills --no-prompt-templates`). 시작 화면은 `[no-op] <이름>` 으로 보인다. 역할 폴더는 `CLAUDE.md` 없이 claude · pi 하네스 폴더만 가져도 되고, claude 하네스 폴더의 `role-settings.json`(hooks · `enabledPlugins` · `env` · `permissions`)은 프로필 `settings` 와 합쳐 `--settings` 로, pi 하네스 폴더의 `skills` · `extensions` · `prompts` 는 `--skill` · `-e` · `--prompt-template` 로 넘긴다. 역할 표는 하네스 종류 꼬리표를 보이고, `/` 목록의 스킬은 고른 역할 폴더도 훑는다. — [에이전트 세션](docs/surfaces/agent-session/index.md)
 - **플러그인 설정 페이지의 스위치 · 묶음 머리 아래에 설명을 두고, 글 칸을 고칠 수 있게 했다.** 매니페스트 `toggle` · `group` 의 `caption_key` 가 행 아래 설명을 그리고, `text` 의 `editable = true` 는 여러 줄 입력으로 그려 고친 글을 `storage_key` 에 저장한다(비우면 기본 글). — [플러그인 개발](docs/dev-guide/plugin-development.md#설정-페이지)
@@ -43,6 +45,7 @@
 
 ### Changed
 
+- **에이전트 세션 연결 탭 프로필 항목에서 모델을 안 정한 프로필은 모델 자리에 "기본 모델" 을 보인다**(전에는 "기본").
 - **에이전트 세션 시작 화면의 표를 쪽으로 나누고 연결 탭을 다시 적었다.** 세션 · 프로필 · 역할 표마다 한 쪽 행 수(5 · 10 · 20 · 50, 기본 10)와 쪽 넘김이 생겼고, 고른 행 수는 표마다 남아 화면을 다시 그려도 유지된다. **에이전트 관리** 탭은 **프로필 관리** 로 이름이 바뀌고 표 머리가 이름 · 에이전트 종류 · 실행 명령 · 기본 작업 폴더 · 기본 모델 · 환경변수 여섯으로 갈라졌다. 역할 관리 표의 지침 칸은 **설명**(그 역할 `CLAUDE.md` 의 첫 줄)이 됐다. 연결 탭에서는 에이전트 칸이 **프로필** 이 되고 항목 글이 `이름(종류/기본 모델)`(모델을 안 정했으면 "기본") 로, 작업 폴더 · 모델 칸에 기본값 설명이 붙었으며, 역할 표는 한 쪽 8행으로 고정돼 모자란 줄을 빈 행으로 채운다. 작업 폴더에 값을 넣으면 아래 세션 목록이 그 폴더로 걸러진다. — [agent-session](docs/surfaces/agent-session/index.md)
 
 - **에이전트 세션 설정 페이지를 다시 짜고 사용 한도 현행화 · API 트래픽 조절을 없앴다.** 묶음은 대화 기록 보관 → 컨텍스트 비용 자동 관리 → 메모리 절약 → 기타 순서다. 컨텍스트 묶음의 두 현행화는 이름을 **작업 중 현행화 (권장: 켬)** · **세션 캐시 현행화 (권장: 켬)**(예전 유휴 현행화)로, 기준 칸은 **유효 임계값** 으로 바꿨고 저장 키 · 토큰 단위는 그대로다. 유휴 세션 프로세스 회수와 메모리 절약(가려진 탭의 화면 내리기)은 메모리 절약 묶음의 **세션 최적화 (권장: 켬)** 스위치 하나로 합쳤다 — 저장 키는 `release_hidden_webview`, 기본 켬이고 예전 `idle_reclaim` 값은 읽지 않는다. 그래서 예전에 메모리 절약을 켰다 끈(`release_hidden_webview = false`) 설정은 유휴 회수도 꺼지고, 유휴 회수만 끈 설정은 회수와 화면 내리기가 다시 켜진다. 프롬프트 캐시 재작성 알림은 기타 묶음으로 옮겼다. 설명은 장전 → 실행 순서 · 1회 수행 · 권장 설정을 한 줄에 한 문장으로 적고, 설정 창은 플러그인 설명의 `- ` 줄을 목록(•)으로, `  - ` 줄을 하위 목록(–)으로 내어쓰기해 그린다(목록 줄이 없는 설명은 그대로). 사용 한도 현행화(`limit_sync_on` · `limit_sync_percent`)와 API 트래픽 조절(`traffic_on` · `traffic_up_kbps` · `traffic_down_kbps` · CLI `tasty agent-session traffic` · IPC `agent_session.traffic` · 권한 `network`)은 없앴다. — [에이전트 세션](docs/surfaces/agent-session/index.md#설정)

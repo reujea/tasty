@@ -746,12 +746,21 @@ pub(crate) fn handle_role_list() -> Result<Value, IpcMethodError> {
     Ok(json!({ "file": file.display().to_string(), "roles": roles }))
 }
 
-/// 역할 폴더를 더하거나 바꾼다.
+/// 역할 폴더를 더하거나 바꾼다. `agent_type` 이 없으면 있는 값을 두고, 빈 값 · `none` 은 지운다.
 pub(crate) fn handle_role_add(params: &Value) -> Result<Value, IpcMethodError> {
+    use crate::adapters::driven::store::roles::{self, TypeEdit};
     let name = profile_name(params)?;
     let path = arg(params, "path", "sup.role.need_path")?;
-    let r = crate::adapters::driven::store::roles::add(&roles_file()?, name, path)
-        .map_err(IpcMethodError::new)?;
+    let edit = match params
+        .get("agent_type")
+        .and_then(Value::as_str)
+        .map(str::trim)
+    {
+        None => TypeEdit::Keep,
+        Some("" | "none") => TypeEdit::Set(None),
+        Some(k) => TypeEdit::Set(Some(k)),
+    };
+    let r = roles::add(&roles_file()?, name, path, edit).map_err(IpcMethodError::new)?;
     Ok(json!({ "added": r.to_json() }))
 }
 

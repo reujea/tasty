@@ -1469,6 +1469,7 @@ mod tests {
         let role = roles::Role {
             name: "hooks".into(),
             path: root.display().to_string(),
+            agent_type: None,
         };
         let profile = agents::AgentProfile {
             name: "no-op-cc".into(),
@@ -1751,8 +1752,13 @@ done
         std::fs::create_dir_all(&role).unwrap();
         std::fs::write(role.join("CLAUDE.md"), "# builder").unwrap();
         let roles_file = dir.join("roles.json");
-        crate::adapters::driven::store::roles::add(&roles_file, "builder", role.to_str().unwrap())
-            .unwrap();
+        crate::adapters::driven::store::roles::add(
+            &roles_file,
+            "builder",
+            role.to_str().unwrap(),
+            crate::adapters::driven::store::roles::TypeEdit::Keep,
+        )
+        .unwrap();
         let mut reg = Registry::at(Some(dir.join("sessions.json")), Some(profiles));
         reg.roles_file = Some(roles_file);
         (Box::leak(Box::new(reg)), dir)

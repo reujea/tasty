@@ -62,6 +62,8 @@ pub enum Action {
     AddRole {
         name: String,
         path: String,
+        /// 에이전트 타입 칸 — `None` 은 칸이 없었다(있는 값을 둔다), `Some("")` 은 지정 안 함.
+        agent_type: Option<String>,
     },
     ScanRoles(String),
     DeleteRole(String),
@@ -143,6 +145,11 @@ pub fn parse(url: &str) -> Option<Action> {
         return Some(Action::AddRole {
             name: get("rn")?,
             path: get("rp")?,
+            // 빈 값도 뜻이 있다(지정 안 함) — `get` 은 빈 값을 버리므로 칸이 있는지 따로 본다.
+            agent_type: fields
+                .iter()
+                .find_map(|kv| kv.strip_prefix("rt="))
+                .map(|v| percent_decode(v).trim().to_string()),
         });
     }
     if has_mark(&fields, ROLE_SCAN) {
@@ -220,8 +227,17 @@ pub fn apply(action: &Action, profiles_dir: &Path, roles_file: &Path) -> Result<
             agents::remove(profiles_dir, name)?;
             Ok(t1("sup.manage.removed", name))
         }
-        Action::AddRole { name, path } => {
-            roles::add(roles_file, name, path)?;
+        Action::AddRole {
+            name,
+            path,
+            agent_type,
+        } => {
+            let edit = match agent_type.as_deref() {
+                None => roles::TypeEdit::Keep,
+                Some("") => roles::TypeEdit::Set(None),
+                Some(k) => roles::TypeEdit::Set(Some(k)),
+            };
+            roles::add(roles_file, name, path, edit)?;
             Ok(t1("sup.manage.role_added", name))
         }
         Action::ScanRoles(path) => {
@@ -339,7 +355,26 @@ mod tests {
             parse("about:blank#rn=b&rp=%2Fr%2Fb&agent-role-add=1"),
             Some(Action::AddRole {
                 name: "b".into(),
-                path: "/r/b".into()
+                path: "/r/b".into(),
+                agent_type: None,
+            }),
+            "타입 칸이 없으면 있는 값을 둔다"
+        );
+        assert_eq!(
+            parse("about:blank#rn=b&rp=%2Fr%2Fb&rt=&agent-role-add=1"),
+            Some(Action::AddRole {
+                name: "b".into(),
+                path: "/r/b".into(),
+                agent_type: Some(String::new()),
+            }),
+            "빈 타입 칸은 지정 안 함이다"
+        );
+        assert_eq!(
+            parse("about:blank#rn=b&rp=%2Fr%2Fb&rt=pi&agent-role-add=1"),
+            Some(Action::AddRole {
+                name: "b".into(),
+                path: "/r/b".into(),
+                agent_type: Some("pi".into()),
             })
         );
         assert_eq!(
@@ -431,6 +466,7 @@ mod tests {
             &[Role {
                 name: "b".into(),
                 path: "/r/b".into(),
+                agent_type: None,
             }],
             None,
             None,
@@ -454,6 +490,7 @@ mod tests {
         let roles = vec![Role {
             name: "builder".into(),
             path: "/r/builder".into(),
+            agent_type: None,
         }];
         let a = render_agents(&[AgentProfile::default_claude()], None, None);
         let r = render_roles(&roles, None, None, None);
@@ -485,6 +522,7 @@ mod tests {
         let roles = [Role {
             name: "Builder".into(),
             path: "/w/Roles/builder".into(),
+            agent_type: None,
         }];
         let p = role_table(&roles);
         assert!(p.contains(r#"<table class="tbl" id="rpick""#), "{p}");
@@ -517,6 +555,68 @@ mod tests {
     }
 
     /// 역할이 없어도 연결 탭에 역할 칸이 있다 — 회색 안내와 역할 관리 탭으로 가는 단추.
+    /// 연결 탭은 정한 타입만 라벨로 싣고 폴더의 하네스 꼬리표는 싣지 않는다. 역할 관리 표는 둘 다 —
+    /// 타입 칸과, 폼을 그 행 값으로 채우는 편집 단추.
+    #[test]
+    fn a_role_type_is_a_label_in_the_picker_and_a_column_in_the_roles_tab() {
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let d = std::env::temp_dir().join(format!("as-role-type-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(d.join(roles::CLAUDE_DIR)).unwrap();
+        let roles = [
+            Role {
+                name: "typed".into(),
+                path: d.display().to_string(),
+                agent_type: Some("pi".into()),
+            },
+            Role {
+                name: "plain".into(),
+                path: d.display().to_string(),
+                agent_type: None,
+            },
+        ];
+        let p = role_table(&roles);
+        assert_eq!(p.matches(r#"class="rtype""#).count(), 1, "{p}");
+        assert!(p.contains(r#"typed <span class="rtype">pi</span>"#), "{p}");
+        assert!(
+            !p.contains(r#"<span class="noguide">claude</span>"#),
+            "연결 탭에 하네스 꼬리표가 남았다: {p}"
+        );
+        let r = render_roles(&roles, None, None, None);
+        assert!(
+            r.contains(r#"<span class="noguide">claude</span>"#),
+            "역할 관리 표는 하네스 꼬리표를 둔다: {r}"
+        );
+        assert!(
+            r.contains(r#"data-name="typed""#) && r.contains(r#"data-type="pi""#),
+            "{r}"
+        );
+        assert!(
+            r.contains(r#"data-name="plain""#) && r.contains(r#"data-type="""#),
+            "{r}"
+        );
+        assert!(
+            r.contains(r#"<select id="rt" name="rt"><option value="">"#),
+            "타입 칸의 첫 항목이 지정 안 함이 아니다: {r}"
+        );
+        for k in ["claude", "pi"] {
+            assert!(
+                r.contains(&format!(r#"<option value="{k}">{k}</option>"#)),
+                "{k}"
+            );
+        }
+        assert!(
+            FORM_SCRIPT.contains(".rg-edit"),
+            "편집 단추를 받는 스크립트가 없다"
+        );
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "임시 폴더 치우기 — 실패해도 시험 판정에 영향이 없다"
+        )]
+        // 치우기만 한다. 실패해도 시험 결과와 무관하다 — 다음 실행은 다른 자리를 쓴다.
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn the_role_picker_shows_a_way_to_the_roles_tab_when_empty() {
         let p = role_table(&[]);

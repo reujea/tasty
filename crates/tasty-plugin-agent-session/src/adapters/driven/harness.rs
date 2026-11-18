@@ -187,6 +187,7 @@ mod tests {
         Role {
             name: name.into(),
             path: root.display().to_string(),
+            agent_type: None,
         }
     }
 
@@ -262,6 +263,7 @@ mod tests {
         let r = Role {
             name: "r".into(),
             path: root.display().to_string(),
+            agent_type: None,
         };
         let args = pi_role_args(&[r]).join(" ");
         let base = root.join(".pi").display().to_string();

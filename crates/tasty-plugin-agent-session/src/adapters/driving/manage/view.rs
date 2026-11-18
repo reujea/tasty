@@ -12,7 +12,9 @@ use crate::domain::i18n::t;
 
 /// 연결 탭의 역할 표 — 시작 폼 옆에 늘 그린다. 명부가 비면 회색 안내와 역할 관리 탭으로 가는 단추를 둔다.
 ///
-/// 칸은 고르기 · 이름 · 경로다. 검색과 쪽 넘김은 **클라이언트**가 한다([`ROLE_SCRIPT`]) — 서버 왕복이 곧
+/// 칸은 고르기 · 이름 · 경로다. 에이전트 타입을 정한 역할은 이름 뒤에 라벨([`type_label`])이 붙는다 —
+/// 폴더에서 찾은 하네스 꼬리표는 여기 싣지 않는다(역할 관리 표에만, 사용자 결정 2026-11-18).
+/// 검색과 쪽 넘김은 **클라이언트**가 한다([`ROLE_SCRIPT`]) — 서버 왕복이 곧
 /// 문서 재적재라 깜빡인다. 행은 숨기기만 하므로 다른 쪽에서 고른 체크 칸도 제출에 실린다.
 pub fn role_table(roles: &[Role]) -> String {
     let head = format!(
@@ -47,10 +49,10 @@ pub fn role_table(roles: &[Role]) -> String {
                 String::new()
             };
             format!(
-                r##"<tr data-k="{key}"><td class="pickcol"><input type="checkbox" name="r" value="{name}" aria-label="{name}"></td><td>{name}{harness}{missing}</td><td class="mono">{path}</td></tr>"##,
+                r##"<tr data-k="{key}"><td class="pickcol"><input type="checkbox" name="r" value="{name}" aria-label="{name}"></td><td>{name}{label}{missing}</td><td class="mono">{path}</td></tr>"##,
                 key = escape(&format!("{} {}", r.name, r.path).to_lowercase()),
                 name = escape(&r.name),
-                harness = harness_tags(r),
+                label = type_label(r),
                 path = table::path(Some(&r.path)),
             )
         })
@@ -93,6 +95,14 @@ fn harness_tags(r: &Role) -> String {
         .iter()
         .map(|k| format!(r##" <span class="noguide">{k}</span>"##))
         .collect()
+}
+
+/// 역할에 정한 에이전트 타입 — 이름 뒤 테두리 라벨. 지정 안 함이면 아무것도 없다.
+fn type_label(r: &Role) -> String {
+    r.agent_type
+        .as_deref()
+        .map(|k| format!(r##" <span class="rtype">{}</span>"##, escape(k)))
+        .unwrap_or_default()
 }
 
 /// 연결 탭 역할 표의 한 쪽 행 수 — **8행 고정**이다(docs `index.md` 연결 탭).
@@ -297,11 +307,16 @@ pub fn render_roles(
                 Some(s) => format!(r#"<span title="{s}">{s}</span>"#, s = escape(&s)),
                 None => table::nil(),
             };
+            let kind = r.agent_type.as_deref().unwrap_or_default();
             format!(
-                r##"<tr><td title="{name}">{name}{harness}</td><td class="mono">{path}</td><td>{about}</td><td class="acts"><a class="btn danger del" href="#rd={name}&amp;{ROLE_DELETE}=1">{delete}</a></td></tr>"##,
+                r##"<tr><td title="{name}">{name}{harness}</td><td>{kind_cell}</td><td class="mono">{path}</td><td>{about}</td><td class="acts"><button type="button" class="btn rg-edit" data-name="{name}" data-path="{raw_path}" data-type="{kind}">{edit}</button><a class="btn danger del" href="#rd={name}&amp;{ROLE_DELETE}=1">{delete}</a></td></tr>"##,
                 name = escape(&r.name),
                 harness = harness_tags(r),
+                kind_cell = if kind.is_empty() { table::nil() } else { escape(kind) },
+                kind = escape(kind),
                 path = table::path(Some(&r.path)),
+                raw_path = escape(&r.path),
+                edit = escape(&t("sup.manage.edit")),
                 delete = escape(&t("sup.manage.delete")),
             )
         })
@@ -314,9 +329,10 @@ pub fn render_roles(
     } else {
         let cols = [
             Col::new(&t("sup.manage.name"), "", "160px"),
+            Col::new(&t("sup.manage.agent_type"), "", "120px"),
             Col::new(&t("sup.manage.role_path"), "", "240px"),
             Col::new(&t("sup.manage.about"), "", ""),
-            Col::raw(String::new(), "acts", "72px"),
+            Col::raw(String::new(), "acts", "112px"),
         ];
         format!(
             "{}{}",
@@ -325,12 +341,17 @@ pub fn render_roles(
         )
     };
     let restore = restore(note, Tab::Roles);
+    let types: String = agents::AGENT_TYPES
+        .iter()
+        .map(|k| format!(r##"<option value="{k}">{k}</option>"##))
+        .collect();
     format!(
         r##"{note}
 <h2>{add_title}</h2>
 <form class="mg fgrid" id="rform" method="get" action="#"{restore}>
  <label for="rn">{name}</label><div class="ctl"><input id="rn" name="rn" autocomplete="off" required></div>
  <label for="rp">{path}</label><div class="ctl">{path_input}<p class="help">{path_hint}</p></div>
+ <label for="rt">{kind}</label><div class="ctl"><select id="rt" name="rt"><option value="">{kind_none}</option>{types}</select><p class="help">{kind_hint}</p></div>
  <input type="hidden" name="{ROLE_ADD}" value="1">
  <div class="factions"><button type="submit" class="primary">{add}</button></div>
 </form>
@@ -348,6 +369,9 @@ pub fn render_roles(
         path = escape(&t("sup.manage.role_path")),
         path_input = folder_input("rp", "rform", PickField::RolePath, picked_path),
         path_hint = escape(&t("sup.manage.role_path_hint")),
+        kind = escape(&t("sup.manage.agent_type")),
+        kind_none = escape(&t("sup.manage.role_type_none")),
+        kind_hint = escape(&t("sup.manage.role_type_hint")),
         add = escape(&t("sup.manage.add")),
         scan_title = escape(&t("sup.manage.scan_title")),
         scan_label = escape(&t("sup.manage.scan_label")),
@@ -358,7 +382,8 @@ pub fn render_roles(
     )
 }
 
-/// 관리 폼 스크립트 — 편집 모드 · Esc 취소 · 제출 가로채기 · 입력 보존.
+/// 관리 폼 스크립트 — 편집 모드 · Esc 취소 · 제출 가로채기 · 입력 보존. 역할 표의 편집(`.rg-edit`)은
+/// 새 역할 폼을 그 행 값으로 채운다 — 같은 이름으로 다시 더하면 바뀐다.
 ///
 /// 폴더 선택과 실패한 제출은 문서를 다시 그리므로 친 값이 사라진다. 그래서 떠나기 직전 폼 값을
 /// `sessionStorage` 에 두고, 다시 그린 문서가 피커 값(`data-picked`)을 실었거나 실패를 알리면
@@ -384,6 +409,12 @@ document.addEventListener('click',function(e){
   pf.reset(); $('pn').value=nm; fill(p); mode(true);
   pf.scrollIntoView({block:'nearest'});
   var f=$('pc'); if(f)f.focus();
+});
+document.addEventListener('click',function(e){
+  var b=e.target&&e.target.closest&&e.target.closest('.rg-edit'), rf=$('rform'); if(!b||!rf)return;
+  e.preventDefault();
+  $('rn').value=b.getAttribute('data-name'); $('rp').value=b.getAttribute('data-path'); $('rt').value=b.getAttribute('data-type');
+  rf.scrollIntoView({block:'nearest'}); $('rt').focus();
 });
 var cc=$('pcancel'); if(cc)cc.addEventListener('click',cancel);
 if(pf)pf.addEventListener('keydown',function(e){

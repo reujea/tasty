@@ -1152,6 +1152,7 @@ fn the_role_table_sits_beside_the_start_form() {
     let roles = [crate::adapters::driven::store::roles::Role {
         name: "builder".into(),
         path: "/w/builder".into(),
+        agent_type: None,
     }];
     let h = start_form::render_start_with(
         &Default::default(),
@@ -1221,6 +1222,7 @@ fn every_table_shares_the_same_pager() {
     let roles = vec![crate::adapters::driven::store::roles::Role {
         name: "builder".into(),
         path: "/w/builder".into(),
+        agent_type: None,
     }];
     let h = start_form::render_start_with(
         &Default::default(),
@@ -1319,10 +1321,12 @@ fn the_roles_table_shows_name_path_and_a_description() {
         crate::adapters::driven::store::roles::Role {
             name: "builder".into(),
             path: d.display().to_string(),
+            agent_type: None,
         },
         crate::adapters::driven::store::roles::Role {
             name: "empty".into(),
             path: "/nowhere/at/all".into(),
+            agent_type: None,
         },
     ];
     let h = crate::adapters::driving::manage::render_roles(&roles, None, None, None);
@@ -1464,6 +1468,7 @@ fn the_role_picker_keeps_eight_rows_a_page() {
         .map(|i| crate::adapters::driven::store::roles::Role {
             name: format!("r{i}"),
             path: format!("/w/r{i}"),
+            agent_type: None,
         })
         .collect();
     let h = crate::adapters::driving::manage::role_table(&roles);

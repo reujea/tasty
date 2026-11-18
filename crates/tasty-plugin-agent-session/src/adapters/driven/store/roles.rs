@@ -4,8 +4,11 @@
 //! 한 파일이고 이름 → 경로를 적는다.
 //!
 //! ```json
-//! { "roles": [ { "name": "builder", "path": "/home/me/roles/builder" } ] }
+//! { "roles": [ { "name": "builder", "path": "/home/me/roles/builder", "agent_type": "claude" } ] }
 //! ```
+//!
+//! `agent_type` 은 고를 수 있는 칸이고(없으면 지정 안 함) **표시만** 한다 — 연결 탭 역할 표의 라벨이다.
+//! 다른 종류의 세션에도 그 역할을 고를 수 있다(사용자 결정 2026-11-18).
 //!
 //! 얹는 법은 agent 종류마다 다르다(`local::build_args`):
 //!
@@ -33,6 +36,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use crate::adapters::driven::store::agents;
+
 /// 역할의 지침 파일 이름.
 pub const GUIDE: &str = "CLAUDE.md";
 
@@ -52,6 +57,17 @@ pub const CLAUDE_ADD_DIR_GUIDE_ENV: &str = "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_C
 pub struct Role {
     pub name: String,
     pub path: String,
+    /// 이 역할을 쓰는 에이전트 종류([`agents::AGENT_TYPES`] 중 하나) — `None` 은 지정 안 함.
+    pub agent_type: Option<String>,
+}
+
+/// 역할을 더할 때 에이전트 타입을 어떻게 할지 — 같은 이름을 다시 더하면 있는 역할을 바꾼다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypeEdit<'a> {
+    /// 있는 값을 둔다(새 역할이면 지정 안 함) — 가져오기 · 타입을 안 준 CLI.
+    Keep,
+    /// 이 값으로 정한다 — `None` 은 지운다.
+    Set(Option<&'a str>),
 }
 
 impl Role {
@@ -59,6 +75,7 @@ impl Role {
         json!({
             "name": self.name,
             "path": self.path,
+            "agent_type": self.agent_type,
             "guide": self.guide().is_some(),
             "harness": self.harness(),
         })
@@ -184,9 +201,11 @@ pub fn load(file: Option<&Path>) -> Vec<Role> {
             Some(Role {
                 name: s("name")?,
                 path: s("path")?,
+                // 모르는 종류는 지정 안 함으로 읽는다 — 손으로 고친 명부 하나로 역할을 잃지 않는다.
+                agent_type: s("agent_type").filter(|k| agents::supported(k)),
             })
         })
-        .filter(|r| crate::adapters::driven::store::agents::valid_name(&r.name))
+        .filter(|r| agents::valid_name(&r.name))
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
@@ -196,7 +215,14 @@ fn store(file: &Path, roles: &[Role]) -> Result<(), String> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    let body = json!({ "roles": roles.iter().map(|r| json!({"name": r.name, "path": r.path})).collect::<Vec<_>>() });
+    let row = |r: &Role| {
+        let mut v = json!({"name": r.name, "path": r.path});
+        if let Some(k) = &r.agent_type {
+            v["agent_type"] = json!(k);
+        }
+        v
+    };
+    let body = json!({ "roles": roles.iter().map(row).collect::<Vec<_>>() });
     let tmp = file.with_extension("json.tmp");
     std::fs::write(&tmp, body.to_string())
         .and_then(|_| std::fs::rename(&tmp, file))
@@ -204,19 +230,31 @@ fn store(file: &Path, roles: &[Role]) -> Result<(), String> {
 }
 
 /// 역할을 더하거나 바꾼다 — 폴더가 실제로 있어야 하고 경로는 절대 경로로 적는다.
-pub fn add(file: &Path, name: &str, path: &str) -> Result<Role, String> {
-    if !crate::adapters::driven::store::agents::valid_name(name) {
+pub fn add(file: &Path, name: &str, path: &str, agent_type: TypeEdit<'_>) -> Result<Role, String> {
+    if !agents::valid_name(name) {
         return Err(crate::domain::i18n::t1("sup.profile.bad_name", name));
     }
     let abs = std::fs::canonicalize(path).map_err(|e| format!("{path}: {e}"))?;
     if !abs.is_dir() {
         return Err(crate::domain::i18n::t1("sup.role.not_dir", path));
     }
+    let mut roles = load(Some(file));
+    let agent_type = match agent_type {
+        TypeEdit::Keep => roles
+            .iter()
+            .find(|r| r.name == name)
+            .and_then(|r| r.agent_type.clone()),
+        TypeEdit::Set(None) => None,
+        TypeEdit::Set(Some(k)) if agents::supported(k) => Some(k.to_string()),
+        TypeEdit::Set(Some(k)) => {
+            return Err(crate::domain::i18n::t1("sup.err.kind_unsupported", k));
+        }
+    };
     let role = Role {
         name: name.to_string(),
         path: abs.display().to_string(),
+        agent_type,
     };
-    let mut roles = load(Some(file));
     roles.retain(|r| r.name != name);
     roles.push(role.clone());
     roles.sort_by(|a, b| a.name.cmp(&b.name));
@@ -239,13 +277,14 @@ pub fn scan(file: &Path, parent: &str) -> Result<Vec<Role>, String> {
         .filter(|p| is_role_dir(p))
         .filter_map(|p| {
             let name = p.file_name()?.to_str()?.to_string();
-            crate::adapters::driven::store::agents::valid_name(&name).then_some((name, p))
+            agents::valid_name(&name).then_some((name, p))
         })
         .collect();
     found.sort();
     let mut added = Vec::new();
     for (name, p) in found {
-        added.push(add(file, &name, &p.display().to_string())?);
+        // 다시 가져와도 정해 둔 타입은 남는다.
+        added.push(add(file, &name, &p.display().to_string(), TypeEdit::Keep)?);
     }
     Ok(added)
 }
@@ -330,8 +369,8 @@ mod tests {
         let file = d.join("roles.json");
         let b = role_dir(&d, "builder", true);
         let t = role_dir(&d, "tester", false);
-        add(&file, "builder", b.to_str().unwrap()).unwrap();
-        add(&file, "tester", t.to_str().unwrap()).unwrap();
+        add(&file, "builder", b.to_str().unwrap(), TypeEdit::Keep).unwrap();
+        add(&file, "tester", t.to_str().unwrap(), TypeEdit::Keep).unwrap();
         let all = load(Some(&file));
         assert_eq!(
             all.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
@@ -353,8 +392,16 @@ mod tests {
     fn a_missing_folder_or_a_bad_name_is_refused() {
         let d = tmp("refuse");
         let file = d.join("roles.json");
-        assert!(add(&file, "x", d.join("absent").to_str().unwrap()).is_err());
-        assert!(add(&file, "../x", d.to_str().unwrap()).is_err());
+        assert!(
+            add(
+                &file,
+                "x",
+                d.join("absent").to_str().unwrap(),
+                TypeEdit::Keep
+            )
+            .is_err()
+        );
+        assert!(add(&file, "../x", d.to_str().unwrap(), TypeEdit::Keep).is_err());
         assert!(load(Some(&file)).is_empty());
     }
 
@@ -369,6 +416,59 @@ mod tests {
             vec!["a".to_string(), "b".to_string()]
         );
         assert!(names_of(&json!({})).is_empty());
+    }
+
+    /// 타입은 정하고 · 두고 · 지운다. 모르는 종류는 거절하고, 다시 가져와도 정한 타입이 남는다.
+    #[test]
+    fn the_agent_type_is_set_kept_cleared_and_survives_a_rescan() {
+        let d = tmp("type");
+        let file = d.join("roles.json");
+        let parent = d.join("tpl");
+        let b = role_dir(&parent, "builder", true);
+        let b = b.to_str().unwrap();
+        let typed = |f: &Path| load(Some(f))[0].agent_type.clone();
+        assert_eq!(
+            add(&file, "builder", b, TypeEdit::Set(Some("pi")))
+                .unwrap()
+                .agent_type
+                .as_deref(),
+            Some("pi")
+        );
+        assert_eq!(typed(&file).as_deref(), Some("pi"), "명부에 적혀야 한다");
+        add(&file, "builder", b, TypeEdit::Keep).unwrap();
+        assert_eq!(
+            typed(&file).as_deref(),
+            Some("pi"),
+            "Keep 은 있는 값을 둔다"
+        );
+        scan(&file, parent.to_str().unwrap()).unwrap();
+        assert_eq!(
+            typed(&file).as_deref(),
+            Some("pi"),
+            "가져오기가 타입을 지웠다"
+        );
+        assert!(add(&file, "builder", b, TypeEdit::Set(Some("codex"))).is_err());
+        assert_eq!(
+            typed(&file).as_deref(),
+            Some("pi"),
+            "거절한 요청이 명부를 바꿨다"
+        );
+        add(&file, "builder", b, TypeEdit::Set(None)).unwrap();
+        assert_eq!(typed(&file), None);
+        assert!(
+            !std::fs::read_to_string(&file)
+                .unwrap()
+                .contains("agent_type"),
+            "지정 안 함은 칸을 적지 않는다"
+        );
+        // 손으로 적은 모르는 종류는 지정 안 함으로 읽고 역할은 남긴다.
+        std::fs::write(
+            &file,
+            format!(r#"{{"roles":[{{"name":"builder","path":"{b}","agent_type":"codex"}}]}}"#),
+        )
+        .unwrap();
+        assert_eq!(load(Some(&file)).len(), 1);
+        assert_eq!(typed(&file), None);
     }
 
     /// 템플릿 폴더 하나로 역할을 한꺼번에 더한다 — 지침도 하네스 폴더도 없는 폴더는 역할이 아니다.
@@ -397,6 +497,7 @@ mod tests {
         let role = Role {
             name: "mix".into(),
             path: root.display().to_string(),
+            agent_type: None,
         };
         assert!(role.harness().is_empty() && role.claude_settings().is_none());
         std::fs::create_dir_all(root.join(CLAUDE_DIR)).unwrap();
