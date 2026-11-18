@@ -48,10 +48,6 @@ pub(crate) const BUILTINS: &[BuiltinSpec] = &[
         crate_dir: "tasty-plugin-markdown",
     },
     BuiltinSpec {
-        id: "com.tasty.mdedit",
-        crate_dir: "tasty-plugin-mdedit",
-    },
-    BuiltinSpec {
         id: "com.tasty.clipboard-viewer",
         crate_dir: "tasty-plugin-clipboard-viewer",
     },
@@ -70,10 +66,6 @@ pub(crate) const BUILTINS: &[BuiltinSpec] = &[
     BuiltinSpec {
         id: "com.tasty.agent-stream",
         crate_dir: "tasty-plugin-agent-stream",
-    },
-    BuiltinSpec {
-        id: "com.tasty.agent-session",
-        crate_dir: "tasty-plugin-agent-session",
     },
 ];
 

@@ -663,60 +663,6 @@ mod tests {
         assert_eq!(text_value(&s, PLUGIN, item), "[[DONE]]");
     }
 
-    /// 번들 agent-session 페이지 — 실제 매니페스트를 호스트 검증으로 읽어 그리는 줄을 본다. 현행화 기능
-    /// 스위치는 묶음 안의 토글이라 꺼도 기준 칸이 남고, 머리 스위치(컨텍스트)만 칸을 숨긴다.
-    #[test]
-    fn the_bundled_agent_session_page_keeps_thresholds_visible_when_a_switch_is_off() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("crates")
-            .join("tasty-plugin-agent-session");
-        let m = tasty_plugin_manifest::Manifest::load(&dir).expect("agent-session manifest");
-        let p = m
-            .contributes
-            .settings_pages
-            .iter()
-            .find(|p| p.id == "agent_session")
-            .expect("agent_session page");
-        let id = |r: &PageRow<'_>| {
-            let (PageRow::Header { decl, .. } | PageRow::Item(decl)) = r;
-            match decl {
-                SettingsItemDecl::FontOverride { id, .. }
-                | SettingsItemDecl::Toggle { id, .. }
-                | SettingsItemDecl::Select { id, .. }
-                | SettingsItemDecl::Number { id, .. }
-                | SettingsItemDecl::Text { id, .. }
-                | SettingsItemDecl::Group { id, .. } => id.clone(),
-            }
-        };
-        let mut s = Settings::default();
-        let on: Vec<String> = page_rows(&s, &m.id, p).iter().map(id).collect();
-        let headers: Vec<String> = page_rows(&s, &m.id, p)
-            .iter()
-            .filter(|r| matches!(r, PageRow::Header { .. }))
-            .map(id)
-            .collect();
-        assert_eq!(headers, ["history", "context", "memory", "etc"]);
-        // 머리 스위치는 컨텍스트 묶음에만 있고 기본 켬이라 페이지의 14 칸이 모두 보인다.
-        assert_eq!(p.items.len(), 14);
-        assert_eq!(on.len(), 14, "{on:?}");
-        for key in [
-            "sync_threshold_on",
-            "idle_sync_on",
-            "release_hidden_webview",
-        ] {
-            s.set_plugin_setting(&m.id, key, PluginSettingValue::Bool(false));
-        }
-        let off: Vec<String> = page_rows(&s, &m.id, p).iter().map(id).collect();
-        assert_eq!(off, on, "기능 스위치를 끄자 칸이 숨었다");
-        s.set_plugin_setting(&m.id, "context_on", PluginSettingValue::Bool(false));
-        let closed: Vec<String> = page_rows(&s, &m.id, p).iter().map(id).collect();
-        assert_eq!(closed.len(), 8, "{closed:?}");
-        assert!(closed.iter().any(|i| i == "context"), "머리는 남는다");
-        assert!(!closed.iter().any(|i| i == "sync_prompt"));
-        s.set_plugin_setting(&m.id, "context_on", PluginSettingValue::Bool(true));
-        assert_eq!(page_rows(&s, &m.id, p).len(), 14);
-    }
-
     /// 고칠 수 있는 글은 저장값을 그대로(빈 값도) 고칠 글로 쓴다 — 지우는 중에 기본 글이 되살아나지 않는다.
     /// 저장값이 없으면 기본 글에서 시작한다. 읽기 전용 글의 규칙(공백뿐이면 기본 글)과 다르다.
     #[test]
