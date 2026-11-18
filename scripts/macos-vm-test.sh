@@ -7,7 +7,8 @@
 # 쓰는 법:
 #   bash scripts/macos-vm-test.sh prepare        # 이미지 → 가상머신 · toolchain 설치 (한 번)
 #   bash scripts/macos-vm-test.sh test [범위]     # 빌드 캐시를 (필요하면) 지우고 작업 트리를 옮겨 시험
-#                                                 (범위: all·unit·gates·gui·windows·pkg)
+#                                                 (범위: all·unit·gates·gui·windows·pkg·lint)
+#                                                 lint = fmt·plugin 버전 가드·clippy · headless = gui 기능을 끈 check·lib 시험 (둘 다 all 에 안 든다)
 #   bash scripts/macos-vm-test.sh shell          # 가상머신에 들어간다 (ssh, exec 길이면 tart exec)
 #   bash scripts/macos-vm-test.sh stop           # 가상머신을 끈다 (디스크·빌드 캐시는 남는다)
 #   bash scripts/macos-vm-test.sh destroy        # 가상머신을 지운다
@@ -515,7 +516,7 @@ step() {
 
 cmd_test() {
     local scope="${1:-all}"
-    case "$scope" in all|unit|gates|gui|windows|pkg) ;; *) die "범위는 all·unit·gates·gui·windows·pkg 중 하나다: $scope" ;; esac
+    case "$scope" in all|unit|gates|gui|windows|pkg|lint|headless) ;; *) die "범위는 all·unit·gates·gui·windows·pkg·lint·headless 중 하나다: $scope" ;; esac
     if [ "$scope" = pkg ] && [ -z "${TASTY_VM_PKG:-}" ]; then
         [ -n "${TASTY_VM_BASE:-}" ] || die "pkg 범위는 TASTY_VM_PKG 나 TASTY_VM_BASE 가 필요하다"
         TASTY_VM_PKG="$(changed_packages "$TASTY_VM_BASE")" || die "TASTY_VM_BASE 와의 분기점을 못 찾는다: $TASTY_VM_BASE"
@@ -562,6 +563,19 @@ cmd_test() {
             local pk=''; for p in $TASTY_VM_PKG; do pk="$pk -p $p"; done
             step pkg "${rf}cargo test --locked --no-fail-fast$pk"
         fi
+    fi
+    if [ "$scope" = lint ]; then
+        # 호스트에서 rustc 를 돌리지 않으려고 둔다 — PR 본문의 fmt·버전 가드·clippy 를 가상머신에서 잰다.
+        # 단계마다 rc 를 따로 남긴다. clippy 는 --keep-going — 한 크레이트의 오류에서 멈추면 나머지를 못 보고 순서에 따라 결과가 달라진다.
+        step lint-fmt 'cargo fmt --all --check'
+        step lint-bump 'cargo build -q -p tasty-doc-guards --bin strip-cfg-test &&
+            TASTY_STRIP_CFG_TEST_BIN="$PWD/target/debug/strip-cfg-test" bash scripts/check-plugin-version-bump.sh --range origin/develop HEAD'
+        step lint-clippy 'cargo clippy --workspace --all-targets --locked --keep-going -- -D warnings'
+    fi
+    if [ "$scope" = headless ]; then
+        # default = ["gui"] 라 보통 빌드는 헤드리스 경로를 컴파일하지 않는다. TASTY_VM_HEADLESS_FILTER 로 lib 시험을 고른다.
+        step headless-check 'cargo check --no-default-features --locked --all-targets'
+        step headless-test "cargo test -p tasty --lib --no-default-features --locked -- ${TASTY_VM_HEADLESS_FILTER:-}"
     fi
     if [ "$scope" = all ] || [ "$scope" = gui ]; then
         # 입력 소스가 영문이어야 키 입력 시험이 산다(tests/gui_tests.rs 머리말).
