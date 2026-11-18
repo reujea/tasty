@@ -10,20 +10,29 @@ fn prof(name: &str) -> crate::adapters::driven::store::agents::AgentProfile {
     }
 }
 
-/// **폼이 세션당 값 둘을 받는다**(모델·이름 · 0.1.56).
+/// **폼이 모델과 권한 모드를 한 줄에 받는다**(`모델 | 권한 모드`, 사용자 지정 2026-11-18).
 ///
-/// 매니페스트는 `preset_fields` 로 이 셋을 처음부터 선언했고 데몬도
-/// 받는데, **이 폼만 안 냈다**. 선언·배선이 있어도 입력칸이 없으면
-/// 사용자에게는 **없는 기능**이다.
+/// 매니페스트는 `preset_fields` 로 이 칸들을 처음부터 선언했고 데몬도
+/// 받는데, **이 폼만 안 냈던** 때가 있다(0.1.56). 선언·배선이 있어도 입력칸이 없으면
+/// 사용자에게는 **없는 기능**이다. 세션 이름 칸은 뺐다 — CLI · 프리셋의 `n` 은 그대로 받는다.
 #[test]
-fn the_start_form_offers_model_and_name() {
+fn the_start_form_offers_model_and_permission_mode_on_one_line() {
     let h = render_start(&[], &[], &[prof("cc")], "", None);
-    for (id, what) in [
-        (r##"<input id="m""##, "모델"),
-        (r##"<input id="n""##, "세션 이름"),
-    ] {
-        assert!(h.contains(id), "{what} 칸이 없다 — 값을 줄 자리가 없다");
-    }
+    let line = h
+        .split_once(r#"<div class="mpm">"#)
+        .and_then(|(_, r)| r.split_once("</div>"))
+        .map(|(l, _)| l)
+        .expect("모델 · 권한 모드 줄이 없다");
+    assert!(
+        line.contains(r##"<input id="m""##),
+        "모델 칸이 없다: {line}"
+    );
+    assert!(
+        line.contains(r##"<select id="pm""##),
+        "권한 모드가 없다: {line}"
+    );
+    assert!(line.find(r#"id="m""#) < line.find(r#"id="pm""#), "{line}");
+    assert!(!h.contains(r##"<input id="n""##), "세션 이름 칸이 남았다");
 }
 
 /// **접은 칸이 눌러 보이는가** — 마크업만으로는 안 보인다.
@@ -99,7 +108,7 @@ fn what_the_form_sends_is_read_back() {
 fn the_submit_script_carries_every_folded_field() {
     let html = render_start(&[], &[], &[], "", None);
     // 제출 핸들러가 읽는 id 목록 — 하나라도 빠지면 그 칸은 죽는다.
-    for id in ["m", "n", "ad"] {
+    for id in ["m", "ad", "pm"] {
         assert!(
             html.contains(&format!("['{id}','{id}']")),
             "제출이 `{id}` 칸을 안 싣는다 — 그리기만 하고 전송은 안 된다"

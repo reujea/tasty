@@ -26,7 +26,7 @@ pub(super) const CSS: &str = r#"<style>
  input,select{height:var(--ctl-h);padding:0 var(--s2)}
  textarea{padding:var(--s1) var(--s2);min-height:72px;resize:vertical;line-height:1.5}
  input,textarea{cursor:text}
- input[type=checkbox]{width:auto;height:auto;margin:0;cursor:pointer}
+ input[type=checkbox],input[type=radio]{width:auto;height:auto;margin:0;cursor:pointer}
  input[readonly]{color:var(--muted);background:var(--bg)}
  input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent)}
  ::placeholder{color:var(--faint);opacity:1}
@@ -70,7 +70,13 @@ pub(super) const CSS: &str = r#"<style>
  .rolebox .tools{margin-top:0}
  .rolebox .noguide{color:var(--muted);font-size:var(--fs-sm)}
  .rolebox .rtype{display:inline-block;padding:0 6px;border:1px solid var(--accent);border-radius:var(--radius);color:var(--accent);font-size:var(--fs-sm);line-height:1.5}
- #rpick tbody tr{cursor:pointer}
+ #rpick tbody tr,#ppick tbody tr{cursor:pointer}
+ .xlabel{display:inline-block;padding:0 6px;border:1px solid var(--warn);border-radius:var(--radius);color:var(--warn);font-size:var(--fs-sm);line-height:1.5}
+ .mpm{display:flex;gap:var(--s2);align-items:center}
+ .mpm>select,.mpm>input{flex:1;min-width:0}
+ .ctl .mpm select+input{margin-top:0}
+ .mpm .sep{color:var(--muted)}
+ .mg input.chk{margin:var(--s1) 0 0}
  .pager{display:flex;gap:var(--s2);align-items:center;justify-content:flex-end;margin-top:var(--s2)}
  .pager .perpage{color:var(--muted);font-size:var(--fs-sm);white-space:nowrap}
  .pager .perpage-sel{width:auto;height:24px;padding:0 var(--s1);font-size:var(--fs-sm)}
@@ -117,7 +123,7 @@ pub(super) const CSS: &str = r#"<style>
  .tbl td.acts .btn+.btn{margin-left:var(--s1)}
  .tbl th.pickcol,.tbl td.pickcol{padding:0;text-align:center}
  .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:var(--s2);vertical-align:middle}
- .run{background:var(--accent)} .slept{background:var(--warn)} .dead{background:var(--faint)}
+ .run{background:var(--accent)} .slept{background:var(--warn)} .dead{background:var(--faint)} .dot.err{background:var(--danger)}
  .inherit{color:var(--muted)}
  .inuse{color:var(--fg)}
  .aname{color:var(--muted)}

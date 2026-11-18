@@ -25,10 +25,10 @@ fn prof(
     }
 }
 
-/// 문서: *"agent 프로필 — select box, 등록된 프로필이 kind 로 묶여
-/// **전부** 나온다. 각 항목에 그 프로필의 **환경변수가 함께** 적힌다"*
+/// 문서: *"프로필 — 고르기 · 프로필 · 에이전트 타입 · 모델 표, 등록된 프로필이 종류 차례로
+/// **전부** 나온다"*. 환경변수는 연결 탭이 아니라 프로필 관리 탭의 표가 보인다.
 #[test]
-fn the_agent_field_is_a_select_grouped_by_kind_with_env() {
+fn the_agent_field_is_a_table_of_every_profile() {
     let roster = [
         prof("cc", "claude", None, &[("CLAUDE_CONFIG_DIR", "/p/dev")]),
         prof("cc-sdk", "claude", None, &[("CLAUDE_CONFIG_DIR", "/p/sdk")]),
@@ -36,30 +36,20 @@ fn the_agent_field_is_a_select_grouped_by_kind_with_env() {
     ];
     let h = render_start(&[], &[], &roster, "", None);
 
-    assert!(
-        h.contains(r##"<select id="a" name="a""##),
-        "select 가 아니다"
-    );
-    assert!(
-        h.contains(r##"<optgroup label="claude">"##),
-        "claude 묶음이 없다"
-    );
-    assert!(h.contains(r##"<optgroup label="pi">"##), "pi 묶음이 없다");
-    // **전부** — 하나라도 빠지면 고를 수 없다.
+    assert!(h.contains(r##"id="ppick""##), "프로필 표가 아니다");
+    // **전부** — 하나라도 빠지면 고를 수 없다. 끝은 단정하지 않는다(속성이 더 붙을 수 있다).
     for p in &roster {
         assert!(
-            // **끝을 단정하지 않는다** — `option` 에 속성이 더 붙을 수
-            // 있다(0.1.18 이 `data-cwd` 를 더했고 이 단정이 깨졌다).
-            h.contains(&format!(r##"<option value="{}""##, p.name)),
-            "프로필 {} 이 목록에 없다",
+            h.contains(&format!(
+                r##"<input type="radio" name="a" value="{}""##,
+                p.name
+            )),
+            "프로필 {} 이 표에 없다",
             p.name
         );
     }
-    // env 가 라벨에 있어야 cc 와 cc-sdk 를 가른다.
-    assert!(
-        h.contains("/p/dev") && h.contains("/p/sdk"),
-        "env 가 안 적혀 둘을 못 가른다"
-    );
+    // 종류 차례 — claude 묶음이 pi 보다 앞이다.
+    assert!(h.find(r#"value="cc""#) < h.find(r#"value="pi-dev""#));
 }
 
 /// 문서: *"작업 디렉토리 — 직접 치거나, 프로필이 쓰는 폴더를 눌러
@@ -94,6 +84,7 @@ fn running_sessions_are_listed_so_no_id_is_typed_by_hand() {
         taken_by: None,
         agent_session_id: None,
         agent_session_name: None,
+        model: None,
         remaining: Default::default(),
     };
     let h = render_start(&[], &[att], &[], "", None);
@@ -142,7 +133,8 @@ fn the_form_offers_no_way_to_edit_profiles() {
     // 띄울지는 그 세션 하나의 성질이고, 프로필(env·kind·경로)은
     // 그대로다. 목록에 더할 때는 **그것이 왜 세션당 값인지**를
     // 적는다. 안 적으면 다음 사람이 프로필 칸도 같은 자리에 넣는다.
-    let allowed = ["c", "m", "n", "p", "ad"];
+    // `pq` 는 프로필 표의 **검색 칸**이다 — 행을 거를 뿐 제출에 실리지 않는다.
+    let allowed = ["c", "m", "n", "p", "ad", "pq"];
     let ids: Vec<&str> = h
         .match_indices(r##"<input id=""##)
         .map(|(i, m)| {

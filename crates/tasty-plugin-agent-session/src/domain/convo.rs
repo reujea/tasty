@@ -63,6 +63,8 @@ pub struct Attachable {
     /// 이름은 데몬 행의 `name`, 없으면 대화 기록의 이름 줄(`session_info::fill_names`).
     pub agent_session_id: Option<String>,
     pub agent_session_name: Option<String>,
+    /// 이 세션을 띄울 때 고른 모델(레코드의 `model`) — 없으면 프로필의 기본 모델을 쓴다.
+    pub model: Option<String>,
     /// 남은 일 — 결정 대기 · 미커밋 · 마지막 활동(`remaining`).
     pub remaining: crate::adapters::driven::remaining::Remaining,
 }

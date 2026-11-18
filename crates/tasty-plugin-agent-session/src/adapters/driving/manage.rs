@@ -5,7 +5,7 @@
 //!
 //! | 표식 | 하는 일 | 칸 |
 //! |---|---|---|
-//! | [`PROFILE_SAVE`] | 에이전트를 만들거나(`pmode=new`) 편집한다(`pmode=edit`) | `pn` 이름 · `pt` 종류 · `pc` 명령 · `pw` 폴더 · `pmo` 모델 · `pe` 환경 |
+//! | [`PROFILE_SAVE`] | 에이전트를 만들거나(`pmode=new`) 편집한다(`pmode=edit`) | `pn` 이름 · `pt` 종류 · `pc` 명령 · `pw` 폴더 · `pmo` 모델 · `pe` 환경 · `px` 기본 설정 끄기 |
 //! | [`PROFILE_DELETE`] | 에이전트를 삭제한다 | `pn` |
 //! | [`ROLE_ADD`] | 역할 폴더를 더한다 | `rn` 이름 · `rp` 경로 |
 //! | [`ROLE_SCAN`] | 폴더 아래 `CLAUDE.md` 를 가진 폴더를 모두 더한다 | `rs` 경로 |
@@ -36,7 +36,7 @@ use crate::ports::host::SendHost;
 /// 연결 탭 역할 표의 한 쪽 행 수 — 화면 시험이 문서의 8행과 대조한다.
 #[cfg(test)]
 pub use view::ROLE_PAGE;
-pub use view::{FORM_SCRIPT, ROLE_SCRIPT, render_agents, render_roles, role_table};
+pub use view::{FORM_SCRIPT, ROLE_SCRIPT, exclude_label, render_agents, render_roles, role_table};
 
 pub const PROFILE_SAVE: &str = "agent-prof-save";
 pub const PROFILE_DELETE: &str = "agent-prof-del";
@@ -57,6 +57,9 @@ pub enum Action {
         model: Option<String>,
         /// `None` = 환경 칸을 비웠다(있는 값을 둔다).
         env: Option<BTreeMap<String, String>>,
+        /// "exclude default settings" 체크 칸(`px`) — 프로필의 `no_op`. 끈 체크 칸은 폼이 보내지 않으므로
+        /// 칸이 없으면 끈 것이다.
+        no_op: bool,
     },
     DeleteProfile(String),
     AddRole {
@@ -136,6 +139,7 @@ pub fn parse(url: &str) -> Option<Action> {
             cwd: get("pw"),
             model: get("pmo"),
             env: get("pe").map(|e| env_of(&e)),
+            no_op: get("px").is_some(),
         });
     }
     if has_mark(&fields, PROFILE_DELETE) {
@@ -172,6 +176,7 @@ pub fn apply(action: &Action, profiles_dir: &Path, roles_file: &Path) -> Result<
             cwd,
             model,
             env,
+            no_op,
         } => {
             if !agents::supported(agent_type) {
                 return Err(t1("sup.err.kind_unsupported", agent_type));
@@ -198,6 +203,7 @@ pub fn apply(action: &Action, profiles_dir: &Path, roles_file: &Path) -> Result<
                 p.command = agent_type.clone();
             }
             p.kind = agent_type.clone();
+            p.no_op = *no_op;
             if let Some(c) = command {
                 p.command = c.clone();
             }
@@ -314,7 +320,38 @@ mod tests {
             cwd: cwd.map(str::to_string),
             model: None,
             env: None,
+            no_op: false,
         }
+    }
+
+    /// "exclude default settings" 체크 칸(`px`)이 프로필의 `no_op` 을 켜고 끈다 — 끈 체크 칸은 폼이 보내지
+    /// 않으므로 칸이 없는 편집은 끈다.
+    #[test]
+    fn the_exclude_box_turns_no_op_on_and_off() {
+        assert!(matches!(
+            parse("about:blank#pn=cc&px=1&agent-prof-save=1"),
+            Some(Action::SaveProfile { no_op: true, .. })
+        ));
+        assert!(matches!(
+            parse("about:blank#pn=cc&agent-prof-save=1"),
+            Some(Action::SaveProfile { no_op: false, .. })
+        ));
+        let d = tmp("exclude");
+        let roles = d.join("roles.json");
+        let mut on = save("ex", false, "claude", None);
+        if let Action::SaveProfile { no_op, .. } = &mut on {
+            *no_op = true;
+        }
+        apply(&on, &d, &roles).unwrap();
+        let p = |d: &Path| {
+            agents::load(Some(d))
+                .into_iter()
+                .find(|p| p.name == "ex")
+                .unwrap()
+        };
+        assert!(p(&d).no_op, "체크한 칸이 저장되지 않았다");
+        apply(&save("ex", true, "claude", None), &d, &roles).unwrap();
+        assert!(!p(&d).no_op, "체크를 푼 편집이 no_op 을 남겼다");
     }
 
     /// 제출 스크립트가 만드는 모양(`URLSearchParams`: 공백은 `+`, 줄바꿈은 `%0A`) 그대로 읽는다.
@@ -329,12 +366,14 @@ mod tests {
             cwd,
             model,
             env,
+            no_op,
         }) = parse(url)
         else {
             panic!("프로필 저장으로 안 읽혔다");
         };
         assert_eq!((name.as_str(), agent_type.as_str()), ("pi-dev", "pi"));
         assert!(!edit, "만들기를 편집으로 읽었다");
+        assert!(!no_op, "체크 칸이 없는 폼을 기본 설정 끄기로 읽었다");
         assert_eq!((command, model), (None, None), "빈 칸은 값이 아니다");
         assert_eq!(cwd.as_deref(), Some("/work"));
         let env = env.unwrap();

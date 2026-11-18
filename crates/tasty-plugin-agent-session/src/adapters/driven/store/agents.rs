@@ -41,11 +41,8 @@ use serde_json::{Value, json};
 /// 폴더가 비었을 때 내는 프로필 이름.
 pub const DEFAULT_NAME: &str = "claude";
 
-/// 인증 전용 프로필 이름의 앞붙이 — 화면 표기에서는 떼고 [`NO_OP_TAG`] 를 앞에 단다.
+/// 인증 전용 프로필 이름의 앞붙이 — 화면 표기에서는 떼고 이름 뒤에 `Exclude` 라벨을 단다.
 pub const NO_OP_PREFIX: &str = "no-op-";
-
-/// 인증 전용 프로필의 화면 표기 앞붙이.
-pub const NO_OP_TAG: &str = "[no-op]";
 
 /// 띄울 수 있는 agent 종류 — 실행기(`local`)가 종류마다 명령줄과 줄 형식을 안다.
 pub const AGENT_TYPES: &[&str] = &["claude", "pi"];
@@ -117,17 +114,17 @@ impl AgentProfile {
         }
     }
 
-    /// 화면에 보일 이름 — 인증 전용이면 `[no-op] <이름>`(이름의 [`NO_OP_PREFIX`] 는 뗀다).
+    /// 화면에 보일 이름 — 인증 전용이면 이름의 [`NO_OP_PREFIX`] 를 뗀다. 인증 전용임은 이름 뒤 `Exclude`
+    /// 라벨이 따로 보인다(사용자 지정 2026-11-18 — 종전 `[no-op] ` 앞붙이를 대신한다).
     pub fn label(&self) -> String {
         if !self.no_op {
             return self.name.clone();
         }
-        let base = self
-            .name
+        self.name
             .strip_prefix(NO_OP_PREFIX)
             .filter(|b| !b.is_empty())
-            .unwrap_or(&self.name);
-        format!("{NO_OP_TAG} {base}")
+            .unwrap_or(&self.name)
+            .to_string()
     }
 
     /// 파일 본문을 읽는다 — 이름은 파일 이름에서 온다.
@@ -416,15 +413,15 @@ mod tests {
         assert!(save(&d, &bad).is_err());
     }
 
-    /// 인증 전용 표시는 파일을 오가도 남고, 화면 이름은 앞붙이를 떼고 `[no-op]` 을 단다.
+    /// 인증 전용 표시는 파일을 오가도 남고, 화면 이름은 앞붙이를 뗀다(인증 전용임은 `Exclude` 라벨이 따로 보인다).
     #[test]
     fn the_no_op_flag_round_trips_and_labels_the_profile() {
         let p = AgentProfile::from_json("no-op-dev", &json!({ "no_op": true })).unwrap();
         assert!(p.no_op);
         assert_eq!(p.to_json()["no_op"], true);
-        assert_eq!(p.label(), "[no-op] dev");
+        assert_eq!(p.label(), "dev");
         let bare = AgentProfile::from_json("plain", &json!({ "no_op": true })).unwrap();
-        assert_eq!(bare.label(), "[no-op] plain", "앞붙이가 없으면 이름 그대로");
+        assert_eq!(bare.label(), "plain", "앞붙이가 없으면 이름 그대로");
         let off = AgentProfile::from_json("dev", &json!({})).unwrap();
         assert!(!off.no_op);
         assert!(off.to_json().get("no_op").is_none(), "끈 값은 싣지 않는다");

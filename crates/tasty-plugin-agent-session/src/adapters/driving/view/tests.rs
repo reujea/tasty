@@ -206,6 +206,7 @@ fn the_script_declares_each_name_once() {
         taken_by: None,
         agent_session_id: None,
         agent_session_name: None,
+        model: None,
         remaining: Default::default(),
     };
     let h = render_start(&[], std::slice::from_ref(&a), &[], "", None);
@@ -248,7 +249,7 @@ fn the_script_declares_each_name_once() {
     );
 }
 
-/// **목록도 세션 id 를 통째로 보여 준다** — 상태줄과 같은 축.
+/// **목록도 세션 ID(에이전트 세션 id)를 통째로 보여 준다** — 상태줄과 같은 축.
 ///
 /// 오류 문면이 전체 id 로 오므로 앞 8자만 보이면 대조하려고 CLI 를
 /// 따로 띄워야 한다(사용자 요청 2026-10-02).
@@ -256,14 +257,15 @@ fn the_script_declares_each_name_once() {
 fn the_list_shows_the_whole_session_id() {
     let full = "e827f3ec-cd50-4700-a827-147bb044d223";
     let a = Attachable {
-        id: full.into(),
+        id: "sup-1".into(),
         agent: "cc".into(),
         state: "stopped".into(),
         reclaimed: false,
         cwd: None,
         taken_by: None,
-        agent_session_id: None,
+        agent_session_id: Some(full.into()),
         agent_session_name: None,
+        model: None,
         remaining: Default::default(),
     };
     let h = render_start(&[], std::slice::from_ref(&a), &[], "", None);
@@ -287,6 +289,7 @@ fn the_actions_look_like_buttons() {
         taken_by: None,
         agent_session_id: None,
         agent_session_name: None,
+        model: None,
         remaining: Default::default(),
     };
     let h = render_start(&[], std::slice::from_ref(&a), &[], "", None);
@@ -359,6 +362,7 @@ fn a_session_in_another_tab_shows_where_it_is_instead_of_a_link() {
         taken_by: Some(7),
         agent_session_id: None,
         agent_session_name: None,
+        model: None,
         remaining: Default::default(),
     };
     let free = Attachable {
@@ -403,6 +407,7 @@ fn the_refresh_button_is_on_the_list() {
         taken_by: None,
         agent_session_id: None,
         agent_session_name: None,
+        model: None,
         remaining: Default::default(),
     };
     let h = render_start(&[], std::slice::from_ref(&a), &[], "", None);

@@ -118,25 +118,20 @@ fn the_session_table_has_a_header_and_hover_revealed_actions() {
         .nth(1)
         .and_then(|r| r.split("</thead>").next())
         .expect("머리글이 없다");
-    for col in [
-        "상태",
-        "에이전트",
-        "폴더",
-        "변경",
-        "세션 ID",
-        "에이전트 세션",
-        "탭",
-    ] {
-        assert!(
-            head.contains(&format!(">{col}</th>")),
-            "머리글에 {col} 이 없다"
-        );
+    // 사용자가 정한 차례(2026-11-18) — 상태 · 에이전트 · 세션 ID · 세션명 · 폴더 · 탭.
+    let mut at = 0;
+    for col in ["상태", "에이전트", "세션 ID", "세션명", "폴더", "탭"] {
+        let i = head
+            .find(&format!(">{col}</th>"))
+            .unwrap_or_else(|| panic!("머리글에 {col} 이 없다"));
+        assert!(i > at, "머리글 차례가 다르다: {col}");
+        at = i;
     }
     assert!(
         head.contains(r#"id="allpick""#),
         "전체 선택이 머리글에 없다"
     );
-    assert_eq!(head.matches("<th").count(), 9, "{head}");
+    assert_eq!(head.matches("<th").count(), 8, "{head}");
     assert!(
         head.ends_with(r#"<th class="acts" scope="col"></th></tr>"#),
         "조작 칸이 맨 오른쪽이 아니다"
@@ -254,6 +249,7 @@ fn att(id: &str, state: &str, reclaimed: bool) -> Attachable {
         taken_by: None,
         agent_session_id: None,
         agent_session_name: None,
+        model: None,
         remaining: Default::default(),
     }
 }
@@ -275,9 +271,9 @@ fn prof(
     }
 }
 
-/// 프로필은 **고르는 것**이다 — select 에 전부 들어가고 kind 로 묶인다.
+/// 프로필은 **고르는 것**이다 — 표에 라디오로 전부 들어가고 종류 차례로 놓이며, 첫 행이 골라져 있다.
 #[test]
-fn profiles_are_selectable_and_grouped_by_kind() {
+fn profiles_are_selectable_and_ordered_by_kind() {
     let h = render_start(
         &[],
         &[],
@@ -285,32 +281,98 @@ fn profiles_are_selectable_and_grouped_by_kind() {
         "",
         None,
     );
-    assert!(h.contains(r##"<select id="a" name="a""##), "select 가 없다");
+    let radio = |v: &str| format!(r##"<input type="radio" name="a" value="{v}""##);
+    assert!(h.contains(&radio("cc")), "cc 항목이 없다");
+    assert!(h.contains(&radio("pi-dev")), "pi-dev 항목이 없다");
     assert!(
-        h.contains(r##"<optgroup label="claude">"##),
-        "claude 묶음이 없다"
+        h.find(&radio("cc")) < h.find(&radio("pi-dev")),
+        "종류 차례가 아니다"
     );
-    assert!(h.contains(r##"<optgroup label="pi">"##), "pi 묶음이 없다");
-    assert!(h.contains(r##"<option value="cc""##), "cc 항목이 없다");
+    assert_eq!(
+        h.matches(" checked>").count(),
+        1,
+        "고른 프로필이 하나가 아니다"
+    );
     assert!(
-        h.contains(r##"<option value="pi-dev""##),
-        "pi-dev 항목이 없다"
+        h[h.find(&radio("cc")).unwrap()..]
+            .split('>')
+            .next()
+            .unwrap()
+            .ends_with(" checked"),
+        "첫 행이 골라져 있지 않다"
     );
     // 명부가 있으면 직접 입력칸은 **없다** — 둘이 같이 뜨면 어느 쪽이
     // 쓰이는지 알 수 없다.
-    assert!(
-        !h.contains(r##"<input id="a""##),
-        "select 와 입력칸이 같이 떴다"
-    );
+    assert!(!h.contains(r##"<input id="a""##), "표와 입력칸이 같이 떴다");
 }
 
-/// 명부에 **없는 kind 는 안 만든다** — 빈 optgroup 이 생기면 고를 것이
-/// 없는 묶음이 화면에 남는다.
+/// 프로필 표는 **5행 고정** · 검색 · 쪽 넘김이다(사용자 지정 2026-11-18) — 머리글은 고르기 · 프로필 ·
+/// 에이전트 타입 · 모델.
 #[test]
-fn only_kinds_present_in_the_roster_get_a_group() {
+fn the_profile_picker_keeps_five_rows_a_page_with_search() {
     let h = render_start(&[], &[], &[prof("cc", "claude", &[])], "", None);
-    assert!(h.contains(r##"<optgroup label="claude">"##));
-    assert!(!h.contains(r##"label="pi""##), "없는 kind 묶음이 생겼다");
+    let table = h
+        .split_once(r#"id="ppick""#)
+        .and_then(|(_, r)| r.split_once("</table>"))
+        .map(|(t, _)| t)
+        .expect("프로필 표가 없다");
+    for a in [
+        r#"data-pager="5""#,
+        r#"data-pager-q="pq""#,
+        "data-pager-fill",
+    ] {
+        assert!(table.contains(a), "{a} 가 없다: {table}");
+    }
+    let t = crate::domain::i18n::t;
+    let mut at = 0;
+    for k in [
+        "sup.form.profiles_col_name",
+        "sup.form.profiles_col_type",
+        "sup.form.profiles_col_model",
+    ] {
+        let i = table
+            .find(&format!(">{}</th>", escape(&t(k))))
+            .unwrap_or_else(|| panic!("머리글 {k} 이 없다"));
+        assert!(i > at, "머리글 차례가 다르다: {k}");
+        at = i;
+    }
+    assert!(h.contains(r#"<input id="pq""#), "검색 칸이 없다");
+    assert!(h.contains(r#"data-pager-bar="ppick""#), "쪽 넘김이 없다");
+}
+
+/// 기본 설정을 끈 프로필(`no_op`)은 프로필 표 · 세션 표 · 프로필 관리 표에서 이름 뒤에 `Exclude` 라벨이
+/// 붙는다 — 끄지 않은 프로필에는 없다.
+#[test]
+fn an_excluding_profile_carries_the_exclude_label() {
+    let mut x = prof("no-op-dev", "claude", &[]);
+    x.no_op = true;
+    let plain = prof("cc", "claude", &[]);
+    let mut s = att("s1", "stopped", false);
+    s.agent = "no-op-dev".into();
+    let h = render_start(&[], &[s], &[x.clone(), plain.clone()], "", None);
+    let label = r#"<span class="xlabel">Exclude</span>"#;
+    let profile_row = h
+        .split(r#"value="no-op-dev""#)
+        .nth(1)
+        .and_then(|r| r.split("</tr>").next())
+        .expect("프로필 행");
+    assert!(
+        profile_row.contains(&format!(">dev {label}")),
+        "{profile_row}"
+    );
+    let session_row = h
+        .split("<tr data-k=")
+        .find(|r| r.contains(r#"class="pick" value="s1""#))
+        .and_then(|r| r.split("</tr>").next())
+        .expect("세션 행");
+    assert!(session_row.contains(label), "{session_row}");
+    let managed = crate::adapters::driving::manage::render_agents(&[x, plain], None, None);
+    assert_eq!(managed.matches(label).count(), 1, "{managed}");
+    assert_eq!(
+        h.matches(label).count(),
+        3,
+        "프로필 표 · 세션 표 · 관리 표에 하나씩"
+    );
 }
 
 /// **시작 spinner 의 걸이가 있다**(0.1.18).
@@ -347,6 +409,7 @@ fn many(n: usize, state: &str) -> Vec<Attachable> {
             taken_by: None,
             agent_session_id: None,
             agent_session_name: None,
+            model: None,
             remaining: Default::default(),
         })
         .collect()
@@ -539,6 +602,7 @@ fn the_session_list_has_search_paging_and_delete() {
         taken_by: None,
         agent_session_id: None,
         agent_session_name: None,
+        model: None,
         remaining: Default::default(),
     };
     let h = render_start(&[], std::slice::from_ref(&a), &[], "", None);
@@ -579,6 +643,7 @@ fn a_running_session_offers_no_delete_link() {
         taken_by: None,
         agent_session_id: None,
         agent_session_name: None,
+        model: None,
         remaining: Default::default(),
     };
     let running = render_start(&[], &[mk("running")], &[], "", None);
@@ -824,9 +889,7 @@ fn a_start_request_is_not_a_folder_pick() {
     assert_eq!(parse_cwd_pick("x?c=&agent-cwd=1"), None, "빈 폴더가 읽혔다");
 }
 
-/// **항목 글은 종류와 기본 모델로 가른다**(사용자 지정). 종전에는 env 를 붙여 `cc` 와
-/// `cc-sdk` 를 갈랐는데, 이름 · 종류 · 기본 모델이 모두 같은 두 프로필은 이제 같은 글로 보인다 —
-/// 가르는 값을 사용자가 바꿨다. 환경변수는 프로필 관리 탭의 표에서 본다.
+/// **프로필 표는 종류와 기본 모델을 칸으로 보인다**(사용자 지정). 환경변수는 프로필 관리 탭의 표에서 본다.
 #[test]
 fn each_profile_shows_its_kind_and_default_model() {
     let h = render_start(
@@ -836,22 +899,22 @@ fn each_profile_shows_its_kind_and_default_model() {
         "",
         None,
     );
+    // **프로필 표 안만** 본다 — 같은 문서의 프로필 관리 탭 표는 환경변수를 **보여야** 한다.
+    let table = h
+        .split_once(r#"id="ppick""#)
+        .and_then(|(_, r)| r.split_once("</table>"))
+        .map(|(s, _)| s)
+        .expect("프로필 표가 없다");
     assert!(
-        h.contains(&format!(
-            ">cc(claude/{})</option>",
+        table.contains(&format!(
+            r#"<td>claude</td><td class="mono"><span class="inherit">{}</span></td>"#,
             escape(&crate::domain::i18n::t("sup.form.profile_model_default"))
         )),
-        "{h}"
+        "{table}"
     );
-    // **select 안만** 본다 — 같은 문서의 프로필 관리 탭 표는 환경변수를 **보여야** 한다.
-    let sel = h
-        .split_once(r#"<select id="a""#)
-        .and_then(|(_, r)| r.split_once("</select>"))
-        .map(|(s, _)| s)
-        .expect("프로필 select 가 없다");
     assert!(
-        !sel.contains("CLAUDE_CONFIG_DIR"),
-        "항목 글에 환경변수가 남았다 — 새 형식은 종류 · 기본 모델이다: {sel}"
+        !table.contains("CLAUDE_CONFIG_DIR"),
+        "프로필 표에 환경변수가 남았다 — 칸은 종류 · 기본 모델이다: {table}"
     );
     // 환경변수는 프로필 관리 탭의 표가 보인다.
     let managed = crate::adapters::driving::manage::render_agents(
@@ -946,13 +1009,14 @@ fn every_folded_start_field_is_submitted() {
         .nth(1)
         .and_then(|s| s.split("];").next())
         .expect("제출 목록");
-    for id in ["m", "n", "ad", "pm"] {
+    for id in ["m", "ad", "pm"] {
         assert!(h.contains(&format!(r#"name="{id}""#)), "{id} 칸이 없다");
         assert!(
             extra.contains(&format!("['{id}','{id}']")),
             "{id} 칸이 제출에 안 실린다"
         );
     }
+    assert!(!extra.contains("'n'"), "뺀 세션 이름 칸을 아직 싣는다");
     assert_eq!(
         parse_start("x?a=cc&pm=plan&agent-start=1")
             .and_then(|f| f.permission_mode)
@@ -961,7 +1025,8 @@ fn every_folded_start_field_is_submitted() {
     );
 }
 
-/// 행의 칸 순서 — 상태 · 프로필 · 폴더 · 남은 일 · supervisor id · 에이전트 세션 id(이름) · 붙기/삭제(한 칸).
+/// 행의 칸 순서 — 상태 · 에이전트 `{프로필}({타입}/{모델})` · 세션 ID(에이전트 세션) · 세션명 · 폴더 · 탭 ·
+/// 붙기/삭제(한 칸). 모델은 세션을 띄울 때 고른 것이 프로필 기본보다 앞선다.
 #[test]
 fn a_row_shows_the_agent_session_and_one_action_cell() {
     let a = Attachable {
@@ -973,21 +1038,35 @@ fn a_row_shows_the_agent_session_and_one_action_cell() {
         taken_by: None,
         agent_session_id: Some("conv-2222".into()),
         agent_session_name: Some("ideabank-33".into()),
+        model: Some("haiku".into()),
         remaining: Default::default(),
     };
-    let h = render_start(&[], std::slice::from_ref(&a), &[], "", None);
+    let profiles = [prof_model("dev", "claude", Some("opus"))];
+    let h = render_start(&[], std::slice::from_ref(&a), &profiles, "", None);
+    // 프로필 표의 행도 `data-k` 를 가진다 — 세션 행을 그 id 로 집는다.
     let row = h
         .split("<tr data-k=")
-        .nth(1)
+        .find(|r| r.contains(r#"value="sup-1111""#))
         .and_then(|r| r.split("</tr>").next())
         .expect("행이 없다");
     let at = |needle: &str| {
         row.find(needle)
             .unwrap_or_else(|| panic!("{needle} 이 없다: {row}"))
     };
-    assert!(at("dev") < at("/w/proj") && at("/w/proj") < at("sup-1111"));
-    assert!(at("sup-1111") < at("conv-2222") && at("conv-2222") < at("(ideabank-33)"));
-    assert_eq!(row.matches("<td").count(), 9, "칸 수가 다르다: {row}");
+    let cells = &row[at("</td>")..];
+    let pos = |needle: &str| {
+        cells
+            .find(needle)
+            .unwrap_or_else(|| panic!("{needle} 이 없다: {cells}"))
+    };
+    assert!(pos(">종료<") < pos("dev(claude/haiku)"));
+    assert!(pos("dev(claude/haiku)") < pos(">conv-2222<"));
+    assert!(pos(">conv-2222<") < pos(">ideabank-33<") && pos(">ideabank-33<") < pos("/w/proj"));
+    assert!(
+        !cells.contains(">sup-1111<"),
+        "세션 ID 칸에 supervisor id 가 남았다: {cells}"
+    );
+    assert_eq!(row.matches("<td").count(), 8, "칸 수가 다르다: {row}");
     let acts = &row[at(r#"<td class="acts">"#)..];
     assert!(
         acts.contains("agent-attach=1") && acts.contains("agent-del=1"),
@@ -998,14 +1077,29 @@ fn a_row_shows_the_agent_session_and_one_action_cell() {
         row.starts_with(r#""dev /w/proj sup-1111 conv-2222 ideabank-33""#),
         "{row}"
     );
-    // 이름을 모르면 id 만, id 도 없으면 `-`.
+    // 고른 모델이 없으면 프로필 기본 모델, 둘 다 없으면 "기본 모델" 이다.
     let bare = Attachable {
         agent_session_name: None,
+        model: None,
         remaining: Default::default(),
         ..a.clone()
     };
-    let h = render_start(&[], std::slice::from_ref(&bare), &[], "", None);
-    assert!(h.contains("conv-2222") && !h.contains("class=\"aname\""));
+    let h = render_start(&[], std::slice::from_ref(&bare), &profiles, "", None);
+    assert!(h.contains(">dev(claude/opus)<"), "{h}");
+    let h = render_start(
+        &[],
+        std::slice::from_ref(&bare),
+        &[prof_model("dev", "claude", None)],
+        "",
+        None,
+    );
+    assert!(
+        h.contains(&format!(
+            ">dev(claude/{})<",
+            escape(&crate::domain::i18n::t("sup.form.profile_model_default"))
+        )),
+        "{h}"
+    );
 }
 
 /// 기존 세션이 **목록으로** 보인다 — id 를 손으로 옮겨 적지 않는다.
@@ -1043,7 +1137,7 @@ fn a_session_without_an_override_says_it_follows_the_agent() {
     );
 }
 
-/// 목록도 **세 상태를 가른다** — 도는 중 / 재워짐 / 죽음.
+/// 목록은 상태를 **진행 · 종료 · 오류** 셋으로 보인다(사용자 지정 2026-11-18). 자세한 상태는 툴팁에 남는다.
 #[test]
 fn the_list_tells_the_three_states_apart() {
     let h = render_start(
@@ -1059,25 +1153,32 @@ fn the_list_tells_the_three_states_apart() {
         "",
         None,
     );
-    // 상태는 색만으로 가르지 않는다 — 글이 늘 함께 있고, 데몬 값은 화면 언어로 옮긴다.
-    assert!(h.contains(r#"<span class="dot run"></span>실행 중"#));
-    assert!(h.contains(r#"<span class="dot slept"></span>재워짐"#));
-    assert!(
-        h.contains(r#"<span class="dot dead"></span>실패"#),
-        "죽은 것의 사유가 사라졌다"
+    // 상태는 색만으로 가르지 않는다 — 글이 늘 함께 있다.
+    assert_eq!(
+        h.matches(r#"<span class="dot run"></span>진행<"#).count(),
+        1
     );
-    assert!(
-        h.contains(r#"<span class="dot dead"></span>중지됨"#),
-        "stopped 가 번역되지 않았다"
+    assert_eq!(
+        h.matches(r#"<span class="dot err"></span>오류<"#).count(),
+        1
     );
+    assert_eq!(
+        h.matches(r#"<span class="dot dead"></span>종료<"#).count(),
+        3,
+        "재워짐 · 중지됨 · 모르는 상태는 종료다"
+    );
+    // 접기 전의 상태는 툴팁에 남는다 — 데몬 값은 화면 언어로 옮기고, 모르는 값은 그대로 둔다.
+    for tip in ["재워짐", "실패", "중지됨", "weird_state"] {
+        assert!(
+            h.contains(&format!(r#"<td title="{tip}">"#)),
+            "툴팁에 {tip} 이 없다"
+        );
+    }
     assert!(!h.contains(">stopped<"), "영어 상태가 남았다");
-    assert!(
-        h.contains("weird_state"),
-        "모르는 상태를 지웠다 — 데몬 값을 그대로 보여야 한다"
-    );
 }
 
-/// 목록 한 줄에 **남은 일**이 보인다 — 결정 대기 · 응답 대기 · 미커밋 · 마지막 활동.
+/// **남은 일**(결정 대기 · 응답 대기 · 미커밋 · 마지막 활동)은 상태 칸 툴팁에 남는다 — 칸은 머리글에서
+/// 뺐다(사용자 지정 2026-11-18).
 #[test]
 fn the_list_shows_what_is_left_per_session() {
     let mut busy = att("a1", "stopped", false);
@@ -1091,10 +1192,13 @@ fn the_list_shows_what_is_left_per_session() {
     for want in ["결정 2", "응답 대기", "미커밋 3", "2시간 전"] {
         assert!(h.contains(want), "{want} 가 목록에 없다");
     }
-    assert_eq!(
-        h.matches(r#"<td class="rem">"#).count(),
-        2,
-        "모르는 행도 칸은 낸다(`-`) — 칸이 빠지면 열이 어긋난다"
+    assert!(
+        h.contains(r#"<td title="중지됨 · "#),
+        "남은 일이 상태 툴팁에 붙지 않았다"
+    );
+    assert!(
+        h.contains(r#"<td title="중지됨">"#),
+        "남은 일이 없는 행에 빈 꼬리가 붙었다"
     );
 }
 
@@ -1375,10 +1479,15 @@ fn the_connect_form_names_the_profile_field_and_explains_the_defaults() {
     let t = crate::domain::i18n::t;
     assert!(
         h.contains(&format!(
-            r#"<label for="a">{}</label>"#,
+            r#"<label for="pq">{}</label>"#,
             escape(&t("sup.form.profile_label"))
         )),
         "선택 칸 이름이 프로필이 아니다: {h}"
+    );
+    // 작업 폴더가 프로필 위다(사용자 지정 2026-11-18).
+    assert!(
+        h.find(r#"<label for="c">"#) < h.find(r#"<label for="pq">"#),
+        "작업 폴더가 프로필 아래에 있다"
     );
     let note = escape(&t("sup.form.cwd_default_note"));
     assert_eq!(
@@ -1386,14 +1495,17 @@ fn the_connect_form_names_the_profile_field_and_explains_the_defaults() {
         2,
         "기본값 설명이 작업 폴더 · 모델 두 칸에 있어야 한다"
     );
-    assert!(h.contains(">cc(claude/opus)</option>"), "{h}");
-    // 모델을 안 정한 프로필은 그 자리에 "기본" 번역어다 — 칸을 비우면 `bare(pi/)` 가 된다.
+    assert!(
+        h.contains(r#"<td class="mono"><span title="opus">opus</span></td>"#),
+        "{h}"
+    );
+    // 모델을 안 정한 프로필은 그 자리에 "기본 모델" 이다 — 칸을 비우면 값이 빠진 것처럼 보인다.
     assert!(
         h.contains(&format!(
-            ">bare(pi/{})</option>",
+            r#"<td>pi</td><td class="mono"><span class="inherit">{}</span></td>"#,
             escape(&t("sup.form.profile_model_default"))
         )),
-        "기본 모델이 없는 프로필의 글이 틀렸다: {h}"
+        "기본 모델이 없는 프로필의 칸이 틀렸다: {h}"
     );
 }
 

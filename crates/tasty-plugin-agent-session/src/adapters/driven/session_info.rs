@@ -388,6 +388,7 @@ mod tests {
             taken_by: None,
             agent_session_id: Some(id.into()),
             agent_session_name: name.map(str::to_string),
+            model: None,
             remaining: Default::default(),
         };
         let mut rows = vec![

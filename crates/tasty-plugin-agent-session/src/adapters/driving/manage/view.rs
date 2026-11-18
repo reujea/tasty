@@ -105,6 +105,19 @@ fn type_label(r: &Role) -> String {
         .unwrap_or_default()
 }
 
+/// 기본 설정을 끈 프로필(`no_op`) — 이름 뒤 테두리 라벨 `Exclude`. 아니면 아무것도 없다. 연결 탭의
+/// 프로필 · 세션 표와 프로필 관리 표가 같이 쓴다.
+pub fn exclude_label(p: &AgentProfile) -> String {
+    if p.no_op {
+        format!(
+            r##" <span class="xlabel">{}</span>"##,
+            escape(&t("sup.form.exclude_label"))
+        )
+    } else {
+        String::new()
+    }
+}
+
 /// 연결 탭 역할 표의 한 쪽 행 수 — **8행 고정**이다(docs `index.md` 연결 탭).
 pub const ROLE_PAGE: u32 = 8;
 
@@ -133,6 +146,7 @@ fn fill_data(profiles: &[AgentProfile]) -> String {
                 serde_json::json!({
                     "pt": p.kind, "pc": p.command, "pw": p.cwd.clone().unwrap_or_default(),
                     "pmo": p.model.clone().unwrap_or_default(), "pe": env.join("\n"),
+                    "px": p.no_op,
                 }),
             )
         })
@@ -217,8 +231,9 @@ pub fn render_agents(
         .map(|p| {
             let name = escape(&p.name);
             format!(
-                r##"<tr><td title="{name}">{label}</td><td>{kind}</td><td class="mono">{command}</td><td class="mono">{cwd}</td><td class="mono">{model}</td><td class="mono">{env}</td><td class="acts"><button type="button" class="btn mg-edit" data-name="{name}">{edit}</button><a class="btn danger del" href="#pn={name}&amp;{PROFILE_DELETE}=1">{delete}</a></td></tr>"##,
+                r##"<tr><td title="{name}">{label}{exclude}</td><td>{kind}</td><td class="mono">{command}</td><td class="mono">{cwd}</td><td class="mono">{model}</td><td class="mono">{env}</td><td class="acts"><button type="button" class="btn mg-edit" data-name="{name}">{edit}</button><a class="btn danger del" href="#pn={name}&amp;{PROFILE_DELETE}=1">{delete}</a></td></tr>"##,
                 label = escape(&p.label()),
+                exclude = exclude_label(p),
                 kind = escape(&p.kind),
                 command = command_cell(p),
                 cwd = table::path(p.cwd.as_deref()),
@@ -264,6 +279,7 @@ pub fn render_agents(
  <label for="pw">{cwd}</label><div class="ctl">{cwd_input}</div>
  <label for="pmo">{model}</label><div class="ctl"><input id="pmo" name="pmo" autocomplete="off" class="mono"></div>
  <label for="pe">{env}</label><div class="ctl"><textarea id="pe" name="pe" class="mono" placeholder="KEY=VALUE"></textarea><p class="help">{env_hint}</p></div>
+ <label for="px">{exclude}</label><div class="ctl"><input type="checkbox" id="px" name="px" value="1" class="chk"><p class="help">{exclude_hint}</p><p class="help">{exclude_example}</p></div>
  <input type="hidden" id="pmode" name="pmode" value="new">
  <input type="hidden" name="{PROFILE_SAVE}" value="1">
  <div class="factions"><button type="button" class="btn tall" id="pcancel" hidden>{cancel}</button><button type="submit" class="primary" id="psave" data-new="{create}" data-edit="{save}">{create}</button></div>
@@ -284,6 +300,9 @@ pub fn render_agents(
         model = escape(&t("sup.manage.model")),
         env = escape(&t("sup.manage.env")),
         env_hint = escape(&t("sup.manage.env_hint")),
+        exclude = escape(&t("sup.manage.exclude")),
+        exclude_hint = escape(&t("sup.manage.exclude_hint")),
+        exclude_example = escape(&t("sup.manage.exclude_example")),
         cancel = escape(&t("sup.manage.cancel")),
         save = escape(&t("sup.manage.save")),
         list_title = escape(&t("sup.manage.list")),
@@ -400,7 +419,7 @@ function mode(edit){
   if(sv)sv.textContent=sv.getAttribute(edit?'data-edit':'data-new');
   if(cc)cc.hidden=!edit;
 }
-function fill(v){for(var k in v){var e=$(k); if(e)e.value=v[k];}}
+function fill(v){for(var k in v){var e=$(k); if(!e)continue; if(e.type==='checkbox')e.checked=!!v[k]; else e.value=v[k];}}
 function cancel(){if(!pf)return; pf.reset(); mode(false);}
 document.addEventListener('click',function(e){
   var b=e.target&&e.target.closest&&e.target.closest('.mg-edit'); if(!b||!pf)return;
@@ -434,7 +453,9 @@ for(var i=0;i<fs.length;i++){
   var picked=f.querySelectorAll('[data-picked]');
   if(d&&(f.hasAttribute('data-restore')||picked.length)){
     var kv=[]; try{kv=JSON.parse(d);}catch(e){}
-    for(var j=0;j<kv.length;j++){var el=f.elements[kv[j][0]]; if(el&&el.type!=='hidden')el.value=kv[j][1];}
+    /* an unchecked box is absent from the saved entries: clear them all first */
+    var cbs=f.querySelectorAll('input[type=checkbox]'); for(var c=0;c<cbs.length;c++)cbs[c].checked=false;
+    for(var j=0;j<kv.length;j++){var el=f.elements[kv[j][0]]; if(!el||el.type==='hidden')continue; if(el.type==='checkbox')el.checked=true; else el.value=kv[j][1];}
     for(var j2=0;j2<kv.length;j2++)if(f===pf&&kv[j2][0]==='pmode'&&kv[j2][1]==='edit')mode(true);
   }
   for(var k=0;k<picked.length;k++)picked[k].value=picked[k].getAttribute('data-picked');

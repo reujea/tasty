@@ -201,6 +201,12 @@ pub fn pick_for_form(
             taken_by: taken.get(&r.id).copied(),
             agent_session_id: r.agent_session_id().map(str::to_string),
             agent_session_name: crate::adapters::driven::session_info::name_of_row(r.raw()),
+            model: r
+                .raw()
+                .get("model")
+                .and_then(serde_json::Value::as_str)
+                .filter(|m| !m.is_empty())
+                .map(str::to_string),
             remaining: crate::adapters::driven::remaining::of_row(r.cwd(), r.raw()),
         })
         .collect();

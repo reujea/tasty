@@ -115,7 +115,12 @@ pub fn render_start_with(
     h.push_str("</div>");
     h.push_str(&crate::adapters::driving::manage::role_table(extras.roles));
     h.push_str("</div>");
-    h.push_str(&session_section(attachable, extras.this_tab, extras.prune));
+    h.push_str(&session_section(
+        attachable,
+        profiles,
+        extras.this_tab,
+        extras.prune,
+    ));
     // 스크립트는 **요소 뒤에** 붙인다 — 앞에 있으면 `getElementById` 가 전부 `null` 이라 직접
     // 바인딩이 아무것도 안 붙는다(WKWebView 실측).
     h.push_str(&connect_script(profiles, models));
@@ -154,7 +159,7 @@ pub fn render_start_with(
     h
 }
 
-/// 연결 탭의 폼 — 에이전트 · 작업 폴더 · 접힌 옵션 · 시작. 역할은 옆 표([`role_table`])에서 고른다.
+/// 연결 탭의 폼 — 작업 폴더 · 프로필 표 · 접힌 옵션 · 시작. 역할은 옆 표([`role_table`])에서 고른다.
 ///
 /// [`role_table`]: crate::adapters::driving::manage::role_table
 fn connect_form(
@@ -162,11 +167,14 @@ fn connect_form(
     cwd: &str,
 ) -> String {
     let t = |k: &'static str| escape(&crate::domain::i18n::t(k));
+    // 작업 폴더가 프로필 위다(사용자 지정 2026-11-18) — 폴더를 먼저 정하면 아래 세션 목록이 그 폴더로
+    // 걸러진다. 프로필 칸의 `label` 은 표의 검색 칸을 가리킨다(표에는 하나의 입력이 없다).
     let mut h = format!(
         r##"<form method="get" action="#" class="fgrid" id="sform">
- <label for="a">{agent}</label><div class="ctl">{field}</div>
  <label for="c">{cwd_label}</label><div class="ctl"><div class="with-btn"><input id="c" name="c" autocomplete="off" value="{cwd}" class="mono" placeholder="{cwd_hint}"><a class="btn" href="#{BROWSE_MARK}=1">{browse}</a></div><p class="help">{default_note}</p><p class="help">{browse_note}</p></div>
+ <label for="{agent_for}">{agent}</label><div class="ctl">{field}</div>
 "##,
+        agent_for = if profiles.is_empty() { "a" } else { "pq" },
         agent = t("sup.form.profile_label"),
         default_note = t("sup.form.cwd_default_note"),
         field = agent_field(profiles),
@@ -178,14 +186,13 @@ fn connect_form(
         browse = t("sup.form.browse"),
         browse_note = t("sup.form.browse_note"),
     );
-    // 모델 · 이름 · 이어받기 · 권한 모드는 접는다(사용자 지정). 접는 블록에는 스타일이 같은
-    // 변경에 따라와야 한다 — 브라우저 기본 `summary` 는 어두운 바탕에서 안 보인다.
+    // 모델 · 권한 모드 · 이어받기는 접는다(사용자 지정). 모델과 권한 모드는 한 줄에 `모델 | 권한 모드`
+    // 로 둔다 — 세션 이름 칸은 뺐다(사용자 지정 2026-11-18, CLI · 프리셋의 `n` 은 그대로 받는다).
+    // 접는 블록에는 스타일이 같은 변경에 따라와야 한다 — 브라우저 기본 `summary` 는 어두운 바탕에서 안 보인다.
     h.push_str(&format!(
         r##" <details class="more"><summary>{options}</summary><div class="fgrid">
- <label for="m">{model_label}</label><div class="ctl">{model_pick}<input id="m" name="m" autocomplete="off" class="mono" placeholder="{model_hint}"><p class="help">{default_note}</p><p class="help" id="mnote"></p></div>
- <label for="n">{name_label}</label><div class="ctl"><input id="n" name="n" autocomplete="off" placeholder="{name_hint}"></div>
+ <label for="m">{mpm_label}</label><div class="ctl"><div class="mpm">{model_pick}<input id="m" name="m" autocomplete="off" class="mono" placeholder="{model_hint}"><span class="sep" aria-hidden="true">|</span><select id="pm" name="pm" aria-label="{pm_label}">{pm_options}</select></div><p class="help">{default_note}</p><p class="help" id="mnote"></p><p class="help">{pm_note}</p></div>
  <label for="ad">{adopt_label}</label><div class="ctl"><input id="ad" name="ad" autocomplete="off" class="mono" placeholder="{adopt_hint}"><p class="help">{adopt_note}</p></div>
- <label for="pm">{pm_label}</label><div class="ctl"><select id="pm" name="pm">{pm_options}</select><p class="help">{pm_note}</p></div>
  </div></details>
  <input type="hidden" name="{START}" value="1">
  <div class="factions"><button type="submit" class="primary">{start}</button></div>
@@ -193,7 +200,7 @@ fn connect_form(
 "##,
         options = t("sup.form.section_options"),
         default_note = t("sup.form.cwd_default_note"),
-        model_label = t("sup.form.model_label"),
+        mpm_label = t("sup.form.model_pm_label"),
         model_hint = t("sup.form.model_hint"),
         // 프로필을 고를 수 있을 때만 목록을 놓는다 — 직접 치는 프로필 칸이면 무엇을 보일지 모른다.
         model_pick = if profiles.is_empty() {
@@ -201,8 +208,6 @@ fn connect_form(
         } else {
             r#"<select id="ms" class="models"></select>"#
         },
-        name_label = t("sup.form.name_label"),
-        name_hint = t("sup.form.name_hint"),
         adopt_label = t("sup.form.adopt_label"),
         adopt_hint = t("sup.form.adopt_hint"),
         adopt_note = t("sup.form.adopt_note"),
@@ -215,8 +220,14 @@ fn connect_form(
     h
 }
 
-/// 에이전트 칸 — 명부를 읽었으면 select(종류로 묶음), 못 읽었으면 직접 입력이다. 빈 select 는
-/// 아무것도 못 고르게 만들어 폼 자체를 막는다.
+/// 연결 탭 프로필 표의 한 쪽 행 수 — **5행 고정**이다(사용자 지정 2026-11-18).
+pub const PROFILE_PAGE: u32 = 5;
+
+/// 프로필 칸 — 명부를 읽었으면 고르기(라디오) · 프로필 · 에이전트 타입 · 모델 표(검색 · 쪽 넘김),
+/// 못 읽었으면 직접 입력이다. 빈 표는 아무것도 못 고르게 만들어 폼 자체를 막는다.
+///
+/// 첫 행을 미리 고른다 — 종전 select 가 첫 항목을 고른 것과 같다. 쪽을 넘기거나 검색해도 고른 행은
+/// 숨기만 하므로 제출에 실린다.
 fn agent_field(profiles: &[crate::adapters::driven::store::agents::AgentProfile]) -> String {
     if profiles.is_empty() {
         return format!(
@@ -224,23 +235,76 @@ fn agent_field(profiles: &[crate::adapters::driven::store::agents::AgentProfile]
             escape(&crate::domain::i18n::t("sup.form.agent_hint"))
         );
     }
-    let mut h = String::from(r##"<select id="a" name="a" autofocus>"##);
+    let t = |k: &'static str| escape(&crate::domain::i18n::t(k));
+    let mut rows = String::new();
+    let mut first = true;
     for kind in crate::adapters::driven::store::agents::kinds(profiles) {
-        h.push_str(&format!(r##"<optgroup label="{}">"##, escape(&kind)));
         for a in crate::adapters::driven::store::agents::of_kind(profiles, &kind) {
-            // cwd 를 option 에 싣는다 — 고르면 스크립트가 그 값을 입력칸에 채운다. 별도 표를 두면
+            let model = match a.model.as_deref().filter(|m| !m.is_empty()) {
+                Some(m) => format!(r#"<span title="{m}">{m}</span>"#, m = escape(m)),
+                None => format!(
+                    r#"<span class="inherit">{}</span>"#,
+                    t("sup.form.profile_model_default")
+                ),
+            };
+            // cwd 를 라디오에 싣는다 — 고르면 스크립트가 그 값을 입력칸에 채운다. 별도 표를 두면
             // 프로필이 바뀔 때 한쪽만 고쳐져 **틀린 폴더로 세션이 뜬다**(실제 사고가 있던 축).
-            h.push_str(&format!(
-                r##"<option value="{}" data-cwd="{}">{}</option>"##,
-                escape(&a.name),
-                escape(a.cwd.as_deref().unwrap_or_default()),
-                escape(&profile_option_label(a)),
+            rows.push_str(&format!(
+                r##"<tr data-k="{key}"><td class="pickcol"><input type="radio" name="a" value="{name}" data-cwd="{cwd}" aria-label="{name}"{checked}></td><td title="{name}">{label}{exclude}</td><td>{kind}</td><td class="mono">{model}</td></tr>"##,
+                key = escape(
+                    &format!("{} {} {}", a.name, a.kind, a.model.as_deref().unwrap_or_default())
+                        .to_lowercase()
+                ),
+                name = escape(&a.name),
+                cwd = escape(a.cwd.as_deref().unwrap_or_default()),
+                checked = if std::mem::take(&mut first) { " checked" } else { "" },
+                label = escape(&a.label()),
+                exclude = crate::adapters::driving::manage::exclude_label(a),
+                kind = escape(&a.kind),
             ));
         }
-        h.push_str("</optgroup>");
     }
-    h.push_str("</select>");
-    h
+    let cols = [
+        Col::raw(String::new(), "pickcol", "32px"),
+        Col::new(
+            &crate::domain::i18n::t("sup.form.profiles_col_name"),
+            "",
+            "",
+        ),
+        Col::new(
+            &crate::domain::i18n::t("sup.form.profiles_col_type"),
+            "",
+            "96px",
+        ),
+        Col::new(
+            &crate::domain::i18n::t("sup.form.profiles_col_model"),
+            "",
+            "160px",
+        ),
+    ];
+    format!(
+        r##"<div class="tools">
+ <input id="pq" autocomplete="off" placeholder="{search}">
+ <span class="count" id="pcount" data-fmt="{count}"></span>
+</div>{table}<p class="none" id="pnomatch" hidden>{nomatch}</p>{pager}"##,
+        search = t("sup.form.profiles_search"),
+        count = t("sup.form.profiles_count"),
+        table = table::paged(
+            "ppick",
+            &cols,
+            &rows,
+            360,
+            &table::Pager {
+                fixed: Some(PROFILE_PAGE),
+                search: Some("pq"),
+                fill: true,
+                empty: Some("pnomatch"),
+                count: Some("pcount"),
+            },
+        ),
+        nomatch = t("sup.form.profiles_no_match"),
+        pager = super::pager::controls("ppick", Some(PROFILE_PAGE)),
+    )
 }
 
 /// 폴더 칸이 **어느 탭**에 있나 — 고른 값을 되싣는 문서는 그 탭을 연다.
@@ -252,15 +316,23 @@ fn tab_of(f: PickField) -> &'static str {
     }
 }
 
-/// 프로필 한 항목의 **보이는 글** — `{프로필명}({에이전트 종류}/{기본 모델})`(사용자 확정
-/// 2026-11-16). 모델을 안 정한 프로필은 그 자리에 "기본" 번역어를 넣는다 — 칸을 비우면
-/// `이름(claude/)` 가 되어 값이 빠진 것처럼 보인다.
-///
-/// 형식을 바꿀 자리가 여기 **하나**다. 종전에는 이름 뒤에 환경변수를 붙였다 — 가르는 값이
-/// 종류와 기본 모델로 바뀌었고, 프로필은 `profiles/<이름>.json` 파일 하나라 이름이 겹치지
-/// 않으므로 항목 글도 겹치지 않는다. 환경변수는 프로필 관리 탭의 표에서 본다.
-fn profile_option_label(p: &crate::adapters::driven::store::agents::AgentProfile) -> String {
-    let model = match p.model.as_deref().filter(|m| !m.is_empty()) {
+/// 세션 목록 에이전트 칸의 **보이는 글** — `{프로필명}({에이전트 타입}/{모델})`(사용자 확정
+/// 2026-11-18). 모델은 세션을 띄울 때 고른 것, 없으면 프로필의 기본 모델, 둘 다 없으면 "기본 모델"
+/// 이다 — 칸을 비우면 `이름(claude/)` 가 되어 값이 빠진 것처럼 보인다. 명부에 없는 프로필(지웠다)은
+/// 종류를 몰라 이름만 둔다.
+fn session_agent_text(
+    a: &Attachable,
+    profile: Option<&crate::adapters::driven::store::agents::AgentProfile>,
+) -> String {
+    let Some(p) = profile else {
+        return a.agent.clone();
+    };
+    let model = match a
+        .model
+        .as_deref()
+        .or(p.model.as_deref())
+        .filter(|m| !m.is_empty())
+    {
         Some(m) => m.to_string(),
         None => crate::domain::i18n::t("sup.form.profile_model_default"),
     };
@@ -298,26 +370,38 @@ fn known_or_hint(
     h
 }
 
-/// 세션 상태 → (점 클래스, 화면 글). 도는 중 · 재워짐 · 그 밖을 색으로 가르되 글을 늘 함께 둔다
-/// (색만으로 가르지 않는다). 모르는 상태는 데몬이 준 글을 그대로 보인다.
+/// 세션 상태 → (점 클래스, 화면 글) — **진행 · 종료 · 오류** 셋이다(사용자 지정 2026-11-18). 색으로
+/// 가르되 글을 늘 함께 둔다(색만으로 가르지 않는다). 시작 중은 진행, 실패 · 전제 조건 막힘은 오류,
+/// 그 밖(멈춤 · 재워짐 · 끝남 · 모르는 상태)은 종료다. 자세한 상태는 [`state_detail`] 이 툴팁에 둔다.
 fn state_label(a: &Attachable) -> (&'static str, String) {
     let t = crate::domain::i18n::t;
     match a.state.as_str() {
-        "running" => ("run", t("sup.state.running")),
-        "stopped" if a.reclaimed => ("slept", t("sup.state.slept")),
-        "stopped" => ("dead", t("sup.state.stopped")),
-        "starting" => ("dead", t("sup.state.starting")),
-        "finished" => ("dead", t("sup.state.finished")),
-        "failed" => ("dead", t("sup.state.failed")),
-        "blocked_precondition" => ("dead", t("sup.state.blocked_precondition")),
-        _ if a.reclaimed => ("slept", t("sup.state.slept")),
-        other => ("dead", other.to_string()),
+        "running" | "starting" => ("run", t("sup.form.state_live")),
+        "failed" | "blocked_precondition" => ("err", t("sup.form.state_error")),
+        _ => ("dead", t("sup.form.state_ended")),
+    }
+}
+
+/// 세 갈래로 접기 전의 상태 글 — 상태 칸 툴팁. 모르는 상태는 데몬이 준 글을 그대로 둔다.
+fn state_detail(a: &Attachable) -> String {
+    let t = crate::domain::i18n::t;
+    match a.state.as_str() {
+        "running" => t("sup.state.running"),
+        "stopped" if a.reclaimed => t("sup.state.slept"),
+        "stopped" => t("sup.state.stopped"),
+        "starting" => t("sup.state.starting"),
+        "finished" => t("sup.state.finished"),
+        "failed" => t("sup.state.failed"),
+        "blocked_precondition" => t("sup.state.blocked_precondition"),
+        _ if a.reclaimed => t("sup.state.slept"),
+        other => other.to_string(),
     }
 }
 
 /// 세션 목록 — 검색 · 새로고침 · 표 · 일괄 삭제 바.
 fn session_section(
     attachable: &[Attachable],
+    profiles: &[crate::adapters::driven::store::agents::AgentProfile],
     this_tab: Option<u32>,
     prune: Option<&Result<crate::domain::orphan::Pruned, String>>,
 ) -> String {
@@ -354,31 +438,31 @@ fn session_section(
     ));
     let rows: String = attachable
         .iter()
-        .map(|a| session_row(a, this_tab))
+        .map(|a| session_row(a, profiles, this_tab))
         .collect();
     // 전체 선택은 머리글의 체크 칸이다 — **보이는 행만** 고른다(검색이 숨긴 것은 뺀다).
     let all = format!(
         r##"<input type="checkbox" id="allpick" aria-label="{s}" title="{s}">"##,
         s = t("sup.form.select_all")
     );
+    // 머리글은 사용자가 정한 차례다(2026-11-18) — 상태 · 에이전트 · 세션 ID · 세션명 · 폴더 · 탭.
     // 폭을 정하지 않은 칸은 폴더 하나다 — 행을 가르는 것은 폴더 뒷부분이라 남는 폭을 몰아 준다.
-    // id 두 칸은 가운데 말줄임이 앞뒤를 남기므로 고정 폭이면 충분하다.
+    // 세션 ID 는 가운데 말줄임이 앞뒤를 남기므로 고정 폭이면 충분하다.
     let cols = [
         Col::raw(all, "pickcol", "32px"),
-        Col::new(&crate::domain::i18n::t("sup.form.col_state"), "", "96px"),
-        Col::new(&crate::domain::i18n::t("sup.form.col_agent"), "", "112px"),
-        Col::new(&crate::domain::i18n::t("sup.form.col_folder"), "", ""),
-        Col::new(&crate::domain::i18n::t("sup.form.col_changes"), "", "120px"),
+        Col::new(&crate::domain::i18n::t("sup.form.col_state"), "", "72px"),
+        Col::new(&crate::domain::i18n::t("sup.form.col_agent"), "", "260px"),
         Col::new(
             &crate::domain::i18n::t("sup.form.col_session_id"),
             "",
             "160px",
         ),
         Col::new(
-            &crate::domain::i18n::t("sup.form.col_agent_session"),
+            &crate::domain::i18n::t("sup.form.col_session_name"),
             "",
-            "136px",
+            "140px",
         ),
+        Col::new(&crate::domain::i18n::t("sup.form.col_folder"), "", ""),
         Col::new(&crate::domain::i18n::t("sup.form.col_tab"), "num", "48px"),
         Col::raw(String::new(), "acts", "184px"),
     ];
@@ -408,10 +492,19 @@ fn session_section(
     h
 }
 
-/// 세션 한 행 — 고르기 · 상태 · 에이전트 · 폴더 · 변경 · 세션 id · 에이전트 세션 · 탭 · 조작.
-fn session_row(a: &Attachable, this_tab: Option<u32>) -> String {
+/// 세션 한 행 — 고르기 · 상태 · 에이전트 · 세션 ID · 세션명 · 폴더 · 탭 · 조작.
+fn session_row(
+    a: &Attachable,
+    profiles: &[crate::adapters::driven::store::agents::AgentProfile],
+    this_tab: Option<u32>,
+) -> String {
     let t = |k: &'static str| escape(&crate::domain::i18n::t(k));
     let (cls, label) = state_label(a);
+    let profile = profiles.iter().find(|p| p.name == a.agent);
+    let agent_text = session_agent_text(a, profile);
+    let exclude = profile
+        .map(crate::adapters::driving::manage::exclude_label)
+        .unwrap_or_default();
     let running = a.state == "running";
     // 폴더 — 같은 agent 로 띄운 세션이 여럿이면 이것이 유일하게 가르는 값이다. `None` 은
     // "agent 설정을 따른다" 이지 *"폴더가 없다"* 가 아니다 — 빈 칸으로 두지 않는다.
@@ -422,25 +515,19 @@ fn session_row(a: &Attachable, this_tab: Option<u32>) -> String {
             t("sup.form.inherit_cwd")
         ),
     };
-    // 남은 일 — 결정 대기 · 미커밋 · 마지막 활동. 모르면 회색 `—`.
+    // 상태 칸 툴팁 — 세 갈래로 접기 전의 상태와 남은 일(결정 대기 · 미커밋 · 마지막 활동). 남은 일
+    // 칸은 머리글에서 뺐다(사용자 지정 2026-11-18) — 값은 여기 남긴다.
     let rem = crate::adapters::driven::remaining::label(&a.remaining);
-    let rem = if rem == "-" {
-        table::nil()
+    let state_tip = if rem == "-" {
+        state_detail(a)
     } else {
-        format!(r#"<span title="{r}">{r}</span>"#, r = escape(&rem))
+        format!("{} · {rem}", state_detail(a))
     };
-    // 에이전트 쪽 세션 id 와 이름 — 이어받은 대화는 supervisor id 와 달라서, 다른 곳에서 쓰던
-    // 대화가 어느 행인지는 이 칸으로만 찾는다. 이름은 알 때만 괄호로 붙인다.
-    let agent_session = match (
-        a.agent_session_id.as_deref(),
-        a.agent_session_name.as_deref(),
-    ) {
-        (Some(id), Some(n)) => format!(
-            r#"<span class="pair">{} <span class="aname">({})</span></span>"#,
-            table::id(Some(id)),
-            escape(n)
-        ),
-        (id, _) => table::id(id),
+    // 세션 ID 는 **에이전트 쪽** 세션 id 다(사용자 지정 2026-11-18) — 이어받은 대화는 supervisor id 와
+    // 달라서, 다른 곳에서 쓰던 대화가 어느 행인지는 이 값으로 찾는다. supervisor id 는 검색 키에 남는다.
+    let session_name = match a.agent_session_name.as_deref().filter(|n| !n.is_empty()) {
+        Some(n) => format!(r#"<span title="{n}">{n}</span>"#, n = escape(n)),
+        None => table::nil(),
     };
     // 탭 — 물린 세션은 surface 가 세션 하나만 들 수 있어(`surface.meta` 1:1) 고르면 앞 탭의 짝이
     // 조용히 끊긴다. 그래서 목록에 두되 **어느 탭에 있는지** 적고 열기 단추를 안 낸다.
@@ -499,16 +586,17 @@ fn session_row(a: &Attachable, this_tab: Option<u32>) -> String {
     .collect::<Vec<_>>()
     .join(" ")
     .to_lowercase();
-    // 세션 id 는 **통째로** 싣는다(2026-10-02 · 상태줄과 같은 축). 오류 문면이 전체 id 로 오므로
+    // 세션 ID 는 **통째로** 싣는다(2026-10-02 · 상태줄과 같은 축). 오류 문면이 전체 id 로 오므로
     // 앞 8자만 보이면 대조하려고 CLI 를 따로 띄워야 한다. 칸이 좁으면 가운데만 줄인다.
     format!(
-        r##"<tr data-k="{key}" data-cwd="{row_cwd}"><td class="pickcol">{pick}</td><td><span class="dot {cls}"></span>{label}</td><td title="{agent}">{agent}</td><td class="path mono">{cwd}</td><td class="rem">{rem}</td><td class="mono">{sid}</td><td class="mono">{agent_session}</td><td class="num">{tab}</td><td class="acts">{open}{del}</td></tr>"##,
+        r##"<tr data-k="{key}" data-cwd="{row_cwd}"><td class="pickcol">{pick}</td><td title="{state_tip}"><span class="dot {cls}"></span>{label}</td><td title="{agent}">{agent}{exclude}</td><td class="mono">{sid}</td><td>{session_name}</td><td class="path mono">{cwd}</td><td class="num">{tab}</td><td class="acts">{open}{del}</td></tr>"##,
         key = escape(&key),
         // 폴더 거르기(연결 탭)가 쓰는 값 — 비교는 스크립트가 끝 `/` 와 대소문자를 접고 한다.
         row_cwd = escape(a.cwd.as_deref().unwrap_or_default()),
+        state_tip = escape(&state_tip),
         label = escape(&label),
-        agent = escape(&a.agent),
-        sid = table::id(Some(&a.id)),
+        agent = escape(&agent_text),
+        sid = table::id(a.agent_session_id.as_deref()),
     )
 }
 
@@ -523,21 +611,21 @@ fn connect_script(
 (function(){{
 var $=function(id){{return document.getElementById(id);}};
 
-/* agent -> folder */
-var sel=$('a'), cwd=$('c');
+/* profile -> folder. The profile is a radio in the #ppick table, or a text box
+   (#a) when the roster could not be read. */
+var cwd=$('c');
+function cur(){{return document.querySelector('#sform input[name=a]:checked')||$('a');}}
+function curVal(){{var r=cur();return r&&r.value?r.value:'';}}
 function fillCwd(){{
-  if(!sel||!cwd)return;
-  var o=sel.options[sel.selectedIndex];
-  if(!o)return;
+  if(!cwd)return;
+  var o=cur();
+  if(!o||o.type!=='radio')return;
   var d=o.getAttribute('data-cwd')||'';
   if(cwd.dataset.touched==='1')return;
   cwd.value=d;
   cwd.placeholder=d?d:'{ph}';
 }}
-if(sel){{
-  sel.addEventListener('change',fillCwd);
-  if(cwd && !cwd.value) fillCwd();
-}}
+if(cwd && !cwd.value) fillCwd();
 if(cwd)cwd.addEventListener('input',function(){{cwd.dataset.touched='1';}});
 
 /* agent -> models */
@@ -546,8 +634,7 @@ var CUSTOM='\u0001custom';
 function showInput(on){{if(mi)mi.style.display=on?'':'none';}}
 function fillModels(){{
   if(!ms)return;
-  var o=sel&&sel.options[sel.selectedIndex];
-  var e=MODELS[o?o.value:'']||{{l:[],n:''}};
+  var e=MODELS[curVal()]||{{l:[],n:''}};
   var keep=mi?mi.value:'';
   ms.innerHTML='';
   var add=function(v,t){{var x=document.createElement('option');x.value=v;x.textContent=t;ms.appendChild(x);}};
@@ -565,13 +652,11 @@ if(ms){{
     if(ms.value===CUSTOM){{showInput(true);if(mi){{mi.value='';mi.focus();}}}}
     else{{showInput(false);if(mi)mi.value=ms.value;}}
   }});
-  if(sel)sel.addEventListener('change',function(){{if(mi&&ms.value!==CUSTOM)mi.value='';fillModels();}});
   fillModels();
 }}
 window.supSetModels=function(name,e){{
   MODELS[name]=e;
-  var o=sel&&sel.options[sel.selectedIndex];
-  if(o&&o.value===name)fillModels();
+  if(curVal()===name)fillModels();
 }};
 
 /* start: GET submit leaves the page (white screen); a fragment stays in the document */
@@ -580,11 +665,11 @@ if(f)f.addEventListener('submit',function(e){{
   e.preventDefault();
   if(om)om.textContent='{starting}';
   if(ov)ov.classList.add('on');
-  var a=sel?sel.value:(document.getElementById('a')||{{}}).value||'';
+  var a=curVal();
   var c=cwd?cwd.value:'';
   var g=function(id){{var e=$(id);return e&&e.value?e.value.trim():'';}};
   var h='{START}=1&a='+encodeURIComponent(a)+'&c='+encodeURIComponent(c);
-  var extra=[['m','m'],['n','n'],['ad','ad'],['pm','pm']];
+  var extra=[['m','m'],['ad','ad'],['pm','pm']];
   for(var i=0;i<extra.length;i++){{
     var v=g(extra[i][1]);
     if(v)h+='&'+extra[i][0]+'='+encodeURIComponent(v);
@@ -634,7 +719,26 @@ if(cwd){{
   cwd.addEventListener('input',function(){{folderFilter();view();}});
   cwd.addEventListener('change',function(){{folderFilter();view();}});
 }}
-if(sel)sel.addEventListener('change',function(){{folderFilter();view();}});
+/* picking a profile: folder, models and the session filter follow it */
+function onProfile(){{
+  fillCwd();
+  if(ms){{if(mi&&ms.value!==CUSTOM)mi.value='';fillModels();}}
+  folderFilter();view();
+}}
+document.addEventListener('change',function(e){{
+  var t=e.target;
+  if(t&&t.name==='a'&&t.type==='radio')onProfile();
+}});
+/* clicking a profile row picks it */
+var pt=$('ppick');
+if(pt)pt.addEventListener('click',function(e){{
+  var r=e.target.closest&&e.target.closest('tbody tr'); if(!r||r.classList.contains('filler'))return;
+  var c=r.querySelector('input[name=a]'); if(!c||c.checked)return;
+  c.checked=true; onProfile();
+}});
+/* Enter in the profile search must not start a session */
+var pq=$('pq');
+if(pq)pq.addEventListener('keydown',function(e){{if(e.key==='Enter')e.preventDefault();}});
 /* the pager script is the last one in the document (every pane's table must exist
    first), so the first pass waits for it instead of running on a table it cannot
    see yet. */

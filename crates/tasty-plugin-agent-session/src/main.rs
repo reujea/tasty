@@ -858,6 +858,7 @@ mod user_scenarios {
             taken_by: None,
             agent_session_id: None,
             agent_session_name: None,
+            model: None,
             remaining: Default::default(),
         };
         let form =
@@ -1322,6 +1323,30 @@ mod brief_tests {
             ] {
                 assert!(outro.contains(cmd), "{name}: {cmd}");
             }
+        }
+    }
+
+    /// **surface id 를 쓰기 전에 `link-list` 로 다시 보라고 한다.**
+    ///
+    /// 안내는 처음 띄울 때만 간다. tasty 를 다시 띄우거나 세션을 다른 탭에서 열면 surface id 가 바뀌어
+    /// (실측 2 -> 4) 안내의 값이 다른 탭을 가리킬 수 있다 — `--surface` 를 말하는 문장이 확인 길을 같이 준다.
+    #[test]
+    fn every_locale_brief_says_to_recheck_the_surface_id() {
+        for (name, src) in [
+            ("en", include_str!("../lang/en.toml")),
+            ("ko", include_str!("../lang/ko.toml")),
+            ("ja", include_str!("../lang/ja.toml")),
+        ] {
+            let outro = src
+                .lines()
+                .find(|l| l.starts_with("outro = "))
+                .unwrap_or_else(|| panic!("{name}: outro 가 없다"));
+            let at = outro.find("`--surface`").expect("--surface 가 없다");
+            let sentence = &outro[at..at + outro[at..].find("\\n").expect("줄 끝")];
+            assert!(
+                sentence.contains("agent-session link-list"),
+                "{name}: surface id 를 다시 확인하는 길이 없다:\n{sentence}"
+            );
         }
     }
 
