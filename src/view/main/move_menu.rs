@@ -15,6 +15,15 @@ const ITEM_MOVE_TAB_HERE: u32 = 8;
 const ITEM_MOVE_PANE: u32 = 9;
 const ITEM_MOVE_PANE_HERE: u32 = 10;
 
+/// surface 이동 항목을 고른 결과.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SurfaceMove {
+    /// "서피스 이동" — 대기 슬롯에 담았다.
+    Cut,
+    /// "서피스를 이곳으로 이동" — 대기 중인 서피스를 옮겼다.
+    Moved,
+}
+
 impl MainView {
     /// "서피스 이동"과, 서피스가 대기 중일 때만 "서피스를 이곳으로 이동"을 붙인다.
     pub(super) fn push_surface_move_items(&self, items: &mut Vec<MenuItem>) {
@@ -32,15 +41,31 @@ impl MainView {
 
     /// surface 메뉴의 이동 항목을 처리한다. 이동 항목이 아니면 false를 반환한다.
     pub(super) fn apply_surface_move_selection(&mut self, surface_id: u32, item: u32) -> bool {
-        match item {
-            ITEM_MOVE_SURFACE => {
-                // 도메인 구조는 바꾸지 않고 대기 슬롯만 덮어쓴다.
-                self.state.pending_move = Some(PendingMove::Surface(surface_id));
+        match self.choose_surface_move(surface_id, item) {
+            Some(SurfaceMove::Cut) => {
                 self.state.toasts.push_info(
                     crate::i18n::t("toast.surface_cut"),
                     crate::adapters::ui::ToastScope::Surface(surface_id),
                 );
                 true
+            }
+            Some(SurfaceMove::Moved) => true,
+            None => false,
+        }
+    }
+
+    /// 이동 항목을 처리하고 무엇을 했는지 돌려준다. 알림은 호출자가 고른다 — webview 는 토스트가
+    /// 겹치면 통째로 숨겨지므로(`webview_sync::hidden_under_toast`) 페이지 안에서 알린다.
+    pub(super) fn choose_surface_move(
+        &mut self,
+        surface_id: u32,
+        item: u32,
+    ) -> Option<SurfaceMove> {
+        match item {
+            ITEM_MOVE_SURFACE => {
+                // 도메인 구조는 바꾸지 않고 대기 슬롯만 덮어쓴다.
+                self.state.pending_move = Some(PendingMove::Surface(surface_id));
+                Some(SurfaceMove::Cut)
             }
             ITEM_MOVE_SURFACE_HERE => {
                 if let Some(PendingMove::Surface(source)) = self.state.pending_move {
@@ -53,9 +78,9 @@ impl MainView {
                         .from_user_context_menu(),
                     );
                 }
-                true
+                Some(SurfaceMove::Moved)
             }
-            _ => false,
+            _ => None,
         }
     }
 
