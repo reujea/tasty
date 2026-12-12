@@ -225,3 +225,28 @@ impl HostExecutor {
         })
     }
 }
+
+impl HostExecutor {
+    /// Reconcile pending close/open notifications immediately before a resumed turn.
+    pub(super) fn verify_generation(
+        &self,
+        ws: u32,
+        id: &TaskId,
+        surface: u32,
+    ) -> Result<(), String> {
+        let seq = self.ctx.agent_seq.clone();
+        let runtime = self.ctx.budget.clone();
+        let id = id.clone();
+        self.ctx.with_memory(move |mem|{
+            let task=TaskStore::new(mem,HOST_OWNER,seq.as_ref()).get(ws,&id)
+                .map_err(|e|e.to_string())?.ok_or("missing agent task")?;
+            let Some(expected)=task.metadata.get("workflow_generation") else{return Ok(())};
+            let mut ledger=tasty_agent::budget::LedgerStore::new(mem,HOST_OWNER).load().map_err(|e|e.to_string())?;
+            runtime.apply_sessions(&mut ledger,&runtime.snapshot(super::now_ms()).context());
+            if ledger.entries.iter().any(|e|matches!(&e.origin,tasty_agent::budget::EntryOrigin::Direct{surface_id,generation,..}
+                if *surface_id==surface && expected.as_str()==Some(generation.as_str()))) {
+                Ok(())
+            }else{Err("workflow session closed or replaced".into())}
+        })
+    }
+}

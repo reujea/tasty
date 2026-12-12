@@ -280,6 +280,9 @@ impl HostExecutor {
         if !turn_ended || state != Some("idle") {
             return PollOutcome::Active;
         }
+        if let Err(e) = self.verify_generation(*workspace_id, task_id, *surface_id) {
+            return PollOutcome::Failed(e);
+        }
         let marker = new_attempt_token();
         if !self
             .ctx
@@ -348,6 +351,9 @@ impl HostExecutor {
                 }
                 return PollOutcome::Active;
             }
+        }
+        if let Err(e) = self.verify_generation(*workspace_id, task_id, *surface_id) {
+            return PollOutcome::Failed(e);
         }
         let binding = TurnBinding::new(
             *workspace_id,

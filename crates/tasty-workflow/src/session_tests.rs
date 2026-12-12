@@ -12,6 +12,7 @@ fn only_the_returned_surface_on_the_original_node_can_resume() -> Result<()> {
         "labels":[],"tasty":"unused","home":root,"repo":root,"root":root,
         "recipes":{"fix":{"command":{"kind":"agent","provider":"codex","instruction":"review"}}}}))?;
     let session = Session {
+        generation: "boot:1".into(),
         node: "host".into(),
         provider: "codex".into(),
         surface_id: 42,

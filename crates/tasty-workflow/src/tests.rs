@@ -216,13 +216,7 @@ fn cancellation_precedes_late_placement() -> Result<()> {
         )?;
         assert!(matches!(
             reply,
-            Reply::Report {
-                record: Record {
-                    state: State::Cancelled,
-                    ..
-                },
-                ..
-            }
+            Reply::Report {record,..} if matches!(record.state,State::Cancelled)
         ));
     }
     Ok(())

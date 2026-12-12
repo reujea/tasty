@@ -259,7 +259,7 @@ fn reconcile(plan: &Plan, job: &Job, state: &mut Journal, path: &Path) -> Result
                 record.state = State::Failed;
                 record.error = Some(e.to_string());
             }
-            r = record;
+            r = *record;
         }
         Reply::Busy | Reply::NoCandidate => {
             ensure!(r.run.is_none(), "lost acceptance");

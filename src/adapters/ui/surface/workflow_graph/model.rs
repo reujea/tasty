@@ -647,7 +647,7 @@ pub fn build_graph(
         .zip(incoming)
         .map(|(t, incoming)| WorkflowNodeData {
             id: t.id.clone(),
-            name: t.name.clone(),
+            name: placement_name(t),
             status: WorkflowStatus::from_state(&t.state),
             command_kind: task_command_kind(&t.command),
             on_failure_kind: on_failure_kind(&t.on_failure),
@@ -719,6 +719,23 @@ fn run_data(
         }
     }
     run
+}
+
+fn placement_name(task: &Task) -> String {
+    if matches!(&task.command,tasty_agent::TaskCommand::Custom{ipc_method,..} if ipc_method=="workflow.place")
+        && let Some(response) = task.accepted.as_ref().and_then(|a| a.response.as_ref())
+    {
+        let label = match response["state"].as_str() {
+            Some("no_candidate") => t("workflow.budget.why.no_candidate"),
+            Some("busy") => t("workflow.budget.label"),
+            Some("unreachable" | "unknown") => t("workflow.tooltip.unknown"),
+            _ => response["node"].as_str().unwrap_or_default(),
+        };
+        if !label.is_empty() {
+            return format!("{} · {label}", task.name);
+        }
+    }
+    task.name.clone()
 }
 
 /// 상세 패널이 보여줄 명령 문자열. dot 렌더의 라벨과 달리 사람이 읽는 형태다.

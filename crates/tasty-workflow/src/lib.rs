@@ -113,6 +113,8 @@ struct Record {
 }
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 struct Session {
+    #[serde(default)]
+    generation: String,
     node: String,
     provider: String,
     surface_id: u32,
@@ -158,7 +160,7 @@ enum Reply {
         reason: String,
     },
     Report {
-        record: Record,
+        record: Box<Record>,
         pack: Option<String>,
     },
 }

@@ -102,6 +102,8 @@ impl Config {
                 "missing session owner"
             );
             ensure!(Repo(&path).clean_head()? == sha, "session worktree moved");
+            ensure!(!s.generation.is_empty(), "session generation unavailable");
+            task["metadata"]["workflow_generation"] = json!(s.generation);
             task["command"]["session"] = json!({"kind":"existing","surface_id":s.surface_id});
         } else {
             Repo(&self.repo).import(&base, &sha, &STANDARD.decode(pack)?)?;
@@ -177,12 +179,27 @@ impl Config {
                 && session["state"] != "unknown"
                 && session["error"].is_null()
             {
-                record.session = Some(Session {
-                    node: self.node.clone(),
-                    origin: key.into(),
-                    provider: session["provider"].as_str().context("provider")?.into(),
-                    surface_id: serde_json::from_value(session["surface_id"].clone())?,
-                });
+                let budget = self.cli(&["budget-list"], &Value::Null)?;
+                let generation = budget["entries"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|e| {
+                        e["kind"] == "direct"
+                            && e["surface_id"] == session["surface_id"]
+                            && e["owner"]["workspace_id"] == self.workspace
+                            && e["owner"]["task_id"] == job["task_ids"][0]
+                    })
+                    .and_then(|e| e["generation"].as_str());
+                if let Some(generation) = generation {
+                    record.session = Some(Session {
+                        generation: generation.into(),
+                        node: self.node.clone(),
+                        origin: key.into(),
+                        provider: session["provider"].as_str().context("provider")?.into(),
+                        surface_id: serde_json::from_value(session["surface_id"].clone())?,
+                    });
+                }
             }
             let tree = self.root.join(&r.origin);
             let repo = Repo(&tree);
@@ -220,7 +237,10 @@ impl Config {
         } else {
             None
         };
-        Ok(Reply::Report { record, pack })
+        Ok(Reply::Report {
+            record: Box::new(record),
+            pack,
+        })
     }
 }
 
@@ -278,10 +298,10 @@ pub(super) fn handle(cfg: Config, msg: Message) -> Result<Reply> {
     } else {
         if cancelled {
             return Ok(Reply::Report {
-                record: Record {
+                record: Box::new(Record {
                     state: State::Cancelled,
                     ..Record::default()
-                },
+                }),
                 pack: None,
             });
         }
@@ -320,10 +340,10 @@ pub(super) fn handle(cfg: Config, msg: Message) -> Result<Reply> {
         if r.run.is_none() {
             if cancelled {
                 return Ok(Reply::Report {
-                    record: Record {
+                    record: Box::new(Record {
                         state: State::Cancelled,
                         ..Record::default()
-                    },
+                    }),
                     pack: None,
                 });
             }
