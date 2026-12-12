@@ -19,8 +19,7 @@ fn approved(results: &Value) -> Result<Vec<(String, String)>> {
                 .context("missing review outputs")?;
             let latest = outputs
                 .iter()
-                .filter(|(_, v)| !v.is_null())
-                .next_back()
+                .rfind(|(_, v)| !v.is_null())
                 .context("no completed review")?
                 .1;
             ensure!(latest["verdict"] == "pass", "{id} not approved");

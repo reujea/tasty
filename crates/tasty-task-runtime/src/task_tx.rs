@@ -259,6 +259,19 @@ impl<'a> TaskTx<'a> {
         dry_run: bool,
         now_ms: u64,
     ) -> Result<WorkflowPlan, AgentError> {
+        self.workflow_admit(scope, workspace_id, spec, dry_run, now_ms)?
+            .ok_or_else(|| AgentError::InvalidArgument("node busy".into()))
+    }
+
+    /// A placement refusal is distinguishable from a submitted workflow.
+    pub fn workflow_admit(
+        &mut self,
+        scope: &TaskScope,
+        workspace_id: u32,
+        spec: WorkflowSpec,
+        dry_run: bool,
+        now_ms: u64,
+    ) -> Result<Option<WorkflowPlan>, AgentError> {
         if let Some(cause) = self.svc.store_fallback()
             && spec.durability == GraphDurability::Required
         {
@@ -266,6 +279,7 @@ impl<'a> TaskTx<'a> {
                 cause: cause.to_string(),
             });
         }
+        let runtime = self.svc.budget().clone();
         let seq = scope.agent_seq().clone();
         let mut store = self.store(&seq);
         let plan = store.plan_workflow(workspace_id, spec, now_ms)?;
@@ -275,9 +289,13 @@ impl<'a> TaskTx<'a> {
                 .map_err(AgentError::InvalidArgument)?;
         }
         if dry_run {
-            return Ok(plan);
+            return Ok(Some(plan));
         }
-        store.submit_workflow(&plan)?;
+        if !store.submit_workflow_if(&plan, |mem| {
+            crate::budget::admit_remote(mem, &plan, &runtime, now_ms)
+        })? {
+            return Ok(None);
+        }
         let recovery = TerminalRecovery::default();
         recovery.track(scope.waker_hub(), workspace_id, None);
         self.effects.0.push(TaskEffect::JudgeRun {
@@ -286,7 +304,7 @@ impl<'a> TaskTx<'a> {
             workspace_id,
             run_id: plan.run_id.clone(),
         });
-        Ok(plan)
+        Ok(Some(plan))
     }
 
     pub fn task_list(

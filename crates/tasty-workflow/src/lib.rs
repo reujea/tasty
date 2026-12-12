@@ -97,6 +97,10 @@ impl State {
 }
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
 struct Record {
+    #[serde(default)]
+    proposal: u64,
+    #[serde(default)]
+    declined: Option<String>,
     state: State,
     node: Option<String>,
     run: Option<String>,

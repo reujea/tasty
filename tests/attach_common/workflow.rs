@@ -153,3 +153,39 @@ fn native_lane_submits_two_issues_and_an_all_finished_merge() {
     assert_eq!(jobs[2]["start_when"], "all_finished");
     assert_eq!(jobs[2]["needs"], json!(["issue_a", "issue_b"]));
 }
+
+#[test]
+fn competing_placements_cannot_both_take_the_last_cpu() {
+    let server = TastyInstance::spawn();
+    let ws = runner(&server);
+    server.call("agent.budget_set", json!({"cpu":"1"}));
+    let submit = |id: &str| {
+        server.call(
+            "agent.workflow_submit",
+            json!({"workspace_id":ws,"workflow":{
+            "contract_version":2,"jobs":[{"id":"execute","graph":{"tasks":[
+              {"id":id,"metadata":{"workflow_admission":"try","resources":{"cpu":"1"}},
+              "command":{"workspace_id":ws,"kind":"run","command":["sleep","10"]}}
+            ]}}]}}),
+        )
+    };
+    let first = submit("first");
+    assert!(first["id"].is_string(), "{first}");
+    let second = submit("second");
+    assert_eq!(second, json!({"admission":"busy"}));
+    let list = server.call("agent.workflow_list", json!({"workspace_id":ws}));
+    assert_eq!(list["total"], 1, "{list}");
+    let budget = server.call("agent.budget_list", json!({}));
+    assert_eq!(budget["used"]["cpu_millis"], 1000, "{budget}");
+    server.call("agent.task_cancel", json!({"workspace_id":ws,"id":"first"}));
+    assert!(tasty_utils::test_wait::holds_by_every(
+        Instant::now() + Duration::from_secs(15),
+        Duration::from_millis(100),
+        |_| { server.call("agent.budget_list", json!({}))["used"]["cpu_millis"] == 0 }
+    ));
+    assert!(submit("second")["id"].is_string());
+    server.call(
+        "agent.task_cancel",
+        json!({"workspace_id":ws,"id":"second"}),
+    );
+}

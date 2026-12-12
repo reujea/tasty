@@ -41,8 +41,11 @@ pub fn handle_workflow_submit(
         core,
         id,
         params,
-        move |tx| tx.workflow_submit(&scope, workspace_id, spec.clone(), false, now_ms()),
+        move |tx| tx.workflow_admit(&scope, workspace_id, spec.clone(), false, now_ms()),
         move |core, id, plan| {
+            let Some(plan) = plan else {
+                return JsonRpcResponse::success(id, json!({"admission":"busy"}));
+            };
             let jobs: Vec<Value> = plan
                 .jobs
                 .iter()

@@ -54,9 +54,22 @@ impl TaskStore<'_> {
     /// 검증한 실행을 원자 묶음 하나로 접수한다. 실패하면 아무 행도 남지 않는다. job 은 아직 열지
     /// 않는다(이어서 [`Self::judge_workflow_run`] 이 연다).
     pub fn submit_workflow(&mut self, plan: &WorkflowPlan) -> Result<()> {
+        self.submit_workflow_if(plan, |_| Ok(true)).map(|_| ())
+    }
+
+    /// Stage admission and workflow records in the same atomic write.
+    /// A refusal discards all staged changes including any provisional holds.
+    pub fn submit_workflow_if(
+        &mut self,
+        plan: &WorkflowPlan,
+        admit: impl FnOnce(&mut dyn tasty_memory::MemoryStorage) -> Result<bool>,
+    ) -> Result<bool> {
         let (owner, seq) = (self.owner.clone(), self.seq);
         let ws = plan.workspace_id;
         let mut staged = StagedMemory::new(&mut *self.mem);
+        if !admit(&mut staged)? {
+            return Ok(false);
+        }
         {
             let mut store = TaskStore::new(&mut staged, owner.clone(), seq);
             for t in plan.tasks() {
@@ -103,7 +116,7 @@ impl TaskStore<'_> {
             }
         }
         staged.commit().map_err(batch_error)?;
-        Ok(())
+        Ok(true)
     }
 
     /// 실행 하나를 판정하고 필요한 쓰기를 원자 묶음 하나로 확정한다. 실행이 없거나 이미 종결이면

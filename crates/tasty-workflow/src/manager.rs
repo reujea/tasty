@@ -94,7 +94,9 @@ impl Plan {
         let amount = parse_request(&job.resources).map_err(anyhow::Error::msg)?;
         let mut reason = State::NoCandidate;
         let mut last_error = None;
-        for node in self.nodes.keys() {
+        let mut nodes = self.nodes.keys().collect::<Vec<_>>();
+        nodes.sort_by_key(|node| state.jobs[&job.id].declined.as_ref() == Some(*node));
+        for node in nodes {
             if let Some(src) = &job.session_from
                 && state.jobs[src].node.as_ref() != Some(node)
             {
@@ -202,7 +204,10 @@ fn merge(plan: &Plan, job: &Job, m: &Merge, state: &mut Journal, path: &Path) ->
 
 fn reconcile(plan: &Plan, job: &Job, state: &mut Journal, path: &Path) -> Result<()> {
     let mut r = state.jobs[&job.id].clone();
-    let key = plan.key(job);
+    let mut key = plan.key(job);
+    if r.proposal != 0 {
+        key = digest(format!("{key}:{}", r.proposal).as_bytes());
+    }
     let node = if let Some(node) = &r.node {
         node.clone()
     } else {
@@ -243,6 +248,7 @@ fn reconcile(plan: &Plan, job: &Job, state: &mut Journal, path: &Path) -> Result
     match reply {
         Reply::Report { mut record, pack } => {
             ensure!(r.run.is_none() || r.run == record.run, "run changed");
+            record.proposal = r.proposal;
             record.node = Some(node);
             if state.cancelled && matches!(record.state, State::Succeeded) {
                 record.state = State::Cancelled;
@@ -258,6 +264,11 @@ fn reconcile(plan: &Plan, job: &Job, state: &mut Journal, path: &Path) -> Result
         Reply::Busy | Reply::NoCandidate => {
             ensure!(r.run.is_none(), "lost acceptance");
             r = Record {
+                proposal: r
+                    .proposal
+                    .checked_add(1)
+                    .context("too many placement refusals")?,
+                declined: Some(node),
                 state: if matches!(reply, Reply::Busy) {
                     State::Busy
                 } else {

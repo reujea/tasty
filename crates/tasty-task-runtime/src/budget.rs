@@ -250,3 +250,54 @@ pub(crate) fn prune_waiting(
         tracing::warn!("budget waiting entries of ws{workspace_id} not pruned: {e}");
     }
 }
+
+/// Single-task node admission shares the runner's reservation key. When the runner
+/// sees the task it adopts this grant instead of accounting for the demand twice.
+pub(crate) fn admit_remote(
+    mem: &mut dyn MemoryStorage,
+    plan: &tasty_agent::task::WorkflowPlan,
+    runtime: &BudgetRuntime,
+    now: u64,
+) -> Result<bool, tasty_agent::AgentError> {
+    let Some(task) = plan
+        .tasks()
+        .find(|t| t.metadata["workflow_admission"] == "try")
+    else {
+        return Ok(true);
+    };
+    if plan.tasks().count() != 1
+        || !task.metadata["semaphore"].is_null()
+        || !task.metadata["resource"].is_null()
+    {
+        return Err(tasty_agent::AgentError::InvalidArgument(
+            "placement requires a single independent task".into(),
+        ));
+    }
+    let amount = task_demand(task).map_err(tasty_agent::AgentError::InvalidArgument)?;
+    let session = match &task.command {
+        tasty_agent::TaskCommand::Agent {
+            provider,
+            session: tasty_agent::task::AgentSession::New { .. },
+            ..
+        } => runtime.session_amount(provider),
+        _ => budget::Amount::default(),
+    };
+    if amount.is_zero() && session.is_zero() {
+        return Ok(true);
+    }
+    let ctx = runtime.snapshot(now).context();
+    LedgerStore::new(mem, HOST_OWNER).transact(|ledger| {
+        runtime.apply_sessions(ledger, &ctx);
+        matches!(
+            budget::runner_request_with_session(
+                ledger,
+                plan.workspace_id,
+                &task.id,
+                amount,
+                session,
+                &ctx
+            ),
+            budget::GateDecision::Granted
+        )
+    })
+}

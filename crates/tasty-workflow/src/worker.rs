@@ -110,6 +110,9 @@ impl Config {
         let id = format!("d{}", &key[..48]);
         task["id"] = json!(id);
         task["metadata"]["resources"] = resources;
+        if task["metadata"]["semaphore"].is_null() && task["metadata"]["resource"].is_null() {
+            task["metadata"]["workflow_admission"] = json!("try");
+        }
         let mut returned = json!({});
         match task["command"]["kind"].as_str() {
             Some("run") => task["command"]["cwd"] = json!(path),
@@ -267,6 +270,9 @@ pub(super) fn handle(cfg: Config, msg: Message) -> Result<Reply> {
         save(&tombstone, &true)?;
     }
     let cancelled = tombstone.try_exists()?;
+    if path.with_extension("busy").try_exists()? {
+        return Ok(Reply::Busy);
+    }
     let mut r: Receipt = if path.try_exists()? {
         load(&path)?
     } else {
@@ -291,6 +297,7 @@ pub(super) fn handle(cfg: Config, msg: Message) -> Result<Reply> {
         let (budget, used) = cfg.capacity()?;
         let amount = parse_request(resources).map_err(anyhow::Error::msg)?;
         if let Some(reason) = capacity(budget, used, amount) {
+            save(&path.with_extension("busy"), &true)?;
             return Ok(reason);
         }
         let receipt = match cfg.prepare(&key, msg.request) {
@@ -322,6 +329,10 @@ pub(super) fn handle(cfg: Config, msg: Message) -> Result<Reply> {
             }
             ensure!(cfg.enabled, "node disabled");
             let reply = cfg.cli(&["workflow-submit", "--request-key", &key, "-"], &r.spec)?;
+            if reply["admission"] == "busy" {
+                save(&path.with_extension("busy"), &true)?;
+                return Ok(Reply::Busy);
+            }
             r.run = Some(reply["id"].as_str().context("submission id")?.into());
         }
         save(&path, &r)?;
