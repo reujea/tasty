@@ -14,7 +14,7 @@ impl Plan {
             "invalid workflow"
         );
         oid(&self.base)?;
-        let mut prior = BTreeMap::new();
+        let mut prior: BTreeMap<String, &Job> = BTreeMap::new();
         for job in &self.jobs {
             ensure!(
                 !job.id.is_empty() && !prior.contains_key(&job.id),
@@ -364,3 +364,7 @@ pub(super) fn nodes(plan: Plan) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;
