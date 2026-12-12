@@ -72,7 +72,55 @@ impl Repo<'_> {
                 sha,
             ])?;
         }
-        ensure!(Repo(path).clean_head()? == sha, "worktree changed");
+        self.check_tree(path, sha)?;
+        Ok(())
+    }
+    fn check_tree(&self, path: &Path, sha: &str) -> Result<()> {
+        ensure!(
+            !path.is_symlink() && path.join(".git").is_file(),
+            "expected linked worktree"
+        );
+        let tree = Repo(path);
+        let common = |repo: &Repo<'_>| -> Result<std::path::PathBuf> {
+            Ok(Path::new(&repo.text(&[
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-common-dir",
+            ])?)
+            .canonicalize()?)
+        };
+        ensure!(
+            common(self)? == common(&tree)?,
+            "worktree belongs to another repository"
+        );
+        ensure!(
+            tree.text(&["rev-parse", "--abbrev-ref", "HEAD"])? == "HEAD",
+            "worktree has a branch"
+        );
+        ensure!(tree.clean_head()? == sha, "worktree changed");
+        Ok(())
+    }
+    /// Remove a detached scratch checkout only when it still points at the
+    /// original input and has no tracked, untracked or ignored changes.
+    pub fn release(&self, path: &Path, sha: &str) -> Result<()> {
+        self.check_tree(path, sha)?;
+        ensure!(
+            Repo(path)
+                .text(&[
+                    "status",
+                    "--porcelain",
+                    "--ignored",
+                    "--untracked-files=all"
+                ])?
+                .is_empty(),
+            "worktree has local files"
+        );
+        self.text(&[
+            "worktree",
+            "remove",
+            "--",
+            path.to_str().context("invalid worktree path")?,
+        ])?;
         Ok(())
     }
     fn descendant(&self, base: &str, tip: &str) -> Result<()> {

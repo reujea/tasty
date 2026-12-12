@@ -109,6 +109,12 @@ impl Config {
             task["command"]["session"] = json!({"kind":"existing","surface_id":s.surface_id});
         } else {
             Repo(&self.repo).import(&base, &sha, &STANDARD.decode(pack)?)?;
+            let intent = path.with_extension("checkout");
+            if !intent.try_exists()? {
+                ensure!(!path.try_exists()?, "worktree path already occupied");
+                save(&intent, &sha)?;
+            }
+            ensure!(load::<String>(&intent)? == sha, "worktree input changed");
             Repo(&self.repo).checkout(&path, &sha)?;
         }
         if let Some(review) = feedback {
@@ -247,9 +253,26 @@ impl Config {
         }
         if record.state.done() {
             save(&self.root.join(key).with_extension("result"), &record)?;
+            if matches!(record.state, State::Succeeded | State::Failed) && !r.publish {
+                self.release_scratch(key, r);
+            }
         }
         self.result(r, record)
     }
+    fn release_scratch(&self, key: &str, r: &Receipt) {
+        let tree = self.root.join(key);
+        let kind = r.spec["jobs"][0]["graph"]["tasks"][0]["command"]["kind"].as_str();
+        if r.origin != key
+            || !matches!(kind, Some("run" | "human_input"))
+            || !tree.with_extension("checkout").is_file()
+        {
+            return;
+        }
+        if let Err(error) = Repo(&self.repo).release(&tree, &r.input) {
+            tracing::warn!(key,%error,"retaining workflow checkout");
+        }
+    }
+
     fn result(&self, r: &Receipt, record: Record) -> Result<Reply> {
         let pack = if r.publish && matches!(record.state, State::Succeeded) {
             let tip = record.sha.as_deref().context("missing SHA")?;
@@ -420,6 +443,7 @@ pub(super) fn handle(cfg: Config, msg: Message) -> Result<Reply> {
             let reply = cfg.cli(&["workflow-submit", "--request-key", &key, "-"], &r.spec)?;
             if reply["admission"] == "busy" {
                 save(&path.with_extension("busy"), &true)?;
+                cfg.release_scratch(&key, &r);
                 return Ok(Reply::Busy);
             }
             r.run = Some(reply["id"].as_str().context("submission id")?.into());

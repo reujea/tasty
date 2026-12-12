@@ -233,3 +233,25 @@ fn cancellation_precedes_late_placement() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn release_only_touches_clean_detached_trees_registered_to_the_owner() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let a = d.path().join("a");
+    let b = d.path().join("b");
+    let scratch = d.path().join("tree");
+    fs::create_dir(&a)?;
+    fs::create_dir(&b)?;
+    let sha = init(&a);
+    init(&b);
+    Repo(&a).checkout(&scratch, &sha)?;
+    assert!(Repo(&b).release(&scratch, &sha).is_err());
+    fs::write(scratch.join("local"), "keep")?;
+    assert!(Repo(&a).release(&scratch, &sha).is_err());
+    assert_eq!(fs::read_to_string(scratch.join("local"))?, "keep");
+    fs::remove_file(scratch.join("local"))?;
+    Repo(&a).release(&scratch, &sha)?;
+    assert!(!scratch.exists());
+    assert_eq!(Repo(&a).head()?, sha);
+    Ok(())
+}
