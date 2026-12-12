@@ -90,7 +90,11 @@ impl Config {
             let owner: Receipt = load(&self.root.join(&origin).with_extension("json"))?;
             let outcome: Record = load(&self.root.join(&origin).with_extension("result"))?;
             ensure!(
-                owner.workspace == self.workspace && outcome.session.as_ref() == Some(s),
+                owner.workspace == self.workspace
+                    && owner.run.is_some()
+                    && owner.run == outcome.run
+                    && matches!(outcome.state, State::Succeeded)
+                    && outcome.session.as_ref() == Some(s),
                 "missing session owner"
             );
             ensure!(Repo(&path).clean_head()? == sha, "session worktree moved");
@@ -304,3 +308,7 @@ pub(super) fn handle(cfg: Config, msg: Message) -> Result<Reply> {
     r.cancelled = cancelled;
     cfg.report(&key, &r)
 }
+
+#[cfg(test)]
+#[path = "session_tests.rs"]
+mod session_tests;
