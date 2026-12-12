@@ -56,7 +56,7 @@
 - `publish`가 있는 작업은 변경을 커밋한다. 중앙이 pack을 검사하고 로컬 브랜치를 반영하면 후속 task가 열린다. 이후 생산 노드를 끊어도 소비 노드는 중앙에서 그 커밋을 받는다. 검증 작업은 HEAD와 작업본을 바꾸지 않는다. Git pack은 연결별로 분할하고 Base64 인코딩 후 128 MiB까지만 전송한다.
 - `params.resources`는 실행 노드의 요구량이다. 기본 단일 task는 노드의 장부와 실행 기록을 함께 쓴다. 가용 후보가 계속 없지만 총량을 감당할 수 있는 노드가 있으면 그 노드의 대기열에 들어간다. 별도 lease나 semaphore가 있는 recipe는 해당 게이트를 거친 뒤 기존 runner가 예산을 판정한다.
 - 같은 job의 직접 선행 task를 `source`로 지정한다. agent 세션을 이어 쓸 때는 `resume`을 true로 설정한다. 노드, provider, 원래 실행, surface와 세대가 일치해야 한다. 새 세션 recipe에는 해당 노드의 실제 부모 surface가 필요하다.
-- `tasty agent workflow-get --workspace 513 --id RUN_ID --format json`의 nodes에서 placement를 읽는다. `task-get`에서도 노드와 요청 상태를 볼 수 있다. 입력 대기는 `tasty-workflow answer --node linux --request REQUEST --wait-id WAIT_ID --answer 'true'`로 답한다. 선택지가 있으면 `--choice`를 쓴다. provider 자체 입력은 해당 세션에서 처리한다.
+- `tasty agent workflow-get --workspace 513 --id RUN_ID --format json`의 nodes에서 placement를 읽는다. `task-get`에서도 노드와 요청 상태를 볼 수 있다. 종결 후에도 배치 노드, 실행 ID와 결과 SHA가 남는다. 실패하면 오류 사유를 표시하고 취소하면 중앙의 취소 상태를 표시한다. 중앙의 취소 표시는 원격 프로세스 종료 확인과 시점이 다를 수 있다. 입력 대기는 `tasty-workflow answer --node linux --request REQUEST --wait-id WAIT_ID --answer 'true'`로 답한다. 선택지가 있으면 `--choice`를 쓴다. provider 자체 입력은 해당 세션에서 처리한다.
 
 ### Conductor용 v2 workflow
 

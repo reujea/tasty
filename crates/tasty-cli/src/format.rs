@@ -442,16 +442,8 @@ fn format_task_get(result: &serde_json::Value) -> Result<()> {
     } else {
         outln!("state: {state}")?;
     }
-    if result
-        .pointer("/command/ipc_method")
-        .and_then(|v| v.as_str())
-        == Some("workflow.place")
-        && let Some(placement) = result.pointer("/accepted/response")
-    {
-        outln!(
-            "placement: {}",
-            serde_json::json!({"node":placement["node"],"state":placement["state"],"run":placement["run"],"sha":placement["sha"],"error":placement["error"],"awaiting_input":placement["awaiting_input"]})
-        )?;
+    if let Some(placement) = result.get("placement") {
+        outln!("placement: {placement}")?;
     }
     for line in task_postprocess_lines(result) {
         outln!("{line}")?;

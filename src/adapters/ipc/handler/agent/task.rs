@@ -278,12 +278,15 @@ fn task_with_phase(task: &Task, handles: &std::collections::HashSet<TaskId>) -> 
     if let (Some(phase), Some(obj)) = (task_phase(task, handles), v.as_object_mut()) {
         obj.insert("phase".to_string(), Value::from(phase));
     }
-    with_awaiting_input(&mut v, task);
+    with_task_status(&mut v, task);
     v
 }
 
 /// 입력을 기다리는 task 면 기다리는 내용과 답할 명령(`awaiting_input`)을 싣는다.
-pub(super) fn with_awaiting_input(v: &mut Value, task: &Task) {
+pub(super) fn with_task_status(v: &mut Value, task: &Task) {
+    if let (Some(placement), Some(obj)) = (task.workflow_placement(), v.as_object_mut()) {
+        obj.insert("placement".into(), placement);
+    }
     if let (Some(view), Some(obj)) = (
         tasty_agent::task::input_wait::awaiting_view(task, now_ms()),
         v.as_object_mut(),
@@ -412,7 +415,7 @@ fn stored_task_response(id: Value, stored: StoredTask) -> JsonRpcResponse {
         {
             let phase = task_phase_with_handle(&t, has_handle);
             let mut v = serde_json::to_value(&t).unwrap_or(Value::Null);
-            with_awaiting_input(&mut v, &t);
+            with_task_status(&mut v, &t);
             // 러너가 TTL 을 갱신하지 못해 lease·permit 을 잃은 기록. 없으면 키를 싣지 않는다.
             if !holding_warnings.is_empty()
                 && let Some(obj) = v.as_object_mut()

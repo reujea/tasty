@@ -180,7 +180,9 @@ impl HostExecutor {
                 error: None,
             })
         } else {
-            PollOutcome::Failed(format!("remote task: {answer}"))
+            let node = answer["node"].as_str().unwrap_or("unassigned");
+            let reason = answer["error"].as_str().or(state).unwrap_or("failed");
+            PollOutcome::Failed(format!("remote task on {node}: {reason}"))
         }
     }
 }

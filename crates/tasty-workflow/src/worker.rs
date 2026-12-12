@@ -192,6 +192,12 @@ impl Config {
                 .map(str::to_owned),
             ..Record::default()
         };
+        if matches!(record.state, State::Failed) {
+            record.error = get["nodes"][0]["error"]
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| job["error"].as_str().map(str::to_owned));
+        }
         if let Some(wait) = get["nodes"][0].get("awaiting_input") {
             let mut wait = wait.clone();
             if let Some(obj) = wait.as_object_mut() {

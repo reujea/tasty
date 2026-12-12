@@ -127,6 +127,19 @@ fn one_native_job_moves_a_commit_between_two_workers() {
     }
     let sha = git(&repo, &["rev-parse", "work/test"]);
     assert_ne!(sha, base);
+    for row in result["nodes"].as_array().unwrap() {
+        let placement = &row["placement"];
+        assert_eq!(placement["state"], "succeeded", "{row}");
+        assert_eq!(placement["sha"], sha);
+        assert_eq!(
+            placement["node"],
+            if row["id"] == "write" {
+                "writer"
+            } else {
+                "reader"
+            }
+        );
+    }
     assert_eq!(
         fs::read_to_string(a.user_home().join("starts")).unwrap(),
         "start\n"
@@ -363,5 +376,88 @@ fn zero_exit_without_reviews_does_not_merge_and_failed_issues_reach_the_merge_jo
             git(&repo, &["rev-parse", &format!("work/issue_{id}")]),
             base
         );
+    }
+}
+
+#[test]
+fn remote_failure_and_cancellation_survive_terminal_projection() {
+    let central = TastyInstance::spawn();
+    let node = TastyInstance::spawn();
+    let repo = central.user_home().join("repo");
+    fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(
+        &repo,
+        &[
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "base",
+        ],
+    );
+    let base = git(&repo, &["rev-parse", "HEAD"]);
+    let link = register(
+        &node,
+        &identity(&central),
+        &repo,
+        "worker",
+        r#"if test -e "$1"; then sleep 45; else touch "$1"; exit 37; fi"#,
+    );
+    fs::write(
+        central.tasty_home().join("workflow-pool.json"),
+        json!({"repo":repo,"nodes":{"worker":link}}).to_string(),
+    )
+    .unwrap();
+    let ws = runner(&central);
+    for expected in ["failed", "cancelled"] {
+        let submitted = central.call("agent.workflow_submit",json!({"workspace_id":ws,"workflow":{
+            "contract_version":2,"jobs":[{"id":"issue","graph":{"tasks":[
+                {"id":expected,"command":{"kind":"custom","ipc_method":"workflow.place","params":{"recipe":"job","base":base,"labels":["worker"]}}}
+            ]}}]}}));
+        let mut cancelled = false;
+        let mut row = Value::Null;
+        assert!(
+            tasty_utils::test_wait::holds_by_every(
+                Instant::now() + Duration::from_secs(35),
+                Duration::from_millis(150),
+                |_| {
+                    let result = central.call(
+                        "agent.workflow_get",
+                        json!({"workspace_id":ws,"id":submitted["id"],"format":"json"}),
+                    );
+                    row = result["nodes"][0].clone();
+                    if expected == "cancelled"
+                        && !cancelled
+                        && row["placement"]["state"] == "running"
+                        && row["placement"]["run"].is_string()
+                    {
+                        central.call(
+                            "agent.task_cancel",
+                            json!({"workspace_id":ws,"id":expected}),
+                        );
+                        cancelled = true;
+                    }
+                    result["run"]["state"] == "finished"
+                }
+            ),
+            "{row}"
+        );
+        let task = central.call("agent.task_get", json!({"workspace_id":ws,"id":expected}));
+        assert_eq!(row["state"], expected, "{row}");
+        assert_eq!(row["placement"]["state"], expected, "{row}");
+        assert_eq!(row["placement"]["node"], "worker");
+        assert_eq!(row["placement"], task["placement"]);
+        assert!(row["placement"]["awaiting_input"].is_null());
+        if expected == "failed" {
+            assert!(
+                row["placement"]["error"].as_str().unwrap().contains("37"),
+                "{row}"
+            );
+            assert!(task["state"]["error"].as_str().unwrap().contains("37"));
+        }
     }
 }

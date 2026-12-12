@@ -722,9 +722,7 @@ fn run_data(
 }
 
 fn placement_name(task: &Task) -> String {
-    if matches!(&task.command,tasty_agent::TaskCommand::Custom{ipc_method,..} if ipc_method=="workflow.place")
-        && let Some(response) = task.accepted.as_ref().and_then(|a| a.response.as_ref())
-    {
+    if let Some(response) = task.workflow_placement() {
         let label = match response["state"].as_str() {
             Some("no_candidate") => t("workflow.budget.why.no_candidate"),
             Some("busy") => t("workflow.budget.label"),
