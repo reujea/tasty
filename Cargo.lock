@@ -5743,6 +5743,7 @@ dependencies = [
  "tasty-ui-widgets",
  "tasty-utils",
  "tasty-view",
+ "tasty-workflow",
  "tempfile",
  "termwiz",
  "tiny_http",
@@ -5848,15 +5849,12 @@ name = "tasty-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
  "clap",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "tasty-agent",
  "tasty-approval",
  "tasty-doc-guards",
- "tasty-git-core",
  "tasty-host-plugin",
  "tasty-i18n",
  "tasty-ipc",
@@ -5870,6 +5868,7 @@ dependencies = [
  "tasty-test-support",
  "tasty-tui-simulator",
  "tasty-utils",
+ "tasty-workflow",
  "tempfile",
  "thiserror 1.0.69",
  "tokio",
@@ -6509,6 +6508,7 @@ dependencies = [
  "tasty-reaper",
  "tasty-test-support",
  "tasty-utils",
+ "tasty-workflow",
  "tempfile",
  "tracing",
  "windows-sys 0.59.0",
@@ -6688,6 +6688,23 @@ dependencies = [
  "tracing",
  "wgpu",
  "winit",
+]
+
+[[package]]
+name = "tasty-workflow"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tasty-agent",
+ "tasty-git-core",
+ "tasty-ipc",
+ "tasty-remote",
+ "tasty-utils",
+ "tempfile",
 ]
 
 [[package]]

@@ -175,6 +175,17 @@ impl AttachEndpoint {
 
     /// handshake할 연결: 남은 첫 채널, 없으면 끝점에서 새로 연다. 직접 포트는 여기서 토큰을 읽고, 아직
     /// 열지 않은 SSH 경로는 여기서 연다.
+    /// Dial an authenticated request channel over this existing direct or SSH route.
+    pub fn request_client(
+        &mut self,
+        timeout: std::time::Duration,
+    ) -> anyhow::Result<remote_link::RequestClient> {
+        let cancel = remote_link::AttemptCancel::new();
+        let config = remote_link::dial_config(remote_link::device_key()?, timeout);
+        remote_link::dial_request(self.connection(&cancel)?, &config, &cancel)
+            .map_err(anyhow::Error::from)
+    }
+
     fn connection(&mut self, cancel: &remote_link::AttemptCancel) -> anyhow::Result<Connection> {
         self.resolve_profile(|profile| {
             let (target, remote_tasty, port_mode, port_file) =

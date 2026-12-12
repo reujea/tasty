@@ -7,6 +7,7 @@ pub(super) struct Config {
     enabled: bool,
     labels: Vec<String>,
     workspace: u64,
+    port_file: Option<PathBuf>,
     tasty: PathBuf,
     home: PathBuf,
     repo: PathBuf,
@@ -29,6 +30,9 @@ struct Receipt {
 impl Config {
     fn cli(&self, args: &[&str], input: &Value) -> Result<Value> {
         let mut cmd = Command::new(&self.tasty);
+        if let Some(port) = &self.port_file {
+            cmd.arg("--port-file").arg(port);
+        }
         cmd.env("TASTY_HOME", &self.home)
             .env_remove("TASTY_SURFACE_ID")
             .arg("agent")
@@ -242,6 +246,20 @@ pub(super) fn handle(cfg: Config, msg: Message) -> Result<Reply> {
     let path = cfg.root.join(&key).with_extension("json");
     let _guard = lock(&path)?;
     let tombstone = path.with_extension("cancel");
+    if matches!(msg.request, Request::Place { .. }) {
+        let fingerprint = digest(&serde_json::to_vec(&msg.request)?);
+        let body = path.with_extension("request");
+        if body.try_exists()? {
+            let original: String = load(&body)?;
+            if original != fingerprint {
+                return Ok(Reply::Rejected {
+                    reason: "placement key already bound to another body".into(),
+                });
+            }
+        } else {
+            save(&body, &fingerprint)?;
+        }
+    }
     if matches!(msg.request, Request::Cancel) {
         save(&tombstone, &true)?;
     }

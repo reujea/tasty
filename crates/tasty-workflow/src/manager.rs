@@ -313,7 +313,7 @@ fn journal(plan: &Plan) -> Result<PathBuf> {
     fs::create_dir_all(&dir)?;
     Ok(dir.join(digest(plan.key.as_bytes())).with_extension("json"))
 }
-pub(super) fn run(file: &Path, wait: bool, cancel: bool) -> Result<()> {
+pub fn run(file: &Path, wait: bool, cancel: bool, mut output: impl std::io::Write) -> Result<()> {
     let plan: Plan = load(file)?;
     plan.validate()?;
     let path = journal(&plan)?;
@@ -342,7 +342,7 @@ pub(super) fn run(file: &Path, wait: bool, cancel: bool) -> Result<()> {
         save(&path, &state)?;
         step(&plan, &mut state, &path)?;
         drop(guard);
-        println!("{}", serde_json::to_string(&state)?);
+        writeln!(output, "{}", serde_json::to_string(&state)?)?;
         if state.jobs.values().all(|r| r.state.done()) {
             ensure!(
                 cancel
@@ -360,18 +360,18 @@ pub(super) fn run(file: &Path, wait: bool, cancel: bool) -> Result<()> {
         std::thread::sleep(Duration::from_secs(2));
     }
 }
-pub(super) fn status(file: &Path) -> Result<()> {
+pub fn status(file: &Path, mut output: impl std::io::Write) -> Result<()> {
     let plan = load(file)?;
-    println!("{}", fs::read_to_string(journal(&plan)?)?);
+    writeln!(output, "{}", fs::read_to_string(journal(&plan)?)?)?;
     Ok(())
 }
-pub(super) fn nodes(plan: Plan) -> Result<()> {
+pub(super) fn nodes(plan: Plan, mut output: impl std::io::Write) -> Result<()> {
     for node in plan.nodes.keys() {
         let response = match plan.call(node, "", Request::Probe) {
             Ok(reply) => serde_json::to_value(reply)?,
             Err(e) => json!({"error":e.to_string()}),
         };
-        println!("{}", json!({"node":node,"response":response}));
+        writeln!(output, "{}", json!({"node":node,"response":response}))?;
     }
     Ok(())
 }

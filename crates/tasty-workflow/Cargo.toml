@@ -1,0 +1,23 @@
+[package]
+name = "tasty-workflow"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Distributed workflow placement, receipts and Git handoff"
+repository = "https://github.com/tasty-terminal/tasty"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+tasty-agent = { path = "../tasty-agent" }
+tasty-git-core = { path = "../tasty-git-core", features = ["workflow"] }
+tasty-ipc = { path = "../tasty-ipc" }
+tasty-remote = { path = "../tasty-remote" }
+tasty-utils = { path = "../tasty-utils" }
+
+[lints]
+workspace = true

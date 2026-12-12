@@ -70,3 +70,37 @@ fn other_methods_are_not_found_on_the_request_channel() {
         .call("workspace.overview", json!({}), CALL_WAIT)
         .expect("the channel still answers");
 }
+
+#[test]
+fn workflow_probe_requires_a_registered_device_and_tracks_participation() {
+    let server = common::TastyInstance::spawn();
+    let client = open_request_channel(server.port());
+    let probe = || {
+        client.call(
+            "workflow.node",
+            json!({"node":"test","key":"","request":{"op":"probe"}}),
+            CALL_WAIT,
+        )
+    };
+    assert!(probe().is_err());
+    let home = server.tasty_home();
+    let configure = |controller: String, enabled: bool| {
+        let config = json!({
+            "controller":controller, "node":"test","enabled":enabled,
+            "workspace":server.create_workspace("node").id,
+            "labels":["cpu"],"repo":home,"root":home.join("work"),
+            "port_file":server.user_home().join(common::TEST_PORT_FILE),
+            "recipes":{"check":{"command":{"kind":"run","command":["true"]}}}
+        });
+        std::fs::write(home.join("workflow-node.json"), config.to_string()).unwrap();
+    };
+    configure("other".into(), true);
+    assert!(probe().is_err());
+    let id = attach_common::client_key().id().to_string();
+    configure(id.clone(), true);
+    let reply = probe().expect("authorized node probe");
+    assert_eq!(reply["recipes"], json!(["check"]));
+    assert!(reply["budget"].is_object());
+    configure(id, false);
+    assert_eq!(probe().unwrap()["recipes"], json!([]));
+}

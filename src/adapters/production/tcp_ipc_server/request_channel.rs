@@ -126,7 +126,11 @@ impl<'a> RemoteRequests<'a> {
 }
 
 impl RequestHandler for RemoteRequests<'_> {
-    fn handle(&self, _peer: &PeerInfo, method: &str, params: Value) -> Result<Value, Value> {
+    fn handle(&self, peer: &PeerInfo, method: &str, params: Value) -> Result<Value, Value> {
+        if method == "workflow.node" {
+            return tasty_workflow::native::serve(&peer.device_id().to_string(), params)
+                .map_err(|e| error_value(-32003, &e.to_string()));
+        }
         self.call(method, params)
     }
 }

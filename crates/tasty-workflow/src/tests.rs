@@ -175,16 +175,16 @@ fn lost_ack_recovers_pinned_run_without_another_submission() -> Result<()> {
             jobs: BTreeMap::from([("check".to_owned(), unknown)]),
         },
     )?;
-    run(&file, false, false)?;
+    run(&file, false, false, std::io::sink())?;
     fs::remove_file(config)?;
-    run(&file, false, false)?;
+    run(&file, false, false, std::io::sink())?;
     let recovered: Journal = load(&journal_path)?;
     assert_eq!(recovered.jobs["check"].run, accepted.run);
     assert_eq!(recovered.jobs["check"].node.as_deref(), Some("b"));
     let mut changed = plan;
     changed.jobs[0].recipe = Some("different".into());
     save(&file, &changed)?;
-    assert!(run(&file, false, false).is_err());
+    assert!(run(&file, false, false, std::io::sink()).is_err());
     Ok(())
 }
 

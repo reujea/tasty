@@ -7,9 +7,7 @@ description = "Tasty CLI — commands/request/run wiring for the `tasty` binary"
 repository = "https://github.com/tasty-terminal/tasty"
 
 [dependencies]
-tasty-git-core = { path = "../tasty-git-core", features = ["workflow"] }
-sha2 = "0.10"
-base64 = "0.22"
+tasty-workflow = { path = "../tasty-workflow" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
