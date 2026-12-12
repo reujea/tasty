@@ -145,3 +145,101 @@ fn conductor_checks_review_and_target_in_one_transaction() -> Result<()> {
     assert_eq!(merged, repo.read("integration")?);
     Ok(())
 }
+
+#[test]
+fn lost_ack_recovers_pinned_run_without_another_submission() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path();
+    let base = init(dir);
+    let config = dir.join("node.json");
+    save(
+        &config,
+        &json!({"node":"b","enabled":false,"workspace":7,"labels":[],
+        "tasty":"never-called","home":dir,"repo":dir,"root":dir,"recipes":{}}),
+    )?;
+    let plan: Plan = serde_json::from_value(json!({
+        "repo":dir,"key":"replay","base":base,"nodes":{
+            "a":{"host":"local","binary":"unused","config":"missing"},
+            "b":{"host":"local","binary":"unused","config":config}
+        },"jobs":[{"id":"check","recipe":"review"}]}))?;
+    let file = dir.join("plan.json");
+    save(&file, &plan)?;
+    let key = plan.key(&plan.jobs[0]);
+    let journal_path = journal(&plan)?;
+    let accepted = Record {
+        state: State::Succeeded,
+        sha: Some(base),
+        run: Some("w:1".into()),
+        ..Record::default()
+    };
+    save(
+        &dir.join(&key).with_extension("json"),
+        &json!({"workspace":7,"input":accepted.sha,
+        "publish":false,"spec":{},"run":"w:1","cancelled":false,"origin":key}),
+    )?;
+    save(&dir.join(&key).with_extension("result"), &accepted)?;
+    let unknown = Record {
+        state: State::Unknown,
+        node: Some("b".into()),
+        ..Record::default()
+    };
+    save(
+        &journal_path,
+        &Journal {
+            fingerprint: digest(&serde_json::to_vec(&plan)?),
+            cancelled: false,
+            jobs: BTreeMap::from([("check".to_owned(), unknown)]),
+        },
+    )?;
+    run(&file, false, false)?;
+    fs::remove_file(config)?;
+    run(&file, false, false)?;
+    let recovered: Journal = load(&journal_path)?;
+    assert_eq!(recovered.jobs["check"].run, accepted.run);
+    assert_eq!(recovered.jobs["check"].node.as_deref(), Some("b"));
+    let mut changed = plan;
+    changed.jobs[0].recipe = Some("different".into());
+    save(&file, &changed)?;
+    assert!(run(&file, false, false).is_err());
+    Ok(())
+}
+
+#[test]
+fn cancellation_precedes_late_placement() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path();
+    let cfg = json!({"node":"a","enabled":true,"workspace":7,"labels":[],
+        "tasty":"never-called","home":dir,"repo":dir,"root":dir,"recipes":{}});
+    for request in [
+        Request::Cancel,
+        Request::Place {
+            recipe: "build".into(),
+            resources: empty(),
+            base: String::new(),
+            sha: String::new(),
+            pack: String::new(),
+            session: None,
+            publish: false,
+        },
+    ] {
+        let reply = worker::handle(
+            serde_json::from_value(cfg.clone())?,
+            Message {
+                node: "a".into(),
+                key: digest(b"cancel"),
+                request,
+            },
+        )?;
+        assert!(matches!(
+            reply,
+            Reply::Report {
+                record: Record {
+                    state: State::Cancelled,
+                    ..
+                },
+                ..
+            }
+        ));
+    }
+    Ok(())
+}
