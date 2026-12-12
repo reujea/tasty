@@ -17,7 +17,6 @@ pub(super) struct Config {
 #[derive(Serialize, Deserialize)]
 struct Receipt {
     workspace: u64,
-    base: String,
     input: String,
     publish: bool,
     spec: Value,
@@ -72,6 +71,7 @@ impl Config {
         else {
             bail!("expected placement")
         };
+        let session = session.map(|s| *s);
         let mut task = self.recipes.get(&recipe).context("unknown recipe")?.clone();
         let origin = session
             .as_ref()
@@ -88,8 +88,9 @@ impl Config {
                 "wrong provider"
             );
             let owner: Receipt = load(&self.root.join(&origin).with_extension("json"))?;
+            let outcome: Record = load(&self.root.join(&origin).with_extension("result"))?;
             ensure!(
-                owner.workspace == self.workspace && owner.run.is_some(),
+                owner.workspace == self.workspace && outcome.session.as_ref() == Some(s),
                 "missing session owner"
             );
             ensure!(Repo(&path).clean_head()? == sha, "session worktree moved");
@@ -119,7 +120,6 @@ impl Config {
             "result":{"output":{"from_task":id}},"resources":returned}]});
         Ok(Receipt {
             workspace: self.workspace,
-            base,
             input: sha,
             publish,
             spec,
@@ -155,7 +155,7 @@ impl Config {
             let id = job["task_ids"][0].as_str().context("task id")?;
             self.cli(&["task-cancel", "--id", id], &Value::Null)?;
         }
-        let mut pack = None;
+
         if matches!(record.state, State::Succeeded) {
             let session = &job["result"]["resources"]["agent"];
             record.session = r.session.clone();
@@ -172,14 +172,40 @@ impl Config {
             }
             let tree = self.root.join(&r.origin);
             let repo = Repo(&tree);
-            let sha = repo.clean_head()?;
-            if r.publish {
-                pack = Some(STANDARD.encode(repo.export(&r.input, &sha)?));
-            } else {
-                ensure!(sha == r.input, "job changed reviewed SHA");
+            let sha = match repo.clean_head() {
+                Ok(sha) => sha,
+                Err(e) => {
+                    return Ok(Reply::Rejected {
+                        reason: e.to_string(),
+                    });
+                }
+            };
+            if !r.publish && sha != r.input {
+                return Ok(Reply::Rejected {
+                    reason: "job changed reviewed SHA".into(),
+                });
             }
             record.sha = Some(sha);
         }
+        if record.state.done() {
+            save(&self.root.join(key).with_extension("result"), &record)?;
+        }
+        self.result(r, record)
+    }
+    fn result(&self, r: &Receipt, record: Record) -> Result<Reply> {
+        let pack = if r.publish && matches!(record.state, State::Succeeded) {
+            let tip = record.sha.as_deref().context("missing SHA")?;
+            match Repo(&self.repo).export(&r.input, tip) {
+                Ok(bytes) => Some(STANDARD.encode(bytes)),
+                Err(e) => {
+                    return Ok(Reply::Rejected {
+                        reason: e.to_string(),
+                    });
+                }
+            }
+        } else {
+            None
+        };
         Ok(Reply::Report { record, pack })
     }
 }
@@ -254,6 +280,9 @@ pub(super) fn handle(cfg: Config, msg: Message) -> Result<Reply> {
         receipt
     };
     ensure!(r.workspace == cfg.workspace, "workspace changed");
+    if path.with_extension("result").try_exists()? {
+        return cfg.result(&r, load(&path.with_extension("result"))?);
+    }
     if r.run.is_none() {
         r.run = cfg.find(&key)?;
         if r.run.is_none() {

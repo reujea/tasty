@@ -8,16 +8,19 @@ struct Journal {
 }
 
 impl Plan {
-    fn validate(&self) -> Result<()> {
+    pub(super) fn validate(&self) -> Result<()> {
         ensure!(
-            !self.key.is_empty() && self.repo.is_absolute() && !self.jobs.is_empty(),
+            !self.key.is_empty()
+                && !self.key.contains('\0')
+                && self.repo.is_absolute()
+                && !self.jobs.is_empty(),
             "invalid workflow"
         );
         oid(&self.base)?;
         let mut prior: BTreeMap<String, &Job> = BTreeMap::new();
         for job in &self.jobs {
             ensure!(
-                !job.id.is_empty() && !prior.contains_key(&job.id),
+                !job.id.is_empty() && !job.id.contains('\0') && !prior.contains_key(&job.id),
                 "duplicate or empty job"
             );
             for dep in &job.needs {
@@ -79,7 +82,7 @@ impl Plan {
             pack: STANDARD.encode(Repo(&self.repo).export(&self.base, &sha)?),
             base: self.base.clone(),
             sha,
-            session,
+            session: session.map(Box::new),
             publish: job.publish.is_some(),
         })
     }
@@ -220,12 +223,20 @@ fn reconcile(plan: &Plan, job: &Job, state: &mut Journal, path: &Path) -> Result
     )?;
     if matches!(reply, Reply::Missing) {
         ensure!(r.run.is_none() && !state.cancelled, "lost receipt");
-        reply = plan.call(&node, &key, plan.placement(job, state)?)?;
+        reply = match plan.placement(job, state) {
+            Ok(req) => plan.call(&node, &key, req)?,
+            Err(e) => Reply::Rejected {
+                reason: e.to_string(),
+            },
+        };
     }
     match reply {
         Reply::Report { mut record, pack } => {
             ensure!(r.run.is_none() || r.run == record.run, "run changed");
             record.node = Some(node);
+            if state.cancelled && matches!(record.state, State::Succeeded) {
+                record.state = State::Cancelled;
+            }
             if matches!(record.state, State::Succeeded)
                 && let Err(e) = handoff(plan, job, state, &record, pack)
             {

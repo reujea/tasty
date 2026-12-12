@@ -1,6 +1,6 @@
 //! Explicitly opted-in, direct SSH workflow nodes. No network listener.
+mod conductor;
 mod manager;
-
 mod worker;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -27,6 +27,8 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Pin the target SHA and print an issue, review and merge plan.
+    Conductor { lane: PathBuf },
     /// Reconcile ready jobs once, or keep polling until completion.
     Run {
         plan: PathBuf,
@@ -118,7 +120,7 @@ struct Record {
     result: Value,
     session: Option<Session>,
 }
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 struct Session {
     node: String,
     provider: String,
@@ -136,7 +138,7 @@ enum Request {
         base: String,
         sha: String,
         pack: String,
-        session: Option<Session>,
+        session: Option<Box<Session>>,
         publish: bool,
     },
     Poll,
@@ -257,6 +259,10 @@ fn send(endpoint: &Endpoint, message: &Message) -> Result<Reply> {
 }
 fn main() -> Result<()> {
     match Cli::parse().action {
+        Action::Conductor { lane } => println!(
+            "{}",
+            serde_json::to_string_pretty(&conductor::compile(load(&lane)?)?)?
+        ),
         Action::Worker { config } => {
             let msg = serde_json::from_reader(std::io::stdin().lock())?;
             println!(
