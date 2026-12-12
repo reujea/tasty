@@ -99,8 +99,12 @@ impl State {
 }
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
 struct Record {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    awaiting_input: Option<Value>,
     #[serde(default)]
     proposal: u64,
+    #[serde(default)]
+    queue: bool,
     #[serde(default)]
     declined: Option<String>,
     state: State,
@@ -135,8 +139,15 @@ enum Request {
         pack: String,
         session: Option<Box<Session>>,
         publish: bool,
+        #[serde(default)]
+        queue: bool,
     },
     Poll,
+    Answer {
+        wait_id: String,
+        answer: Value,
+        choice: Option<String>,
+    },
     Cancel,
 }
 #[derive(Serialize, Deserialize)]
@@ -149,6 +160,9 @@ struct Message {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 enum Reply {
+    Answered {
+        result: Value,
+    },
     Capabilities {
         labels: Vec<String>,
         recipes: Vec<String>,
@@ -175,7 +189,19 @@ fn load<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
         &fs::read(path).with_context(|| path.display().to_string())?,
     )?)
 }
-fn lock(path: &Path) -> Result<File> {
+struct Guard(File);
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        // A concurrently forked child can retain the file description until
+        // exec. Release the advisory lock explicitly before closing our copy.
+        if let Err(e) = self.0.unlock() {
+            tracing::warn!("workflow unlock: {e}");
+        }
+    }
+}
+
+fn lock(path: &Path) -> Result<Guard> {
     let file = File::options()
         .read(true)
         .write(true)
@@ -183,7 +209,7 @@ fn lock(path: &Path) -> Result<File> {
         .truncate(false)
         .open(path.with_extension("lock"))?;
     file.try_lock().context("workflow is being reconciled")?;
-    Ok(file)
+    Ok(Guard(file))
 }
 fn save(path: &Path, value: &impl Serialize) -> Result<()> {
     let dir = path.parent().context("state directory")?;

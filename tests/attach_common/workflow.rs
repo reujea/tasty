@@ -159,33 +159,132 @@ fn competing_placements_cannot_both_take_the_last_cpu() {
     let server = TastyInstance::spawn();
     let ws = runner(&server);
     server.call("agent.budget_set", json!({"cpu":"1"}));
-    let submit = |id: &str| {
+    let submit = |id: &str, mode: &str| {
         server.call(
             "agent.workflow_submit",
             json!({"workspace_id":ws,"workflow":{
             "contract_version":2,"jobs":[{"id":"execute","graph":{"tasks":[
-              {"id":id,"metadata":{"workflow_admission":"try","resources":{"cpu":"1"}},
+              {"id":id,"metadata":{"workflow_admission":mode,"resources":{"cpu":"1"}},
               "command":{"workspace_id":ws,"kind":"run","command":["sleep","10"]}}
             ]}}]}}),
         )
     };
-    let first = submit("first");
+    let first = submit("first", "try");
     assert!(first["id"].is_string(), "{first}");
-    let second = submit("second");
+    let second = submit("second", "try");
     assert_eq!(second, json!({"admission":"busy"}));
     let list = server.call("agent.workflow_list", json!({"workspace_id":ws}));
     assert_eq!(list["total"], 1, "{list}");
     let budget = server.call("agent.budget_list", json!({}));
     assert_eq!(budget["used"]["cpu_millis"], 1000, "{budget}");
+    assert!(submit("queued", "queue")["id"].is_string());
+    let queued = server.call("agent.budget_list", json!({}));
+    assert!(
+        queued["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["task_id"] == "queued" && row["state"] == "waiting"),
+        "{queued}"
+    );
+    server.call(
+        "agent.task_cancel",
+        json!({"workspace_id":ws,"id":"queued"}),
+    );
     server.call("agent.task_cancel", json!({"workspace_id":ws,"id":"first"}));
     assert!(tasty_utils::test_wait::holds_by_every(
         Instant::now() + Duration::from_secs(15),
         Duration::from_millis(100),
         |_| { server.call("agent.budget_list", json!({}))["used"]["cpu_millis"] == 0 }
     ));
-    assert!(submit("second")["id"].is_string());
+    assert!(submit("second", "try")["id"].is_string());
     server.call(
         "agent.task_cancel",
         json!({"workspace_id":ws,"id":"second"}),
     );
+}
+
+#[test]
+fn remote_input_wait_accepts_one_answer_on_the_original_receipt() {
+    use base64::Engine;
+    let host = TastyInstance::spawn();
+    let ws = runner(&host);
+    let repo = host.user_home().join("input");
+    fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    git(
+        &repo,
+        &[
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "base",
+        ],
+    );
+    let base = git(&repo, &["rev-parse", "HEAD"]);
+    let pack = base64::engine::general_purpose::STANDARD.encode(
+        tasty_git_core::workflow::Repo(&repo)
+            .export(&base, &base)
+            .unwrap(),
+    );
+    let port = host.user_home().join(common::TEST_PORT_FILE);
+    let cfg = json!({"node":"input","controller":attach_common::client_key().id().to_string(),
+        "workspace":ws,"enabled":true,"labels":[],"repo":repo,"port_file":port,
+        "root":host.user_home().join("input-trees"),"recipes":{"ask":{"command":{"kind":"human_input","prompt":"Proceed?"}}}});
+    fs::write(
+        host.tasty_home().join("workflow-node.json"),
+        cfg.to_string(),
+    )
+    .unwrap();
+    let client = open_request_channel(host.port());
+    let key = "d".repeat(64);
+    let request = |body: Value| {
+        client.call(
+            "workflow.node",
+            json!({"key":key,"node":"input","request":body}),
+            CALL_WAIT,
+        )
+    };
+    let placement = json!({"op":"place","recipe":"ask","resources":{},"base":base,"sha":base,"pack":pack,"publish":false});
+    let first = request(placement.clone()).unwrap();
+    let again = request(placement.clone()).unwrap();
+    assert!(first["record"]["run"].is_string(), "{first}");
+    assert_eq!(first["record"]["run"], again["record"]["run"]);
+    let mut changed = placement;
+    changed["publish"] = json!(true);
+    assert_eq!(request(changed).unwrap()["status"], "rejected");
+    let mut report = Value::Null;
+    let poll = || request(json!({"op":"poll"})).unwrap();
+    assert!(
+        tasty_utils::test_wait::holds_by_every(
+            Instant::now() + Duration::from_secs(12),
+            Duration::from_millis(200),
+            |_| {
+                report = poll();
+                report["record"]["awaiting_input"]["wait_id"].is_string()
+            }
+        ),
+        "{report}"
+    );
+    let wait = &report["record"]["awaiting_input"];
+    assert_eq!(wait["request"], key);
+    let answer = json!({"op":"answer","wait_id":wait["wait_id"],"answer":"approved"});
+    assert_eq!(request(answer.clone()).unwrap()["status"], "answered");
+    assert!(request(answer).is_err());
+    assert!(
+        tasty_utils::test_wait::holds_by_every(
+            Instant::now() + Duration::from_secs(12),
+            Duration::from_millis(200),
+            |_| {
+                report = poll();
+                report["record"]["state"] == "succeeded"
+            }
+        ),
+        "{report}"
+    );
+    assert_eq!(report["record"]["result"]["outputs"]["output"], "approved");
 }

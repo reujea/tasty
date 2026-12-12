@@ -6,6 +6,7 @@ use super::*;
 pub(super) struct Policy {
     target: String,
     check: Vec<String>,
+    remote: Option<String>,
 }
 
 fn approved(results: &Value) -> Result<Vec<(String, String)>> {
@@ -43,6 +44,16 @@ pub(super) fn merge(
         "unexpected integration branch"
     );
     let base = oid(params["base"].as_str().context("base")?)?;
+    let remote = if params["publish"] == true {
+        Some(
+            policy
+                .remote
+                .as_deref()
+                .context("publication is disabled")?,
+        )
+    } else {
+        None
+    };
     let pins = approved(results)?;
     let checks: Vec<_> = pins
         .iter()
@@ -54,7 +65,7 @@ pub(super) fn merge(
     fs::create_dir_all(&dir)?;
     let _guard = lock(&dir.join("integration"))?;
     let receipt = dir.join(format!("integration-{key}.json"));
-    let digest = digest(&serde_json::to_vec(&(params, results))?);
+    let digest = digest(&serde_json::to_vec(&(params, results, remote))?);
     let candidate = if receipt.try_exists()? {
         let (old, tip): (String, String) = load(&receipt)?;
         ensure!(old == digest, "integration inputs changed");
@@ -94,7 +105,15 @@ pub(super) fn merge(
         );
         repo.accept(&policy.target, Some(base), &candidate, &checks)?;
     }
-    Ok(json!({"state":"succeeded","sha":candidate,"target":policy.target}))
+    if let Some(remote) = remote {
+        repo.publish(remote, &policy.target, base, &candidate)?;
+    }
+    let result = json!({"state":"succeeded","sha":candidate,"target":policy.target,"published":remote.is_some()});
+    let event = dir.join(format!("merged-{key}.json"));
+    if !event.try_exists()? {
+        save(&event, &result)?;
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -132,6 +151,7 @@ fn only_the_checked_candidate_advances_the_target() {
     let mut policy = Policy {
         target: "integration".into(),
         check: vec!["false".into()],
+        remote: None,
     };
     assert!(merge(root, &policy, &params, &results, "run").is_err());
     assert_eq!(Repo(root).read("integration").unwrap(), Some(base));
@@ -145,4 +165,62 @@ fn only_the_checked_candidate_advances_the_target() {
         done["sha"],
         Repo(root).read("integration").unwrap().unwrap()
     );
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn publication_is_opt_in_and_remote_confirmation_precedes_the_event() {
+    use crate::fixture::{git, init};
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let base = init(root);
+    git(root, &["branch", "integration"]);
+    let remote = tempfile::tempdir().unwrap();
+    git(
+        root,
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            ".",
+            remote.path().to_str().unwrap(),
+        ],
+    );
+    git(
+        root,
+        &["remote", "add", "fixture", remote.path().to_str().unwrap()],
+    );
+    git(root, &["commit", "--allow-empty", "-qm", "work"]);
+    git(root, &["branch", "work/issue_a"]);
+    let sha = Repo(root).head().unwrap();
+    let results = json!({"issue_a":{"state":"succeeded","outputs":{"round_0":{"verdict":"pass","reviewed_sha":sha}}}});
+    let params = json!({"base":base,"target":"integration","publish":true});
+    let mut policy = Policy {
+        target: "integration".into(),
+        check: vec!["true".into()],
+        remote: None,
+    };
+    let run = |p: &Policy| merge(root, p, &params, &results, "publish");
+    assert!(run(&policy).is_err());
+    let event = root.join(".git/tasty-workflows/merged-publish.json");
+    assert!(!event.exists());
+    policy.remote = Some("fixture".into());
+    git(
+        remote.path(),
+        &["config", "receive.denyCurrentBranch", "refuse"],
+    );
+    git(
+        remote.path(),
+        &["config", "receive.hideRefs", "refs/heads/integration"],
+    );
+    assert!(run(&policy).is_err());
+    assert!(!event.exists());
+    git(remote.path(), &["config", "--unset", "receive.hideRefs"]);
+    let answer = run(&policy).unwrap();
+    assert_eq!(
+        Repo(remote.path()).read("integration").unwrap().unwrap(),
+        answer["sha"]
+    );
+    assert_eq!(load::<Value>(&event).unwrap(), answer);
+    assert_eq!(run(&policy).unwrap(), answer);
 }

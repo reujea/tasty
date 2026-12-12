@@ -11,6 +11,8 @@ struct Lane {
     base: String,
     target: String,
     issues: Vec<Issue>,
+    #[serde(default)]
+    publish: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -47,7 +49,7 @@ pub fn compile(value: Value) -> Result<Value> {
     }
     jobs.push(json!({"id":"merge","needs":ids,"start_when":"all_finished","graph":{"tasks":[{
         "id":"integrate","metadata":{"semaphore":{"name":"tasty-develop-merge"}},
-        "command":{"kind":"custom","ipc_method":MERGE,"params":{"issues":ids,"base":lane.base,"target":lane.target}}
+        "command":{"kind":"custom","ipc_method":MERGE,"params":{"issues":ids,"base":lane.base,"target":lane.target,"publish":lane.publish}}
     }]}}));
     let spec = json!({"contract_version":2,"name":lane.name,"jobs":jobs});
     tasty_agent::task::workflow::run::WorkflowSpec::from_json(&spec)?;

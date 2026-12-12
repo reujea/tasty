@@ -259,10 +259,12 @@ pub(crate) fn admit_remote(
     runtime: &BudgetRuntime,
     now: u64,
 ) -> Result<bool, tasty_agent::AgentError> {
-    let Some(task) = plan
-        .tasks()
-        .find(|t| t.metadata["workflow_admission"] == "try")
-    else {
+    let Some(task) = plan.tasks().find(|t| {
+        matches!(
+            t.metadata["workflow_admission"].as_str(),
+            Some("try" | "queue")
+        )
+    }) else {
         return Ok(true);
     };
     if plan.tasks().count() != 1
@@ -298,6 +300,6 @@ pub(crate) fn admit_remote(
                 &ctx
             ),
             budget::GateDecision::Granted
-        )
+        ) || task.metadata["workflow_admission"] == "queue"
     })
 }

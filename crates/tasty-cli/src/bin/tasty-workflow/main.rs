@@ -9,6 +9,19 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Answer the specified input wait on a pinned placement.
+    Answer {
+        #[arg(long)]
+        node: String,
+        #[arg(long)]
+        request: String,
+        #[arg(long)]
+        wait_id: String,
+        #[arg(long, conflicts_with = "choice", required_unless_present = "choice")]
+        answer: Option<String>,
+        #[arg(long)]
+        choice: Option<String>,
+    },
     /// Generate a v2 workflow for agent workflow-submit.
     Native { lane: PathBuf },
     /// Print the device ID for this Tasty home.
@@ -39,6 +52,23 @@ fn main() -> Result<()> {
                 &std::fs::read(lane)?
             )?)?)?
         ),
+        Action::Answer {
+            node,
+            request,
+            wait_id,
+            answer,
+            choice,
+        } => {
+            let value = answer
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()?
+                .unwrap_or_default();
+            println!(
+                "{}",
+                tasty_workflow::native::answer(node, request, wait_id, value, choice)?
+            );
+        }
         Action::Device => println!("{}", tasty_ipc::remote_link::device_key()?.id()),
         Action::Conductor { lane } => {
             println!("{}", serde_json::to_string_pretty(&conductor_plan(&lane)?)?)

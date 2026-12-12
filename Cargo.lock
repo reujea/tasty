@@ -6705,6 +6705,7 @@ dependencies = [
  "tasty-remote",
  "tasty-utils",
  "tempfile",
+ "tracing",
 ]
 
 [[package]]

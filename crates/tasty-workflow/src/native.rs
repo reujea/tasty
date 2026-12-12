@@ -167,3 +167,33 @@ pub fn advance(ticket: &Value, cancel: bool) -> Result<Value> {
         &plan, spec.input, cancel,
     )?)?)
 }
+
+/// Address an existing receipt, never a workspace or task selected by the caller.
+pub fn answer(
+    node: String,
+    key: String,
+    wait_id: String,
+    answer: Value,
+    choice: Option<String>,
+) -> Result<Value> {
+    let home = tasty_utils::path::tasty_home().context("data home")?;
+    let pool: Pool = load(&home.join("workflow-pool.json"))?;
+    let link = pool
+        .nodes
+        .get(&node)
+        .and_then(|e| e.link.as_ref())
+        .context("unknown workflow node")?;
+    let reply = link.call(&Message {
+        node,
+        key,
+        request: Request::Answer {
+            wait_id,
+            answer,
+            choice,
+        },
+    })?;
+    match reply {
+        Reply::Answered { result } => Ok(result),
+        _ => bail!("no open input wait on this placement"),
+    }
+}

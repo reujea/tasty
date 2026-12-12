@@ -77,6 +77,7 @@ impl Plan {
             .map(|s| state.jobs[s].session.clone().context("session unavailable"))
             .transpose()?;
         Ok(Request::Place {
+            queue: state.jobs[&job.id].queue,
             recipe: job.recipe.clone().context("recipe")?,
             resources: job.resources.clone(),
             pack: STANDARD.encode(Repo(&self.repo).export(&self.base, &sha)?),
@@ -94,6 +95,7 @@ impl Plan {
         let amount = parse_request(&job.resources).map_err(anyhow::Error::msg)?;
         let mut reason = State::NoCandidate;
         let mut last_error = None;
+        let mut wait_at = None;
         let mut nodes = self.nodes.keys().collect::<Vec<_>>();
         nodes.sort_by_key(|node| state.jobs[&job.id].declined.as_ref() == Some(*node));
         for node in nodes {
@@ -123,9 +125,21 @@ impl Plan {
             }
             match capacity(budget, used, amount) {
                 None => return Ok(Ok(node.clone())),
-                Some(Reply::Busy) => reason = State::Busy,
+                Some(Reply::Busy) => {
+                    reason = State::Busy;
+                    if wait_at.is_none() {
+                        wait_at = Some(node.clone());
+                    }
+                }
                 _ => {}
             }
+        }
+        // A second pass with no free alternative joins one node's existing
+        // protection queue. Further polls keep that node and its original age.
+        if matches!(state.jobs[&job.id].state, State::Busy)
+            && let Some(node) = wait_at
+        {
+            return Ok(Ok(node));
         }
         Ok(Err((reason, last_error)))
     }
@@ -213,6 +227,8 @@ fn reconcile(plan: &Plan, job: &Job, state: &mut Journal, path: &Path) -> Result
     } else {
         match plan.select(job, state)? {
             Ok(node) => {
+                r.queue = matches!(r.state, State::Busy)
+                    && r.declined.as_ref().is_none_or(|d| d == &node);
                 r.node = Some(node.clone());
                 r.state = State::Unknown;
                 state.jobs.insert(job.id.clone(), r.clone());
@@ -221,6 +237,7 @@ fn reconcile(plan: &Plan, job: &Job, state: &mut Journal, path: &Path) -> Result
             }
             Err((reason, error)) => {
                 r.error = error;
+                r.declined = None;
                 r.state = reason;
                 state.jobs.insert(job.id.clone(), r);
                 return Ok(());

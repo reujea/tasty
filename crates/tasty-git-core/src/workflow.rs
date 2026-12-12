@@ -24,6 +24,7 @@ impl Repo<'_> {
         let mut child = Command::new("git")
             .current_dir(self.0)
             .env("GIT_NO_REPLACE_OBJECTS", "1")
+            .env("GIT_TERMINAL_PROMPT", "0")
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -177,5 +178,45 @@ impl Repo<'_> {
             "-m",
             "Merge reviewed workflow change",
         ])
+    }
+}
+
+impl Repo<'_> {
+    /// Publish only to an explicitly configured remote, with the reviewed base
+    /// as a lease. A lost acknowledgement is resolved by reading the remote ref.
+    pub fn publish(&self, remote: &str, target: &str, base: &str, tip: &str) -> Result<()> {
+        ensure!(
+            !remote.starts_with('-') && self.text(&["remote"])?.lines().any(|n| n == remote),
+            "unknown remote"
+        );
+        self.descendant(base, tip)?;
+        let reference = self.branch(target)?;
+        ensure!(
+            self.read(target)?.as_deref() == Some(tip),
+            "local target changed"
+        );
+        let observe = || -> Result<String> {
+            let row = self.text(&["ls-remote", "--refs", remote, &reference])?;
+            let (sha, found) = row.split_once('\t').context("missing remote target")?;
+            ensure!(found == reference, "unexpected remote ref");
+            Ok(oid(sha)?.to_owned())
+        };
+        let before = observe()?;
+        if before == tip {
+            return Ok(());
+        }
+        ensure!(before == base, "remote target changed");
+        let sent = self.text(&[
+            "push",
+            "--porcelain",
+            &format!("--force-with-lease={reference}:{base}"),
+            remote,
+            &format!("{tip}:{reference}"),
+        ]);
+        if observe()? != tip {
+            sent?;
+            anyhow::bail!("remote did not confirm reviewed tip");
+        }
+        Ok(())
     }
 }

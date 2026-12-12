@@ -473,6 +473,21 @@ impl<'a> TaskTx<'a> {
         self.track(scope, workspace_id, true);
         let seq = scope.agent_seq().clone();
         let (task, downstream) = self.store(&seq).cancel(workspace_id, task_id, now_ms)?;
+        if task.metadata["workflow_admission"] == "queue" {
+            // Waiting entries have no process. A grant remains owned by the
+            // runner until it has verified that execution actually stopped.
+            let ctx = self.svc.budget().snapshot(now_ms).context();
+            if let Err(e) = crate::budget::transact(self.mem, |ledger| {
+                use tasty_agent::budget::{EntryOrigin, EntryState, runner_release};
+                let waiting=ledger.entries.iter().any(|e|e.state==EntryState::Waiting &&
+                    matches!(&e.origin,EntryOrigin::Runner{workspace_id:w,task_id:id,..} if *w==workspace_id && id==task_id));
+                if waiting {
+                    runner_release(ledger, workspace_id, task_id, &ctx);
+                }
+            }) {
+                tracing::warn!("pending placement cleanup deferred to runner: {e}");
+            }
+        }
         self.fire_all(
             scope,
             workspace_id,

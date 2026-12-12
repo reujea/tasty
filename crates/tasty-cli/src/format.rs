@@ -450,7 +450,7 @@ fn format_task_get(result: &serde_json::Value) -> Result<()> {
     {
         outln!(
             "placement: {}",
-            serde_json::json!({"node":placement["node"],"state":placement["state"],"run":placement["run"],"sha":placement["sha"],"error":placement["error"]})
+            serde_json::json!({"node":placement["node"],"state":placement["state"],"run":placement["run"],"sha":placement["sha"],"error":placement["error"],"awaiting_input":placement["awaiting_input"]})
         )?;
     }
     for line in task_postprocess_lines(result) {

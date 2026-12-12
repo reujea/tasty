@@ -71,6 +71,7 @@ impl Config {
             pack,
             session,
             publish,
+            queue,
         } = request
         else {
             bail!("expected placement")
@@ -113,7 +114,8 @@ impl Config {
         task["id"] = json!(id);
         task["metadata"]["resources"] = resources;
         if task["metadata"]["semaphore"].is_null() && task["metadata"]["resource"].is_null() {
-            task["metadata"]["workflow_admission"] = json!("try");
+            task["metadata"]["workflow_admission"] =
+                if queue { json!("queue") } else { json!("try") };
         }
         let mut returned = json!({});
         match task["command"]["kind"].as_str() {
@@ -126,7 +128,7 @@ impl Config {
                 task["command"]["session"]["cwd"] = json!(path);
                 returned = json!({"agent":{"opened_by":id}});
             }
-            Some("agent") => {}
+            Some("agent" | "human_input") => {}
             _ => bail!("unsupported recipe"),
         }
         let spec = json!({"contract_version":2,"jobs":[{"id":"execute","graph":{"tasks":[task]},
@@ -155,6 +157,7 @@ impl Config {
             Some("succeeded") => State::Succeeded,
             Some("failed" | "not_started") => State::Failed,
             Some("cancelled") => State::Cancelled,
+            Some("active") if job["waiting_on"][0]["state"] == "ready" => State::Busy,
             Some("active" | "pending") => State::Running,
             _ => bail!("unknown job state"),
         };
@@ -167,6 +170,14 @@ impl Config {
                 .map(str::to_owned),
             ..Record::default()
         };
+        if let Some(wait) = get["nodes"][0].get("awaiting_input") {
+            let mut wait = wait.clone();
+            if let Some(obj) = wait.as_object_mut() {
+                obj.remove("answer_command");
+                obj.insert("request".into(), json!(key));
+            }
+            record.awaiting_input = Some(wait);
+        }
         if !record.state.done() && r.cancelled {
             let id = job["task_ids"][0].as_str().context("task id")?;
             self.cli(&["task-cancel", "--id", id], &Value::Null)?;
@@ -266,6 +277,14 @@ pub(super) fn handle(cfg: Config, msg: Message) -> Result<Reply> {
             used,
         });
     }
+    let answer_request = match &msg.request {
+        Request::Answer {
+            wait_id,
+            answer,
+            choice,
+        } => Some((wait_id.clone(), answer.clone(), choice.clone())),
+        _ => None,
+    };
     let key = msg.key;
     ensure!(valid_key(&key), "invalid key");
     fs::create_dir_all(&cfg.root)?;
@@ -306,17 +325,23 @@ pub(super) fn handle(cfg: Config, msg: Message) -> Result<Reply> {
             });
         }
         let Request::Place {
-            recipe, resources, ..
+            recipe,
+            resources,
+            queue,
+            ..
         } = &msg.request
         else {
             return Ok(Reply::Missing);
         };
         if !cfg.enabled || !cfg.recipes.contains_key(recipe) {
+            save(&path.with_extension("busy"), &true)?;
             return Ok(Reply::NoCandidate);
         }
         let (budget, used) = cfg.capacity()?;
         let amount = parse_request(resources).map_err(anyhow::Error::msg)?;
-        if let Some(reason) = capacity(budget, used, amount) {
+        if let Some(reason) = capacity(budget, used, amount)
+            && (!queue || !matches!(reason, Reply::Busy))
+        {
             save(&path.with_extension("busy"), &true)?;
             return Ok(reason);
         }
@@ -332,6 +357,32 @@ pub(super) fn handle(cfg: Config, msg: Message) -> Result<Reply> {
         receipt
     };
     ensure!(r.workspace == cfg.workspace, "workspace changed");
+    if let Some((wait_id, answer, choice)) = answer_request {
+        ensure!(
+            !cancelled && r.run.is_some() && !path.with_extension("result").try_exists()?,
+            "placement closed"
+        );
+        let id = r.spec["jobs"][0]["graph"]["tasks"][0]["id"]
+            .as_str()
+            .context("missing task")?;
+        let data = serde_json::to_string(&answer)?;
+        let (flag, value) = choice
+            .as_deref()
+            .map_or(("--answer", data.as_str()), |choice| ("--choice", choice));
+        let result = cfg.cli(
+            &[
+                "task-answer",
+                "--id",
+                id,
+                "--wait-id",
+                &wait_id,
+                flag,
+                value,
+            ],
+            &Value::Null,
+        )?;
+        return Ok(Reply::Answered { result });
+    }
     if path.with_extension("result").try_exists()? {
         return cfg.result(&r, load(&path.with_extension("result"))?);
     }

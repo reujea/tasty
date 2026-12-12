@@ -86,7 +86,7 @@ pub(super) fn render_graph_nodes(tasks: &[Task]) -> Vec<Value> {
             });
             if matches!(&t.command,tasty_agent::TaskCommand::Custom{ipc_method,..} if ipc_method=="workflow.place")
                 && let Some(response)=t.accepted.as_ref().and_then(|v|v.response.as_ref()){
-                node["placement"]=json!({"node":response["node"],"state":response["state"],"run":response["run"],"sha":response["sha"],"error":response["error"]});
+                node["placement"]=json!({"node":response["node"],"state":response["state"],"run":response["run"],"sha":response["sha"],"error":response["error"],"awaiting_input":response["awaiting_input"]});
             }
             super::task::with_awaiting_input(&mut node, t);
             node

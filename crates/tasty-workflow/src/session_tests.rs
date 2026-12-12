@@ -42,6 +42,7 @@ fn only_the_returned_surface_on_the_original_node_can_resume() -> Result<()> {
         cfg.prepare(
             &digest(b"fix"),
             Request::Place {
+                queue: false,
                 recipe: "fix".into(),
                 resources: empty(),
                 base: sha.clone(),

@@ -207,6 +207,7 @@ fn cancellation_precedes_late_placement() -> Result<()> {
     for request in [
         Request::Cancel,
         Request::Place {
+            queue: false,
             recipe: "build".into(),
             resources: empty(),
             base: String::new(),
