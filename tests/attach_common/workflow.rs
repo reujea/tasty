@@ -288,3 +288,69 @@ fn remote_input_wait_accepts_one_answer_on_the_original_receipt() {
     );
     assert_eq!(report["record"]["result"]["outputs"]["output"], "approved");
 }
+
+#[test]
+fn zero_exit_without_reviews_does_not_merge_and_failed_issues_reach_the_merge_job() {
+    let central = TastyInstance::spawn();
+    let node = TastyInstance::spawn();
+    let repo = central.user_home().join("repo");
+    fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(
+        &repo,
+        &[
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "base",
+        ],
+    );
+    let base = git(&repo, &["rev-parse", "HEAD"]);
+    git(&repo, &["branch", "integration"]);
+    let link = register(&node, &identity(&central), &repo, "worker", "true");
+    let pool = json!({"repo":repo,"nodes":{"worker":link},"integration":{"target":"integration","check":["true"]}});
+    fs::write(
+        central.tasty_home().join("workflow-pool.json"),
+        pool.to_string(),
+    )
+    .unwrap();
+    let ws = runner(&central);
+    central.call(
+        "agent.semaphore_create",
+        json!({"workspace_id":ws,"name":"tasty-develop-merge","permits":1}),
+    );
+    let issue = |id: &str| json!({"id":id,"implement":"job","claude":"job","codex":"job"});
+    let spec=tasty_workflow::lane::compile(json!({"name":"no-approval","base":base,"target":"integration","issues":[issue("a"),issue("b")]})).unwrap();
+    let submitted = central.call(
+        "agent.workflow_submit",
+        json!({"workspace_id":ws,"workflow":spec}),
+    );
+    let mut result = Value::Null;
+    let finish = tasty_utils::test_wait::holds_by_every(
+        Instant::now() + Duration::from_secs(60),
+        Duration::from_millis(200),
+        |_| {
+            result = central.call(
+                "agent.workflow_get",
+                json!({"workspace_id":ws,"id":submitted["id"],"format":"json"}),
+            );
+            result["run"]["state"] == "finished"
+        },
+    );
+    assert!(finish, "{result}");
+    for job in result["run"]["jobs"].as_array().unwrap() {
+        assert_eq!(job["state"], "failed", "{result}");
+        assert!(job["opened_at"].as_u64().is_some(), "{job}");
+    }
+    assert_eq!(git(&repo, &["rev-parse", "integration"]), base);
+    for id in ["a", "b"] {
+        assert_eq!(
+            git(&repo, &["rev-parse", &format!("work/issue_{id}")]),
+            base
+        );
+    }
+}

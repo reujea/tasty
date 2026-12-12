@@ -6599,6 +6599,9 @@ help = "Format: table | json | dot. Default: table (parent ID table). The table 
 about = "Submit a stored workflow run: jobs, each one task graph, that open when the jobs they need have finished and their start condition holds"
 long = "Submit a stored workflow run: jobs, each one task graph, that open when the jobs they need have finished and their start condition holds.\n\nThe whole run is validated first and stored in one atomic write; a run that fails validation stores nothing. Root jobs open right after the run is stored. Run and agent commands without a `workspace_id` get `--workspace`, as in `task-graph-submit`."
 
+[cli.help._root.agent.workflow-submit.arg.conductor]
+help = "Compile a conductor issue lane to a v2 workflow before submission"
+
 [cli.help._root.agent.workflow-submit.arg.workspace_id]
 help = "Workspace id (focus-independent — required)"
 

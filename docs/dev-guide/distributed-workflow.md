@@ -69,11 +69,10 @@
 ```
 
 ```sh
-tasty-workflow native lane.json > workflow.json
-tasty agent workflow-submit --workspace 513 --request-key batch-42 workflow.json
+tasty agent workflow-submit --conductor --workspace 513 --request-key batch-42 lane.json
 ```
 
-병합 job은 모든 이슈가 끝난 뒤 열린다. 한 이슈라도 실패했거나 최종 승인이 없으면 중지한다. 중앙이 승인된 이슈 브랜치로 후보를 만들고 운영자가 지정한 check를 별도 작업본에서 실행한다. 이 명령은 출력물을 작업본 밖에 남겨야 한다. 검사 뒤에도 모든 이슈 SHA와 대상 SHA가 일치할 때만 로컬 브랜치를 갱신한다.
+제출 전 정의만 보려면 `tasty-workflow native lane.json`을 쓴다. workspace 안에서 실행마다 다른 name을 사용한다. 병합 job은 모든 이슈가 끝난 뒤 열린다. 한 이슈라도 실패했거나 최종 승인이 없으면 중지한다. 중앙이 승인된 이슈 브랜치로 후보를 만들고 운영자가 지정한 check를 별도 작업본에서 실행한다. 이 명령은 출력물을 작업본 밖에 남겨야 한다. 검사 뒤에도 모든 이슈 SHA와 대상 SHA가 일치할 때만 로컬 브랜치를 갱신한다.
 
 기본은 로컬 반영까지다. lane에 `"publish":true`를 선언하고 중앙 integration 설정에 `remote` 이름을 지정한 경우에만 기존 원격 대상 브랜치에 게시한다. 게시 실패 시 로컬 반영은 유지된다. 원격 확인 전에는 완료 파일을 남기지 않는다. 완료 기록은 중앙의 `.git/tasty-workflows/merged-<key>.json`이다.
 

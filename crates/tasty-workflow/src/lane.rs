@@ -31,6 +31,7 @@ pub fn compile(value: Value) -> Result<Value> {
     let lane: Lane = serde_json::from_value(value)?;
     oid(&lane.base)?;
     ensure!(!lane.issues.is_empty(), "missing issues");
+    let prefix = &digest(lane.name.as_bytes())[..12];
     let mut ids = Vec::new();
     let mut jobs = Vec::new();
     for issue in &lane.issues {
@@ -44,11 +45,11 @@ pub fn compile(value: Value) -> Result<Value> {
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'),
             "invalid issue id"
         );
-        jobs.push(issue.job(&id, &lane.base)?);
+        jobs.push(issue.job(&id, &lane.base, prefix)?);
         ids.push(id);
     }
     jobs.push(json!({"id":"merge","needs":ids,"start_when":"all_finished","graph":{"tasks":[{
-        "id":"integrate","metadata":{"semaphore":{"name":"tasty-develop-merge"}},
+        "id":format!("merge_{prefix}"),"metadata":{"semaphore":{"name":"tasty-develop-merge"}},
         "command":{"kind":"custom","ipc_method":MERGE,"params":{"issues":ids,"base":lane.base,"target":lane.target,"publish":lane.publish}}
     }]}}));
     let spec = json!({"contract_version":2,"name":lane.name,"jobs":jobs});
@@ -57,7 +58,7 @@ pub fn compile(value: Value) -> Result<Value> {
 }
 
 impl Issue {
-    fn job(&self, id: &str, base: &str) -> Result<Value> {
+    fn job(&self, id: &str, base: &str, prefix: &str) -> Result<Value> {
         ensure!(self.fixes.len() <= 2, "at most three review rounds");
         parse_request(&self.resources).map_err(anyhow::Error::msg)?;
         let mut tasks = vec![];
@@ -67,7 +68,7 @@ impl Issue {
             .chain(&self.fixes)
             .enumerate()
         {
-            let work = format!("{id}_work_{n}");
+            let work = format!("{prefix}_{id}_work_{n}");
             let mut task = json!({"id":work,"command":{"kind":"custom","ipc_method":native::PLACE,
                 "params":{"base":base,"recipe":recipe,"publish":format!("work/{id}"),"resources":self.resources}}});
             if let Some(source) = previous {
@@ -77,19 +78,19 @@ impl Issue {
             tasks.push(task);
             let mut deps = vec![work.clone()];
             for (provider, review) in [("claude", &self.claude), ("codex", &self.codex)] {
-                let name = format!("{id}_{provider}_{n}");
+                let name = format!("{prefix}_{id}_{provider}_{n}");
                 tasks.push(json!({"id":name,"depends_on":[work],"command":{"kind":"custom","ipc_method":native::PLACE,
                     "params":{"base":base,"recipe":review,"source":work,"resources":self.resources}}}));
                 deps.push(name);
             }
-            let decision = format!("{id}_review_{n}");
+            let decision = format!("{prefix}_{id}_review_{n}");
             let last = n == self.fixes.len();
             let mut gate = json!({"id":decision,"depends_on":deps,"command":{"kind":"custom","ipc_method":REVIEW,"params":{"last":last}},
                 "output_schema":{"type":"object","fields":{"verdict":{"type":"enum","values":["pass","revise"]},
                     "reviewed_sha":{"type":"string"},"findings":{"type":"json"}}}});
             if !last {
                 gate["transitions"] = json!({"cases":[{"when":{"compare":{"path":"/verdict","op":"eq","value":"revise"}},
-                    "to":[format!("{id}_work_{}",n+1)]}],"no_match":"finish"});
+                    "to":[format!("{prefix}_{id}_work_{}",n+1)]}],"no_match":"finish"});
             }
             result[format!("round_{n}")] = json!({"from_task":decision});
             tasks.push(gate);

@@ -109,8 +109,11 @@ pub(super) fn agent_command_to_method_params(
             ("agent.workflow_list", p)
         }
         WorkflowSubmit {
-            workspace_id, file, ..
-        } => build_workflow_submit_params(*workspace_id, file),
+            workspace_id,
+            file,
+            conductor,
+            ..
+        } => build_workflow_submit_params(*workspace_id, file, *conductor),
         WorkflowDelete {
             workspace_id,
             run_id,
@@ -589,6 +592,7 @@ fn put_cli_warnings(p: &mut serde_json::Value, warnings: Vec<String>) {
 fn build_workflow_submit_params(
     workspace_id: u32,
     file: &str,
+    conductor: bool,
 ) -> (&'static str, serde_json::Value) {
     let text = if file == "-" {
         let mut buf = String::new();
@@ -613,6 +617,12 @@ fn build_workflow_submit_params(
         );
         std::process::exit(1);
     });
+    if conductor {
+        workflow = tasty_workflow::lane::compile(workflow).unwrap_or_else(|e| {
+            crate::out::errln!("{e:#}");
+            std::process::exit(1);
+        });
+    }
     let mut warnings = Vec::new();
     if let Some(jobs) = workflow.get_mut("jobs").and_then(|j| j.as_array_mut()) {
         for job in jobs {
