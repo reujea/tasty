@@ -1,6 +1,7 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
+use tasty_cli::out;
 use tasty_workflow::{conductor_plan, nodes, run, status, stdio};
 #[derive(Parser)]
 struct Cli {
@@ -45,13 +46,17 @@ enum Action {
 }
 
 fn main() -> Result<()> {
-    match Cli::parse().action {
-        Action::Native { lane } => println!(
+    out::quiet_if_stdout_closed(execute(Cli::parse().action))
+}
+
+fn execute(action: Action) -> Result<()> {
+    match action {
+        Action::Native { lane } => out::line(format_args!(
             "{}",
             serde_json::to_string_pretty(&tasty_workflow::lane::compile(serde_json::from_slice(
                 &std::fs::read(lane)?
             )?)?)?
-        ),
+        ))?,
         Action::Answer {
             node,
             request,
@@ -64,18 +69,25 @@ fn main() -> Result<()> {
                 .map(serde_json::from_str)
                 .transpose()?
                 .unwrap_or_default();
-            println!(
+            out::line(format_args!(
                 "{}",
                 tasty_workflow::native::answer(node, request, wait_id, value, choice)?
-            );
+            ))?;
         }
-        Action::Device => println!("{}", tasty_ipc::remote_link::device_key()?.id()),
-        Action::Conductor { lane } => {
-            println!("{}", serde_json::to_string_pretty(&conductor_plan(&lane)?)?)
-        }
+        Action::Device => out::line(format_args!(
+            "{}",
+            tasty_ipc::remote_link::device_key()?.id()
+        ))?,
+        Action::Conductor { lane } => out::line(format_args!(
+            "{}",
+            serde_json::to_string_pretty(&conductor_plan(&lane)?)?
+        ))?,
         Action::Worker { config } => {
             let msg = serde_json::from_reader(std::io::stdin().lock())?;
-            println!("{}", serde_json::to_string(&stdio(&config, msg)?)?);
+            out::line(format_args!(
+                "{}",
+                serde_json::to_string(&stdio(&config, msg)?)?
+            ))?;
         }
         Action::Run { plan, wait } => run(&plan, wait, false, std::io::stdout())?,
         Action::Cancel { plan } => run(&plan, false, true, std::io::stdout())?,
