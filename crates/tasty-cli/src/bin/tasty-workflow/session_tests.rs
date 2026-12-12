@@ -7,29 +7,7 @@ fn only_the_returned_surface_on_the_original_node_can_resume() -> Result<()> {
     let origin = digest(b"open");
     let path = root.join(&origin);
     fs::create_dir(&path)?;
-    for args in [
-        &["init", "-q"][..],
-        &[
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.invalid",
-            "commit",
-            "--allow-empty",
-            "-qm",
-            "start",
-        ],
-    ] {
-        ensure!(
-            Command::new("git")
-                .current_dir(&path)
-                .args(args)
-                .status()?
-                .success(),
-            "git setup"
-        );
-    }
-    let sha = Repo(&path).head()?;
+    let sha = crate::fixture::init(&path);
     let cfg: Config = serde_json::from_value(json!({"node":"host","enabled":true,"workspace":7,
         "labels":[],"tasty":"unused","home":root,"repo":root,"root":root,
         "recipes":{"fix":{"command":{"kind":"agent","provider":"codex","instruction":"review"}}}}))?;

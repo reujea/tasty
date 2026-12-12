@@ -1,5 +1,7 @@
 //! Explicitly opted-in, direct SSH workflow nodes. No network listener.
 mod conductor;
+#[cfg(test)]
+mod fixture;
 mod manager;
 mod worker;
 
