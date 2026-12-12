@@ -1,5 +1,7 @@
-//! 호스트와 git-viewer가 공유하는 읽기 전용 Git 조회. 커밋·stage·checkout은 수행하지 않는다.
+//! 호스트와 git-viewer가 공유하는 Git 조회. workflow 쓰기는 별도 기능으로 켠다.
 //! 로컬은 git2를 호출하고 원격 결과는 같은 타입으로 역직렬화한다. 표시 문구는 소비자가 정한다.
+#[cfg(feature = "workflow")]
+pub mod workflow;
 
 use std::path::{Path, PathBuf};
 

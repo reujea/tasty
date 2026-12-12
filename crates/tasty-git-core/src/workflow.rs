@@ -1,0 +1,161 @@
+//! Local-only workflow handoff. Git transports no refs to a configured remote.
+//! Importing objects and accepting a branch are separate operations.
+use anyhow::{Context, Result, ensure};
+use std::{
+    io::Write,
+    path::Path,
+    process::{Command, Stdio},
+};
+
+pub struct Repo<'a>(pub &'a Path);
+
+pub fn oid(s: &str) -> Result<&str> {
+    ensure!(
+        s.len() == 40
+            && s.bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+        "expected full SHA-1"
+    );
+    Ok(s)
+}
+
+impl Repo<'_> {
+    fn run(&self, args: &[&str], input: &[u8]) -> Result<Vec<u8>> {
+        let mut child = Command::new("git")
+            .current_dir(self.0)
+            .env("GIT_NO_REPLACE_OBJECTS", "1")
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let mut stdin = child.stdin.take().context("git stdin")?;
+        let (written, out) = std::thread::scope(|scope| {
+            let writer = scope.spawn(move || stdin.write_all(input));
+            let result = child.wait_with_output();
+            (writer.join(), result)
+        });
+        let out = out?;
+        ensure!(
+            out.status.success(),
+            "git {}: {}",
+            args[0],
+            String::from_utf8_lossy(&out.stderr)
+        );
+        written.map_err(|_| anyhow::anyhow!("git writer stopped"))??;
+        Ok(out.stdout)
+    }
+    fn text(&self, args: &[&str]) -> Result<String> {
+        Ok(String::from_utf8(self.run(args, b"")?)?.trim().to_owned())
+    }
+    pub fn head(&self) -> Result<String> {
+        self.text(&["rev-parse", "--verify", "HEAD^{commit}"])
+    }
+    pub fn clean_head(&self) -> Result<String> {
+        ensure!(
+            self.text(&["status", "--porcelain", "--untracked-files=all"])?
+                .is_empty(),
+            "uncommitted changes"
+        );
+        self.head()
+    }
+    pub fn checkout(&self, path: &Path, sha: &str) -> Result<()> {
+        oid(sha)?;
+        if !path.exists() {
+            self.text(&[
+                "worktree",
+                "add",
+                "--detach",
+                "--",
+                path.to_str().context("worktree path")?,
+                sha,
+            ])?;
+        }
+        ensure!(Repo(path).clean_head()? == sha, "worktree changed");
+        Ok(())
+    }
+    fn descendant(&self, base: &str, tip: &str) -> Result<()> {
+        self.text(&["merge-base", "--is-ancestor", oid(base)?, oid(tip)?])?;
+        Ok(())
+    }
+    pub fn export(&self, base: &str, tip: &str) -> Result<Vec<u8>> {
+        self.descendant(base, tip)?;
+        self.run(
+            &["pack-objects", "--stdout", "--revs"],
+            format!("{tip}\n^{base}\n").as_bytes(),
+        )
+    }
+    pub fn import(&self, base: &str, tip: &str, pack: &[u8]) -> Result<()> {
+        oid(tip)?;
+        oid(base)?;
+        self.run(&["index-pack", "--stdin", "--strict"], pack)?;
+        ensure!(
+            self.text(&["cat-file", "-t", tip])? == "commit",
+            "not a commit"
+        );
+        self.descendant(base, tip)
+    }
+    fn branch(&self, name: &str) -> Result<String> {
+        let reference = format!("refs/heads/{name}");
+        self.text(&["check-ref-format", &reference])?;
+        Ok(reference)
+    }
+    pub fn read(&self, name: &str) -> Result<Option<String>> {
+        let reference = self.branch(name)?;
+        let found = self.text(&[
+            "for-each-ref",
+            "--format=%(refname) %(objectname)",
+            &reference,
+        ])?;
+        Ok(found.lines().find_map(|line| {
+            line.strip_prefix(&format!("{reference} "))
+                .map(String::from)
+        }))
+    }
+    /// Atomically verify every reviewed source and compare-and-swap the destination.
+    pub fn accept(
+        &self,
+        name: &str,
+        old: Option<&str>,
+        tip: &str,
+        reviews: &[(&str, &str)],
+    ) -> Result<()> {
+        let reference = self.branch(name)?;
+        let trees = self.run(&["worktree", "list", "--porcelain", "-z"], b"")?;
+        ensure!(
+            !trees
+                .split(|b| *b == 0)
+                .any(|s| s == format!("branch {reference}").as_bytes()),
+            "checked out: {name}"
+        );
+        ensure!(
+            self.text(&["cat-file", "-t", oid(tip)?])? == "commit",
+            "expected commit"
+        );
+        if let Some(base) = old {
+            self.descendant(base, tip)?;
+        }
+        let mut txn = String::new();
+        for &(source, sha) in reviews {
+            txn.push_str(&format!("verify {} {}\n", self.branch(source)?, oid(sha)?));
+        }
+        let prev = old.unwrap_or("0000000000000000000000000000000000000000");
+        txn.push_str(&format!("update {reference} {tip} {prev}\n"));
+        self.run(&["update-ref", "--no-deref", "--stdin"], txn.as_bytes())?;
+        ensure!(self.read(name)?.as_deref() == Some(tip), "branch moved");
+        Ok(())
+    }
+    pub fn merge(&self, left: &str, right: &str) -> Result<String> {
+        let tree = self.text(&["merge-tree", "--write-tree", oid(left)?, oid(right)?])?;
+        self.text(&[
+            "commit-tree",
+            oid(&tree)?,
+            "-p",
+            left,
+            "-p",
+            right,
+            "-m",
+            "Merge reviewed workflow change",
+        ])
+    }
+}

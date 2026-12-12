@@ -6,6 +6,9 @@ license = "MIT"
 description = "Read-only git2 wrapper (repo discovery, status/log/diff/worktrees) shared by the host core (remote attach git query) and the official git-viewer plugin (local)."
 repository = "https://github.com/tasty-terminal/tasty"
 
+[features]
+workflow = []
+
 [dependencies]
 anyhow = "1"
 tracing = "0.1"

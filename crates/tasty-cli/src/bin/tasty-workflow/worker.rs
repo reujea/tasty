@@ -1,0 +1,277 @@
+use super::*;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Config {
+    node: String,
+    enabled: bool,
+    labels: Vec<String>,
+    workspace: u64,
+    tasty: PathBuf,
+    home: PathBuf,
+    repo: PathBuf,
+    root: PathBuf,
+    recipes: BTreeMap<String, Value>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Receipt {
+    workspace: u64,
+    base: String,
+    input: String,
+    publish: bool,
+    spec: Value,
+    run: Option<String>,
+    cancelled: bool,
+    session: Option<Session>,
+    origin: String,
+}
+
+impl Config {
+    fn cli(&self, args: &[&str], input: &Value) -> Result<Value> {
+        let mut cmd = Command::new(&self.tasty);
+        cmd.env("TASTY_HOME", &self.home)
+            .env_remove("TASTY_SURFACE_ID")
+            .arg("agent")
+            .args(args);
+        if args[0] != "budget-list" {
+            cmd.arg("--workspace").arg(self.workspace.to_string());
+        }
+        invoke(cmd, input)
+    }
+    fn capacity(&self) -> Result<(Budget, Amount)> {
+        let v = self.cli(&["budget-list"], &Value::Null)?;
+        let mut used: Amount = serde_json::from_value(v["used"].clone())?;
+        let direct: Amount = serde_json::from_value(v["direct"].clone())?;
+        used.cpu_millis = used.cpu_millis.saturating_add(direct.cpu_millis);
+        used.memory_mib = used.memory_mib.saturating_add(direct.memory_mib);
+        Ok((serde_json::from_value(v["budget"].clone())?, used))
+    }
+    fn find(&self, key: &str) -> Result<Option<String>> {
+        let v = self.cli(&["workflow-list", "--request-key", key], &Value::Null)?;
+        match v["workflows"]
+            .as_array()
+            .context("workflow-list")?
+            .as_slice()
+        {
+            [] => Ok(None),
+            [one] => Ok(Some(one["id"].as_str().context("workflow id")?.into())),
+            _ => bail!("ambiguous workflow request"),
+        }
+    }
+    fn prepare(&self, key: &str, request: Request) -> Result<Receipt> {
+        let Request::Place {
+            recipe,
+            resources,
+            base,
+            sha,
+            pack,
+            session,
+            publish,
+        } = request
+        else {
+            bail!("expected placement")
+        };
+        let mut task = self.recipes.get(&recipe).context("unknown recipe")?.clone();
+        let origin = session
+            .as_ref()
+            .map_or(key, |s| s.origin.as_str())
+            .to_owned();
+        let path = self.root.join(&origin);
+        if let Some(s) = &session {
+            ensure!(
+                s.node == self.node && valid_key(&origin) && s.surface_id > 0,
+                "wrong session"
+            );
+            ensure!(
+                task["command"]["kind"] == "agent" && task["command"]["provider"] == s.provider,
+                "wrong provider"
+            );
+            let owner: Receipt = load(&self.root.join(&origin).with_extension("json"))?;
+            ensure!(
+                owner.workspace == self.workspace && owner.run.is_some(),
+                "missing session owner"
+            );
+            ensure!(Repo(&path).clean_head()? == sha, "session worktree moved");
+            task["command"]["session"] = json!({"kind":"existing","surface_id":s.surface_id});
+        } else {
+            Repo(&self.repo).import(&base, &sha, &STANDARD.decode(pack)?)?;
+            Repo(&self.repo).checkout(&path, &sha)?;
+        }
+        let id = format!("d{}", &key[..48]);
+        task["id"] = json!(id);
+        task["metadata"]["resources"] = resources;
+        let mut returned = json!({});
+        match task["command"]["kind"].as_str() {
+            Some("run") => task["command"]["cwd"] = json!(path),
+            Some("agent") if session.is_none() => {
+                ensure!(
+                    task["command"]["session"]["kind"] == "new",
+                    "new session required"
+                );
+                task["command"]["session"]["cwd"] = json!(path);
+                returned = json!({"agent":{"opened_by":id}});
+            }
+            Some("agent") => {}
+            _ => bail!("unsupported recipe"),
+        }
+        let spec = json!({"contract_version":2,"jobs":[{"id":"execute","graph":{"tasks":[task]},
+            "result":{"output":{"from_task":id}},"resources":returned}]});
+        Ok(Receipt {
+            workspace: self.workspace,
+            base,
+            input: sha,
+            publish,
+            spec,
+            run: None,
+            cancelled: false,
+            session,
+            origin,
+        })
+    }
+
+    fn report(&self, key: &str, r: &Receipt) -> Result<Reply> {
+        let run = r.run.as_deref().context("missing run")?;
+        let get = self.cli(
+            &["workflow-get", "--id", run, "--format", "json"],
+            &Value::Null,
+        )?;
+        ensure!(get["run"]["request_key"] == key, "wrong run");
+        let job = &get["run"]["jobs"][0];
+        let state = match job["state"].as_str() {
+            Some("succeeded") => State::Succeeded,
+            Some("failed" | "not_started") => State::Failed,
+            Some("cancelled") => State::Cancelled,
+            Some("active" | "pending") => State::Running,
+            _ => bail!("unknown job state"),
+        };
+        let mut record = Record {
+            state,
+            run: r.run.clone(),
+            result: job["result"].clone(),
+            ..Record::default()
+        };
+        if !record.state.done() && r.cancelled {
+            let id = job["task_ids"][0].as_str().context("task id")?;
+            self.cli(&["task-cancel", "--id", id], &Value::Null)?;
+        }
+        let mut pack = None;
+        if matches!(record.state, State::Succeeded) {
+            let session = &job["result"]["resources"]["agent"];
+            record.session = r.session.clone();
+            if session["expected"] == true
+                && session["state"] != "unknown"
+                && session["error"].is_null()
+            {
+                record.session = Some(Session {
+                    node: self.node.clone(),
+                    origin: key.into(),
+                    provider: session["provider"].as_str().context("provider")?.into(),
+                    surface_id: serde_json::from_value(session["surface_id"].clone())?,
+                });
+            }
+            let tree = self.root.join(&r.origin);
+            let repo = Repo(&tree);
+            let sha = repo.clean_head()?;
+            if r.publish {
+                pack = Some(STANDARD.encode(repo.export(&r.input, &sha)?));
+            } else {
+                ensure!(sha == r.input, "job changed reviewed SHA");
+            }
+            record.sha = Some(sha);
+        }
+        Ok(Reply::Report { record, pack })
+    }
+}
+
+fn valid_key(key: &str) -> bool {
+    key.len() == 64 && key.bytes().all(|c| c.is_ascii_hexdigit())
+}
+
+pub(super) fn handle(cfg: Config, msg: Message) -> Result<Reply> {
+    ensure!(
+        cfg.node == msg.node && cfg.root.is_absolute(),
+        "node mismatch or relative work directory"
+    );
+    if matches!(msg.request, Request::Probe) {
+        let (budget, used) = cfg.capacity()?;
+        return Ok(Reply::Capabilities {
+            labels: cfg.labels,
+            recipes: if cfg.enabled {
+                cfg.recipes.into_keys().collect()
+            } else {
+                vec![]
+            },
+            budget,
+            used,
+        });
+    }
+    let key = msg.key;
+    ensure!(valid_key(&key), "invalid key");
+    fs::create_dir_all(&cfg.root)?;
+    let path = cfg.root.join(&key).with_extension("json");
+    let _guard = lock(&path)?;
+    let tombstone = path.with_extension("cancel");
+    if matches!(msg.request, Request::Cancel) {
+        save(&tombstone, &true)?;
+    }
+    let cancelled = tombstone.try_exists()?;
+    let mut r: Receipt = if path.try_exists()? {
+        load(&path)?
+    } else {
+        if cancelled {
+            return Ok(Reply::Report {
+                record: Record {
+                    state: State::Cancelled,
+                    ..Record::default()
+                },
+                pack: None,
+            });
+        }
+        let Request::Place {
+            recipe, resources, ..
+        } = &msg.request
+        else {
+            return Ok(Reply::Missing);
+        };
+        if !cfg.enabled || !cfg.recipes.contains_key(recipe) {
+            return Ok(Reply::NoCandidate);
+        }
+        let (budget, used) = cfg.capacity()?;
+        let amount = parse_request(resources).map_err(anyhow::Error::msg)?;
+        if let Some(reason) = capacity(budget, used, amount) {
+            return Ok(reason);
+        }
+        let receipt = match cfg.prepare(&key, msg.request) {
+            Ok(r) => r,
+            Err(e) => {
+                return Ok(Reply::Rejected {
+                    reason: e.to_string(),
+                });
+            }
+        };
+        save(&path, &receipt)?;
+        receipt
+    };
+    ensure!(r.workspace == cfg.workspace, "workspace changed");
+    if r.run.is_none() {
+        r.run = cfg.find(&key)?;
+        if r.run.is_none() {
+            if cancelled {
+                return Ok(Reply::Report {
+                    record: Record {
+                        state: State::Cancelled,
+                        ..Record::default()
+                    },
+                    pack: None,
+                });
+            }
+            ensure!(cfg.enabled, "node disabled");
+            let reply = cfg.cli(&["workflow-submit", "--request-key", &key, "-"], &r.spec)?;
+            r.run = Some(reply["id"].as_str().context("submission id")?.into());
+        }
+        save(&path, &r)?;
+    }
+    r.cancelled = cancelled;
+    cfg.report(&key, &r)
+}

@@ -5848,12 +5848,15 @@ name = "tasty-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "clap",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tasty-agent",
  "tasty-approval",
  "tasty-doc-guards",
+ "tasty-git-core",
  "tasty-host-plugin",
  "tasty-i18n",
  "tasty-ipc",
