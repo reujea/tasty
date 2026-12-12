@@ -276,12 +276,12 @@ impl HostExecutor {
                 return PollOutcome::Active;
             }
         };
+        if let Err(e) = self.verify_generation(*workspace_id, task_id, *surface_id) {
+            return PollOutcome::Failed(e);
+        }
         // 종료 보고에는 표지가 없다. 대기를 선언한 턴의 종료를 본 뒤에만 다음 턴을 연다.
         if !turn_ended || state != Some("idle") {
             return PollOutcome::Active;
-        }
-        if let Err(e) = self.verify_generation(*workspace_id, task_id, *surface_id) {
-            return PollOutcome::Failed(e);
         }
         let marker = new_attempt_token();
         if !self
@@ -335,6 +335,9 @@ impl HostExecutor {
         else {
             return PollOutcome::Active;
         };
+        if let Err(e) = self.verify_generation(*workspace_id, task_id, *surface_id) {
+            return PollOutcome::Failed(e);
+        }
         match state {
             Some("exited") => {
                 return PollOutcome::Failed(FailureCode::AgentExited.message(format!(
@@ -351,9 +354,6 @@ impl HostExecutor {
                 }
                 return PollOutcome::Active;
             }
-        }
-        if let Err(e) = self.verify_generation(*workspace_id, task_id, *surface_id) {
-            return PollOutcome::Failed(e);
         }
         let binding = TurnBinding::new(
             *workspace_id,

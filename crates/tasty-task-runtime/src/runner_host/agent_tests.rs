@@ -965,9 +965,12 @@ fn replaced_workflow_surface_never_receives_the_pending_instruction() {
         exec.verify_generation(task.workspace_id, &task.id, 7)
             .is_ok()
     );
+    assert!(matches!(exec.poll(&h), PollOutcome::Active));
     ctx.budget.session_closed(7);
+    assert!(matches!(exec.poll(&h), PollOutcome::Failed(e) if e.contains("closed or replaced")));
     ctx.budget
         .session_opened(7, "test:2".into(), Some("claude".into()));
+    assert!(matches!(exec.poll(&h), PollOutcome::Failed(e) if e.contains("closed or replaced")));
     fake.set("idle");
     assert!(matches!(exec.poll(&h), PollOutcome::Failed(_)));
     assert!(fake.sent(".tell").is_empty());
