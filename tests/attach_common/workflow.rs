@@ -278,7 +278,7 @@ fn remote_input_wait_accepts_one_answer_on_the_original_receipt() {
     });
     assert!(first["record"]["run"].is_string(), "{first}");
     assert_eq!(first["record"]["run"], again["record"]["run"]);
-    let mut changed = placement;
+    let mut changed = placement.clone();
     changed["publish"] = json!(true);
     assert_eq!(request(changed).unwrap()["status"], "rejected");
     let mut report = Value::Null;
@@ -311,6 +311,17 @@ fn remote_input_wait_accepts_one_answer_on_the_original_receipt() {
         "{report}"
     );
     assert_eq!(report["record"]["result"]["outputs"]["output"], "approved");
+    let reconnect = open_request_channel(host.port());
+    for body in [placement, json!({"op":"cancel"}), json!({"op":"poll"})] {
+        let replay = reconnect
+            .call(
+                "workflow.node",
+                json!({"key":key,"node":"input","request":body}),
+                CALL_WAIT,
+            )
+            .unwrap();
+        assert_eq!(replay["record"], report["record"]);
+    }
 }
 
 #[test]
