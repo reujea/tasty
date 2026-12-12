@@ -320,7 +320,14 @@ impl HostExecutor {
                 poll,
             } => {
                 let params = typed_inputs::custom_params(task, params);
-                if ipc_method == tasty_workflow::native::PLACE {
+                if ipc_method == tasty_workflow::lane::REVIEW {
+                    return self
+                        .review(task, &params)
+                        .map_err(DispatchFailure::Permanent);
+                }
+                if ipc_method == tasty_workflow::native::PLACE
+                    || ipc_method == tasty_workflow::lane::MERGE
+                {
                     return self
                         .placement(task, params)
                         .map_err(DispatchFailure::Permanent);

@@ -67,6 +67,7 @@ pub fn serve(device: &str, params: Value) -> Result<Value> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Pool {
+    integration: Option<crate::integration::Policy>,
     repo: PathBuf,
     nodes: BTreeMap<String, Endpoint>,
 }
@@ -91,6 +92,21 @@ pub const POLL: &str = "workflow.node.poll";
 
 /// Only the local operator can choose repositories and authenticated routes.
 pub fn advance(ticket: &Value, cancel: bool) -> Result<Value> {
+    if let Some(params) = ticket.get("integration") {
+        if cancel {
+            return Ok(json!({"state":"cancelled"}));
+        }
+        let home = tasty_utils::path::tasty_home().context("data home")?;
+        let pool: Pool = load(&home.join("workflow-pool.json"))?;
+        let policy = pool.integration.context("integration disabled")?;
+        return crate::integration::merge(
+            &pool.repo,
+            &policy,
+            params,
+            &ticket["results"],
+            &digest(&serde_json::to_vec(&ticket["attempt"])?),
+        );
+    }
     let spec: Placement = serde_json::from_value(ticket["placement"].clone())?;
     oid(&spec.base)?;
     parse_request(&spec.resources).map_err(anyhow::Error::msg)?;

@@ -137,3 +137,19 @@ fn one_native_job_moves_a_commit_between_two_workers() {
     );
     assert!(!central.user_home().join("starts").exists());
 }
+
+#[test]
+fn native_lane_submits_two_issues_and_an_all_finished_merge() {
+    let server = TastyInstance::spawn();
+    let ws = server.create_workspace("conductor").id;
+    let issue = |id: &str| json!({"id":id,"implement":"write","claude":"claude","codex":"codex","fixes":["fix","fix"]});
+    let spec=tasty_workflow::lane::compile(json!({"base":"1".repeat(40),"target":"integration","name":"lane","issues":[issue("a"),issue("b")]})).unwrap();
+    let submitted = server.call(
+        "agent.workflow_submit",
+        json!({"workspace_id":ws,"workflow":spec}),
+    );
+    let jobs = submitted["jobs"].as_array().unwrap();
+    assert_eq!(jobs.len(), 3);
+    assert_eq!(jobs[2]["start_when"], "all_finished");
+    assert_eq!(jobs[2]["needs"], json!(["issue_a", "issue_b"]));
+}

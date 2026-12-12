@@ -157,6 +157,9 @@ impl Config {
             state,
             run: r.run.clone(),
             result: job["result"].clone(),
+            provider: r.spec["jobs"][0]["graph"]["tasks"][0]["command"]["provider"]
+                .as_str()
+                .map(str::to_owned),
             ..Record::default()
         };
         if !record.state.done() && r.cancelled {

@@ -1,0 +1,149 @@
+//! Only an operator-configured check may validate a merge candidate.
+use super::*;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Policy {
+    target: String,
+    check: Vec<String>,
+}
+
+fn approved(results: &Value) -> Result<Vec<(String, String)>> {
+    let jobs = results.as_object().context("missing issue results")?;
+    ensure!(!jobs.is_empty(), "empty integration");
+    jobs.iter()
+        .map(|(id, result)| {
+            ensure!(result["state"] == "succeeded", "{id} did not succeed");
+            let outputs = result["outputs"]
+                .as_object()
+                .context("missing review outputs")?;
+            let latest = outputs
+                .iter()
+                .filter(|(_, v)| !v.is_null())
+                .next_back()
+                .context("no completed review")?
+                .1;
+            ensure!(latest["verdict"] == "pass", "{id} not approved");
+            let sha = oid(latest["reviewed_sha"]
+                .as_str()
+                .context("missing reviewed SHA")?)?;
+            Ok((format!("work/{id}"), sha.to_owned()))
+        })
+        .collect()
+}
+
+pub(super) fn merge(
+    root: &Path,
+    policy: &Policy,
+    params: &Value,
+    results: &Value,
+    key: &str,
+) -> Result<Value> {
+    ensure!(
+        params["target"] == policy.target,
+        "unexpected integration branch"
+    );
+    let base = oid(params["base"].as_str().context("base")?)?;
+    let pins = approved(results)?;
+    let checks: Vec<_> = pins
+        .iter()
+        .map(|(branch, sha)| (branch.as_str(), sha.as_str()))
+        .collect();
+    let repo = Repo(root);
+    let dir = root.join(".git/tasty-workflows");
+    ensure!(root.join(".git").is_dir(), "missing central checkout");
+    fs::create_dir_all(&dir)?;
+    let _guard = lock(&dir.join("integration"))?;
+    let receipt = dir.join(format!("integration-{key}.json"));
+    let digest = digest(&serde_json::to_vec(&(params, results))?);
+    let candidate = if receipt.try_exists()? {
+        let (old, tip): (String, String) = load(&receipt)?;
+        ensure!(old == digest, "integration inputs changed");
+        tip
+    } else {
+        ensure!(
+            repo.read(&policy.target)?.as_deref() == Some(base),
+            "target changed"
+        );
+        let mut tip = base.to_owned();
+        for &(name, sha) in &checks {
+            ensure!(
+                repo.read(name)?.as_deref() == Some(sha),
+                "reviewed branch changed"
+            );
+            tip = repo.merge(&tip, sha)?;
+        }
+        save(&receipt, &(&digest, &tip))?;
+        tip
+    };
+    if repo.read(&policy.target)?.as_ref() != Some(&candidate) {
+        let tree = dir.join(format!("check-{key}"));
+        repo.checkout(&tree, &candidate)?;
+        let (program, args) = policy
+            .check
+            .split_first()
+            .context("missing integration test")?;
+        let mut cmd = Command::new(program);
+        cmd.args(args)
+            .current_dir(&tree)
+            .stdin(std::process::Stdio::null());
+        tasty_utils::process::hide_console(&mut cmd);
+        ensure!(cmd.status()?.success(), "integration check failed");
+        ensure!(
+            Repo(&tree).clean_head()? == candidate,
+            "candidate changed during validation"
+        );
+        repo.accept(&policy.target, Some(base), &candidate, &checks)?;
+    }
+    Ok(json!({"state":"succeeded","sha":candidate,"target":policy.target}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn failed_or_unapproved_issues_block_integration() {
+        let review = json!({"verdict":"pass","reviewed_sha":"a".repeat(40)});
+        let ok = json!({"state":"succeeded","outputs":{"round_0":review,"round_1":null}});
+        let mut batch = json!({"issue_a":ok,"issue_b":ok});
+        assert_eq!(approved(&batch).unwrap().len(), 2);
+        batch["issue_b"]["outputs"]["round_1"] = json!({"verdict":"revise"});
+        assert!(approved(&batch).is_err());
+        for state in ["failed", "cancelled", "not_started"] {
+            batch["issue_b"] = ok.clone();
+            batch["issue_b"]["state"] = json!(state);
+            assert!(approved(&batch).is_err());
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn only_the_checked_candidate_advances_the_target() {
+    use crate::fixture::{git, init};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let base = init(root);
+    git(root, &["branch", "integration"]);
+    git(root, &["commit", "--allow-empty", "-qm", "work"]);
+    git(root, &["branch", "work/issue_a"]);
+    let sha = Repo(root).head().unwrap();
+    let results = json!({"issue_a":{"state":"succeeded","outputs":{"round_0":{"verdict":"pass","reviewed_sha":sha}}}});
+    let params = json!({"base":base,"target":"integration"});
+    let mut policy = Policy {
+        target: "integration".into(),
+        check: vec!["false".into()],
+    };
+    assert!(merge(root, &policy, &params, &results, "run").is_err());
+    assert_eq!(Repo(root).read("integration").unwrap(), Some(base));
+    policy.check = vec!["true".into()];
+    let done = merge(root, &policy, &params, &results, "run").unwrap();
+    assert_eq!(
+        done,
+        merge(root, &policy, &params, &results, "run").unwrap()
+    );
+    assert_eq!(
+        done["sha"],
+        Repo(root).read("integration").unwrap().unwrap()
+    );
+}

@@ -103,7 +103,13 @@ impl HostExecutor {
                 .and_then(|r| r.raw.execution)
                 .ok_or("missing source output")?;
         }
-        let ticket = json!({"attempt":[ws,workflow,attempt],"placement":params});
+        let ticket = if matches!(&task.command,tasty_agent::TaskCommand::Custom{ipc_method,..} if ipc_method==tasty_workflow::lane::MERGE)
+        {
+            let results = self.merge_inputs(ws, workflow.clone(), &params)?;
+            json!({"attempt":[ws,workflow,attempt],"integration":params,"results":results})
+        } else {
+            json!({"attempt":[ws,workflow,attempt],"placement":params})
+        };
         Ok(DispatchHandle::PolledDispatch {
             workspace_id: ws,
             poll_method: native::POLL.into(),
@@ -163,5 +169,59 @@ impl HostExecutor {
         } else {
             PollOutcome::Failed(format!("remote task: {answer}"))
         }
+    }
+}
+
+impl HostExecutor {
+    pub(super) fn review(&self, task: &Task, params: &Value) -> Result<DispatchHandle, String> {
+        let ws = task.workspace_id;
+        let run = run::run_of(task)
+            .ok_or("review requires workflow-submit")?
+            .to_owned();
+        let job = run::job_of(task).ok_or("missing job")?.to_owned();
+        let ids = task.depends_on.clone();
+        let seq = self.ctx.agent_seq.clone();
+        let outputs: Result<Vec<Value>, String> = self.ctx.with_memory(move |mem| {
+            let store = TaskStore::new(mem, HOST_OWNER, seq.as_ref());
+            ids.iter()
+                .map(|id| {
+                    let t = store
+                        .get(ws, id)
+                        .map_err(|e| e.to_string())?
+                        .ok_or("review source missing")?;
+                    if run::run_of(&t) != Some(&run) || run::job_of(&t) != Some(&job) {
+                        return Err("wrong review origin".into());
+                    }
+                    t.typed_result
+                        .and_then(|r| r.raw.execution)
+                        .ok_or_else(|| "missing review output".to_string())
+                })
+                .collect()
+        });
+        let result =
+            tasty_workflow::lane::decide(&outputs?, params["last"].as_bool().unwrap_or(true))
+                .map_err(|e| e.to_string())?;
+        Ok(DispatchHandle::CustomImmediate(TaskResult {
+            exit_code: None,
+            output: Some(result),
+            error: None,
+        }))
+    }
+
+    fn merge_inputs(&self, ws: u32, workflow: String, params: &Value) -> Result<Value, String> {
+        let ids: Vec<String> =
+            serde_json::from_value(params["issues"].clone()).map_err(|e| e.to_string())?;
+        let seq = self.ctx.agent_seq.clone();
+        self.ctx.with_memory(move |mem| {
+            let store = TaskStore::new(mem, HOST_OWNER, seq.as_ref());
+            let mut results = json!({});
+            for id in &ids {
+                let result = store
+                    .workflow_job_result(ws, &workflow, id)
+                    .ok_or_else(|| format!("missing issue job {id}"))?;
+                results[id] = result;
+            }
+            Ok(results)
+        })
     }
 }

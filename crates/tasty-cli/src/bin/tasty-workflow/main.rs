@@ -9,6 +9,8 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Generate a v2 workflow for agent workflow-submit.
+    Native { lane: PathBuf },
     /// Print the device ID for this Tasty home.
     Device,
     /// Pin the target SHA and print an issue, review and merge plan.
@@ -31,6 +33,12 @@ enum Action {
 
 fn main() -> Result<()> {
     match Cli::parse().action {
+        Action::Native { lane } => println!(
+            "{}",
+            serde_json::to_string_pretty(&tasty_workflow::lane::compile(serde_json::from_slice(
+                &std::fs::read(lane)?
+            )?)?)?
+        ),
         Action::Device => println!("{}", tasty_ipc::remote_link::device_key()?.id()),
         Action::Conductor { lane } => {
             println!("{}", serde_json::to_string_pretty(&conductor_plan(&lane)?)?)

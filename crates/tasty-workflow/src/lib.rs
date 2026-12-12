@@ -2,6 +2,8 @@
 mod conductor;
 #[cfg(test)]
 mod fixture;
+mod integration;
+pub mod lane;
 mod manager;
 pub mod native;
 mod worker;
@@ -102,6 +104,8 @@ struct Record {
     sha: Option<String>,
     result: Value,
     session: Option<Session>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provider: Option<String>,
 }
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 struct Session {
