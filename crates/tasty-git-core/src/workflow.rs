@@ -88,7 +88,27 @@ impl Repo<'_> {
     pub fn import(&self, base: &str, tip: &str, pack: &[u8]) -> Result<()> {
         oid(tip)?;
         oid(base)?;
-        self.run(&["index-pack", "--stdin", "--strict"], pack)?;
+        let indexed = String::from_utf8(self.run(&["index-pack", "--stdin", "--strict"], pack)?)?;
+        if base != tip {
+            // An unrelated pack must not satisfy this receipt merely because the
+            // expected object is already reachable in the receiving repository.
+            let hash = oid(indexed
+                .split_whitespace()
+                .last()
+                .context("missing pack id")?)?;
+            let index = self.text(&[
+                "rev-parse",
+                "--git-path",
+                &format!("objects/pack/pack-{hash}.idx"),
+            ])?;
+            let inventory = self.text(&["verify-pack", "-v", &index])?;
+            ensure!(
+                inventory
+                    .lines()
+                    .any(|line| line.split_whitespace().take(2).eq([tip, "commit"])),
+                "expected commit absent from received pack"
+            );
+        }
         ensure!(
             self.text(&["cat-file", "-t", tip])? == "commit",
             "not a commit"

@@ -6,7 +6,9 @@ mod integration;
 pub mod lane;
 mod manager;
 pub mod native;
+mod transfer;
 mod worker;
+pub use transfer::Transfer;
 
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};

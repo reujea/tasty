@@ -83,14 +83,14 @@ fn one_native_job_moves_a_commit_between_two_workers() {
         &owner,
         &repo,
         "writer",
-        r#"echo start >> "$1"; echo "$1" > payload; git add payload; git -c user.name=T -c user.email=t@example.invalid commit -qm change"#,
+        r#"echo start >> "$1"; head -c 1200000 /dev/urandom > payload; git add payload; git -c user.name=T -c user.email=t@example.invalid commit -qm change"#,
     );
     let check = register(
         &b,
         &owner,
         &repo,
         "reader",
-        r#"test -s payload; git rev-parse HEAD >> "$1""#,
+        r#"test "$(wc -c < payload)" -eq 1200000; git rev-parse HEAD >> "$1""#,
     );
     fs::write(
         central.tasty_home().join("workflow-pool.json"),

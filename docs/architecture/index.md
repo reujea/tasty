@@ -181,9 +181,7 @@ mirror 이름·부제·설명·분류와 혼합 표시 순서는 비영속 App c
 `tasty-plugin-manifest`(매니페스트 스키마·파서) · `tasty-ipc`(JSON-RPC 메시지·caller·audit·method_meta·port trait·클라이언트 연결·HostIpcInjector·StreamHub. 프레임 코덱은 tasty-network 의 `tasty-net-frame` 을 다시 내보낸다. 연결 레코드(`connection_record`)의 경로·게시·권한 검사 읽기는 `tasty-net-identity` 를 쓴다. TCP 소켓 처리는 본체 tcp_ipc_server adapter, 이 문서) · `tasty-host-plugin`(호스트의 plugin manager·process·event bus·registry)
 
 ### 실행 runtime
-`tasty-workflow`(분산 task 배치, 노드 수락 기록과 Git 인계. → agent/git-core/ipc/remote/utils)
-
-`tasty-task-runtime`(TaskService/TaskScope·runner thread·작업 실행·완료 대기 hub/feed와 hook wait. task 원본은 tasty-agent/MemoryStorage이며 App/Core/View 의존 없음, → agent/memory/ipc/utils/workflow). App은 실제 completion registry resolver와 명시 workflow 대상 값을 주입한다. runner stop, task 취소, OS child 종료는 별개 계약이다.
+`tasty-workflow`(분산 task 배치, 노드 수락 기록과 Git 인계. → agent/git-core/ipc/remote/utils) · `tasty-task-runtime`(TaskService/TaskScope·runner thread·작업 실행·완료 대기 hub/feed와 hook wait. task 원본은 tasty-agent/MemoryStorage이며 App/Core/View 의존 없음, → agent/memory/ipc/utils/workflow). App은 실제 completion registry resolver와 명시 workflow 대상 값을 주입한다. runner stop, task 취소, OS child 종료는 별개 계약이다.
 
 ### 번들 plugin
 이 레포에는 plugin 크레이트가 없다. 번들 플러그인(claude·codex·git-viewer·clipboard-viewer·image·html·markdown·agent-stream)은 [공식 플러그인 레포](https://github.com/tasty-terminal/tasty-official-plugins)의 릴리스 산출물을 잠금 파일(`official-plugins.lock.toml`)로 받는다. 플러그인을 만들 때 참고할 소스도 그 레포에 있다. — [concepts/plugins](../concepts/plugins.md)

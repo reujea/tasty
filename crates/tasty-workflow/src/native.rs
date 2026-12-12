@@ -41,13 +41,19 @@ impl Link {
             client.peer().device_id().to_string() == self.device,
             "workflow peer changed"
         );
-        let response = client.call("workflow.node", serde_json::to_value(message)?, timeout)?;
+        let response = transfer::exchange(serde_json::to_value(message)?, |frame| {
+            Ok(client.call("workflow.node", frame, timeout)?)
+        })?;
         Ok(serde_json::from_value(response)?)
     }
 }
 
 /// Runs on the authenticated connection thread, outside the UI and IPC queue.
-pub fn serve(device: &str, params: Value) -> Result<Value> {
+pub fn serve(
+    device: &str,
+    mut params: Value,
+    transfer: &std::sync::Mutex<Transfer>,
+) -> Result<Value> {
     let home = tasty_utils::path::tasty_home().context("data home unavailable")?;
     let mut cfg: Value =
         load(&home.join("workflow-node.json")).context("workflow node unavailable")?;
@@ -56,12 +62,18 @@ pub fn serve(device: &str, params: Value) -> Result<Value> {
         controller.as_ref().and_then(Value::as_str) == Some(device),
         "unregistered workflow controller"
     );
+    let mut transfer = transfer
+        .lock()
+        .map_err(|_| anyhow::anyhow!("transfer interrupted"))?;
+    if let Some(response) = transfer.receive(&mut params)? {
+        return Ok(response);
+    }
     cfg["home"] = json!(home);
     cfg["tasty"] = json!(std::env::current_exe()?);
     let msg: Message = serde_json::from_value(params)?;
     let reply =
         worker::handle(serde_json::from_value(cfg)?, msg).context("workflow request failed")?;
-    Ok(serde_json::to_value(reply)?)
+    transfer.respond(serde_json::to_value(reply)?)
 }
 
 #[derive(Deserialize)]

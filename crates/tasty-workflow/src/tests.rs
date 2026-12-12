@@ -67,6 +67,16 @@ fn handoff_survives_producer_loss_and_rejects_wrong_sha() -> Result<()> {
     drop(a);
     assert!(central.import(&base, &"1".repeat(40), &pack).is_err());
     central.import(&base, &tip, &pack)?;
+    assert!(
+        central
+            .import(&base, &tip, &central.export(&base, &base)?)
+            .is_err()
+    );
+    assert!(
+        central
+            .import(&base, &tip, &pack[..pack.len() / 2])
+            .is_err()
+    );
     assert!(central.accept("main", Some(&base), &tip, &[]).is_err());
     central.accept("issue", None, &tip, &[])?;
     let consumer = Repo(b.path());

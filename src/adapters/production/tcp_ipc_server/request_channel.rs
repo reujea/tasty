@@ -48,6 +48,7 @@ pub(super) struct RemoteRequests<'a> {
     waker: &'a Option<IpcWaker>,
     bound: Duration,
     next_id: AtomicU64,
+    transfer: std::sync::Mutex<tasty_workflow::Transfer>,
 }
 
 impl<'a> RemoteRequests<'a> {
@@ -61,6 +62,7 @@ impl<'a> RemoteRequests<'a> {
             waker,
             bound,
             next_id: AtomicU64::new(1),
+            transfer: Default::default(),
         }
     }
 
@@ -128,8 +130,12 @@ impl<'a> RemoteRequests<'a> {
 impl RequestHandler for RemoteRequests<'_> {
     fn handle(&self, peer: &PeerInfo, method: &str, params: Value) -> Result<Value, Value> {
         if method == "workflow.node" {
-            return tasty_workflow::native::serve(&peer.device_id().to_string(), params)
-                .map_err(|e| error_value(-32003, &e.to_string()));
+            return tasty_workflow::native::serve(
+                &peer.device_id().to_string(),
+                params,
+                &self.transfer,
+            )
+            .map_err(|e| error_value(-32003, &e.to_string()));
         }
         self.call(method, params)
     }
