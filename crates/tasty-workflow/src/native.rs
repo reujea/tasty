@@ -8,13 +8,28 @@ pub(super) struct Link {
     device: String,
     profile: Option<String>,
     record: Option<PathBuf>,
+    ssh: Option<String>,
 }
 
 impl Link {
     pub(super) fn call(&self, message: &Message) -> Result<Reply> {
-        let mut endpoint = match (&self.profile, &self.record) {
-            (Some(name), None) => AttachEndpoint::profile(name.clone()),
-            (None, Some(path)) => {
+        let mut endpoint = match (&self.profile, &self.record, &self.ssh) {
+            (Some(name), None, None) => AttachEndpoint::profile(name.clone()),
+            (None, record, Some(alias)) => {
+                let (target, binary, mode, _) = tasty_remote::browse::resolve_connection_spec(
+                    None,
+                    Some(alias),
+                    "tasty",
+                    "auto",
+                )?;
+                let remote = record
+                    .as_ref()
+                    .map(|s| s.to_str().context("invalid record path").map(str::to_owned))
+                    .transpose()?;
+                tasty_remote::transport::AttachWay::resolve(target, &binary, &mode, remote)?
+                    .deferred()
+            }
+            (None, Some(path), None) => {
                 let record = tasty_ipc::connection_record::read_record(path)?;
                 AttachEndpoint::with_token(record.port, record.token)
             }
@@ -47,4 +62,80 @@ pub fn serve(device: &str, params: Value) -> Result<Value> {
     let reply =
         worker::handle(serde_json::from_value(cfg)?, msg).context("workflow request failed")?;
     Ok(serde_json::to_value(reply)?)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pool {
+    repo: PathBuf,
+    nodes: BTreeMap<String, Endpoint>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Placement {
+    base: String,
+    recipe: String,
+    #[serde(default)]
+    labels: Vec<String>,
+    #[serde(default = "empty")]
+    resources: Value,
+    publish: Option<String>,
+    input: Option<Record>,
+    #[serde(default)]
+    resume: bool,
+}
+
+pub const PLACE: &str = "workflow.place";
+pub const POLL: &str = "workflow.node.poll";
+
+/// Only the local operator can choose repositories and authenticated routes.
+pub fn advance(ticket: &Value, cancel: bool) -> Result<Value> {
+    let spec: Placement = serde_json::from_value(ticket["placement"].clone())?;
+    oid(&spec.base)?;
+    parse_request(&spec.resources).map_err(anyhow::Error::msg)?;
+    let home = tasty_utils::path::tasty_home().context("no Tasty home")?;
+    let pool: Pool = load(&home.join("workflow-pool.json"))?;
+    ensure!(
+        pool.repo.is_absolute() && pool.nodes.values().all(|n| n.link.is_some()),
+        "native workflows require authenticated routes"
+    );
+    let source = spec.input.as_ref().map(|_| "input".to_string());
+    if spec.resume {
+        ensure!(
+            spec.input
+                .as_ref()
+                .and_then(|r| r.session.as_ref())
+                .is_some(),
+            "session unavailable"
+        );
+    }
+    if let Some(input) = &spec.input {
+        ensure!(
+            matches!(input.state, State::Succeeded) && input.sha.is_some(),
+            "unaccepted input"
+        );
+    }
+    let job = Job {
+        id: "execute".into(),
+        needs: source.iter().cloned().collect(),
+        labels: spec.labels,
+        recipe: Some(spec.recipe),
+        resources: spec.resources,
+        session_from: source.clone().filter(|_| spec.resume),
+        source,
+        publish: spec.publish,
+        merge: None,
+    };
+    let key = digest(&serde_json::to_vec(&ticket["attempt"])?);
+    let plan = Plan {
+        key,
+        repo: pool.repo,
+        base: spec.base,
+        nodes: pool.nodes,
+        jobs: vec![job],
+    };
+    Ok(serde_json::to_value(manager::advance(
+        &plan, spec.input, cancel,
+    )?)?)
 }

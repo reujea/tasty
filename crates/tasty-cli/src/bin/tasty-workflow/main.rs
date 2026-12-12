@@ -9,6 +9,8 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Print the device ID for this Tasty home.
+    Device,
     /// Pin the target SHA and print an issue, review and merge plan.
     Conductor { lane: PathBuf },
     /// Reconcile ready jobs once, or keep polling until completion.
@@ -29,6 +31,7 @@ enum Action {
 
 fn main() -> Result<()> {
     match Cli::parse().action {
+        Action::Device => println!("{}", tasty_ipc::remote_link::device_key()?.id()),
         Action::Conductor { lane } => {
             println!("{}", serde_json::to_string_pretty(&conductor_plan(&lane)?)?)
         }

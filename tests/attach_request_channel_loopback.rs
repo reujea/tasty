@@ -1,5 +1,5 @@
 //! 실행한 서버에 handshake v2 요청 채널(`purpose = request`)을 열어 `workspace.overview`를 읽는다.
-//! 요청 채널은 이 메서드만 받고 다른 메서드는 `-32601`로 답한다(docs/features/remote-attach/index.md).
+//! 별도 등록한 workflow.node 외의 비허용 메서드는 `-32601`로 답한다(docs/features/remote-attach/index.md).
 
 // 이유: 시험의 정리용 결과 무시는 제품 코드의 오류 처리 목록과 구분한다.
 #![allow(clippy::let_underscore_must_use)]
@@ -104,3 +104,7 @@ fn workflow_probe_requires_a_registered_device_and_tracks_participation() {
     configure(id, false);
     assert_eq!(probe().unwrap()["recipes"], json!([]));
 }
+
+#[cfg(unix)]
+#[path = "attach_common/workflow.rs"]
+mod workflow;

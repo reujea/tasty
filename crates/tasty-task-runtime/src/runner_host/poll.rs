@@ -20,6 +20,7 @@ impl HostExecutor {
     ) -> PollOutcome {
         let DispatchHandle::PolledDispatch {
             interval_ms,
+            poll_params,
             deadline_ms,
             poll_method,
             ..
@@ -37,7 +38,11 @@ impl HostExecutor {
             return PollOutcome::Active;
         }
         tracing::debug!(task_id, poll_method, interval_ms, "task state poll due");
-        let outcome = self.poll_handle(handle);
+        let outcome = if poll_method == tasty_workflow::native::POLL {
+            self.poll_placement(task_id, poll_params)
+        } else {
+            self.poll_handle(handle)
+        };
         self.next_poll_ms.insert(
             task_id.clone(),
             self.holding_clock.now_ms().saturating_add(*interval_ms),

@@ -86,23 +86,32 @@ impl Plan {
             publish: job.publish.is_some(),
         })
     }
-    fn select(&self, job: &Job, state: &Journal) -> Result<Result<String, State>> {
+    fn select(
+        &self,
+        job: &Job,
+        state: &Journal,
+    ) -> Result<Result<String, (State, Option<String>)>> {
         let amount = parse_request(&job.resources).map_err(anyhow::Error::msg)?;
         let mut reason = State::NoCandidate;
+        let mut last_error = None;
         for node in self.nodes.keys() {
             if let Some(src) = &job.session_from
                 && state.jobs[src].node.as_ref() != Some(node)
             {
                 continue;
             }
+            let probe = self.call(node, "", Request::Probe);
             let Ok(Reply::Capabilities {
                 labels,
                 recipes,
                 budget,
                 used,
-            }) = self.call(node, "", Request::Probe)
+            }) = probe
             else {
-                reason = State::Unreachable;
+                if !matches!(reason, State::Busy) {
+                    reason = State::Unreachable;
+                    last_error = probe.err().map(|e| format!("{node}: {e:#}"));
+                }
                 continue;
             };
             if !job.labels.iter().all(|l| labels.contains(l))
@@ -116,7 +125,7 @@ impl Plan {
                 _ => {}
             }
         }
-        Ok(Err(reason))
+        Ok(Err((reason, last_error)))
     }
 }
 
@@ -205,7 +214,8 @@ fn reconcile(plan: &Plan, job: &Job, state: &mut Journal, path: &Path) -> Result
                 save(path, state)?;
                 node
             }
-            Err(reason) => {
+            Err((reason, error)) => {
+                r.error = error;
                 r.state = reason;
                 state.jobs.insert(job.id.clone(), r);
                 return Ok(());
@@ -379,3 +389,31 @@ pub(super) fn nodes(plan: Plan, mut output: impl std::io::Write) -> Result<()> {
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
+
+/// One runner poll. The parent task already owns dependencies and retries.
+pub(super) fn advance(plan: &Plan, input: Option<Record>, cancel: bool) -> Result<Record> {
+    let path = journal(plan)?;
+    let _guard = lock(&path)?;
+    let fingerprint = digest(&serde_json::to_vec(&(plan, &input))?);
+    let mut state: Journal = if path.try_exists()? {
+        load(&path)?
+    } else {
+        let mut jobs = BTreeMap::from([("execute".into(), Record::default())]);
+        if let Some(record) = input {
+            jobs.insert("input".into(), record);
+        }
+        Journal {
+            fingerprint: fingerprint.clone(),
+            cancelled: false,
+            jobs,
+        }
+    };
+    ensure!(
+        state.fingerprint == fingerprint,
+        "different placement for this attempt"
+    );
+    state.cancelled |= cancel;
+    save(&path, &state)?;
+    step(plan, &mut state, &path)?;
+    state.jobs.remove("execute").context("missing task record")
+}
