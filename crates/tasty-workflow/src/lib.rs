@@ -202,13 +202,20 @@ impl Drop for Guard {
 }
 
 fn lock(path: &Path) -> Result<Guard> {
+    acquire(path, false)
+}
+fn acquire(path: &Path, wait: bool) -> Result<Guard> {
     let file = File::options()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .open(path.with_extension("lock"))?;
-    file.try_lock().context("workflow is being reconciled")?;
+    if wait {
+        file.lock()?;
+    } else {
+        file.try_lock().context("workflow is being reconciled")?;
+    }
     Ok(Guard(file))
 }
 fn save(path: &Path, value: &impl Serialize) -> Result<()> {

@@ -289,7 +289,9 @@ pub(super) fn handle(cfg: Config, msg: Message) -> Result<Reply> {
     ensure!(valid_key(&key), "invalid key");
     fs::create_dir_all(&cfg.root)?;
     let path = cfg.root.join(&key).with_extension("json");
-    let _guard = lock(&path)?;
+    // Concurrent retries must observe the same receipt, including while the
+    // first request is still obtaining its local workflow ID.
+    let _guard = acquire(&path, true)?;
     let tombstone = path.with_extension("cancel");
     if matches!(msg.request, Request::Place { .. }) {
         let fingerprint = digest(&serde_json::to_vec(&msg.request)?);

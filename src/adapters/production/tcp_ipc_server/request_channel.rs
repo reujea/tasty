@@ -20,6 +20,9 @@ use crate::ipc::server::IpcWaker;
 /// 요청 채널에서 받는 메서드. 넣는 메서드는 `Local` 권한으로 돈다.
 pub(super) const ALLOWED_METHODS: &[&str] = &["workspace.overview"];
 
+/// Authenticated device routes never enter the Local RPC queue.
+const DEVICE_METHODS: &[&str] = &["workflow.node"];
+
 /// 허용하지 않은 메서드의 오류 문구. 이름을 싣지 않는다. 이름을 실으면 긴 이름의 오류 응답이 한 프레임을
 /// 넘어 라이브러리가 `net.response_too_large` 로 바꾸므로 정수 코드 계약이 깨진다.
 pub(super) const NOT_ON_THIS_CHANNEL: &str = "Method not found on the request channel";
@@ -129,7 +132,7 @@ impl<'a> RemoteRequests<'a> {
 
 impl RequestHandler for RemoteRequests<'_> {
     fn handle(&self, peer: &PeerInfo, method: &str, params: Value) -> Result<Value, Value> {
-        if method == "workflow.node" {
+        if DEVICE_METHODS.contains(&method) {
             return tasty_workflow::native::serve(
                 &peer.device_id().to_string(),
                 params,

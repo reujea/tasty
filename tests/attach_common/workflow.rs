@@ -250,8 +250,19 @@ fn remote_input_wait_accepts_one_answer_on_the_original_receipt() {
         )
     };
     let placement = json!({"op":"place","recipe":"ask","resources":{},"base":base,"sha":base,"pack":pack,"publish":false});
-    let first = request(placement.clone()).unwrap();
-    let again = request(placement.clone()).unwrap();
+    let other = open_request_channel(host.port());
+    let (first, again) = std::thread::scope(|scope| {
+        let retry = scope.spawn(|| {
+            other
+                .call(
+                    "workflow.node",
+                    json!({"key":key,"node":"input","request":placement}),
+                    CALL_WAIT,
+                )
+                .unwrap()
+        });
+        (request(placement.clone()).unwrap(), retry.join().unwrap())
+    });
     assert!(first["record"]["run"].is_string(), "{first}");
     assert_eq!(first["record"]["run"], again["record"]["run"]);
     let mut changed = placement;
