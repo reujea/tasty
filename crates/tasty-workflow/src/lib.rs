@@ -111,6 +111,8 @@ struct Record {
     declined: Option<String>,
     state: State,
     node: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    device: Option<String>,
     run: Option<String>,
     error: Option<String>,
     sha: Option<String>,

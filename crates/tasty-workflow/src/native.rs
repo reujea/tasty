@@ -5,7 +5,7 @@ use tasty_remote::transport::AttachEndpoint;
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Link {
-    device: String,
+    pub(super) device: String,
     profile: Option<String>,
     record: Option<PathBuf>,
     ssh: Option<String>,

@@ -255,3 +255,50 @@ fn release_only_touches_clean_detached_trees_registered_to_the_owner() -> Result
     assert_eq!(Repo(&a).head()?, sha);
     Ok(())
 }
+
+#[test]
+fn pool_updates_refresh_unassigned_attempts_but_never_replace_an_uncertain_device() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let root = d.path();
+    let base = init(root);
+    let mut plan: Plan = serde_json::from_value(json!({"key":"refresh","repo":root,
+        "base":base,"nodes":{},"jobs":[{"id":"execute","recipe":"build"}]}))?;
+    assert!(matches!(
+        advance(&plan, None, false)?.state,
+        State::NoCandidate
+    ));
+    let endpoint = |device: &str| {
+        serde_json::from_value(
+            json!({"link":{"device":device,"record":root.join("not-connected")}}),
+        )
+        .unwrap()
+    };
+    plan.nodes.insert("a".into(), endpoint("original"));
+    assert!(matches!(
+        advance(&plan, None, false)?.state,
+        State::Unreachable
+    ));
+    let path = journal(&plan)?;
+    let mut j: Journal = load(&path)?;
+    let pinned = j.jobs.get_mut("execute").unwrap();
+    pinned.node = Some("a".into());
+    pinned.device = Some("original".into());
+    pinned.state = State::Unknown;
+    save(&path, &j)?;
+    plan.nodes.insert("a".into(), endpoint("replacement"));
+    plan.nodes.insert("b".into(), endpoint("spare"));
+    for _ in 0..2 {
+        let r = advance(&plan, None, false)?;
+        assert!(matches!(r.state, State::Unknown));
+        assert_eq!(
+            r.error.as_deref(),
+            Some("pinned workflow device unavailable")
+        );
+        assert_eq!(r.device.as_deref(), Some("original"));
+        assert_eq!(r.node.as_deref(), Some("a"));
+        plan.nodes.remove("a");
+    }
+    plan.jobs[0].recipe = Some("different".into());
+    assert!(advance(&plan, None, false).is_err());
+    Ok(())
+}

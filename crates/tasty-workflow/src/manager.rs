@@ -57,9 +57,16 @@ impl Plan {
     fn key(&self, job: &Job) -> String {
         digest(format!("{}\0{}", self.key, job.id).as_bytes())
     }
+    fn device(&self, node: &str) -> Option<&str> {
+        self.nodes
+            .get(node)?
+            .link
+            .as_ref()
+            .map(|l| l.device.as_str())
+    }
     fn call(&self, node: &str, key: &str, request: Request) -> Result<Reply> {
         send(
-            &self.nodes[node],
+            self.nodes.get(node).context("workflow node unavailable")?,
             &Message {
                 node: node.into(),
                 key: key.into(),
@@ -105,7 +112,8 @@ impl Plan {
         nodes.sort_by_key(|node| state.jobs[&job.id].declined.as_ref() == Some(*node));
         for node in nodes {
             if let Some(src) = &job.session_from
-                && state.jobs[src].node.as_ref() != Some(node)
+                && (state.jobs[src].node.as_ref() != Some(node)
+                    || state.jobs[src].device.as_deref() != self.device(node))
             {
                 continue;
             }
@@ -228,12 +236,17 @@ fn reconcile(plan: &Plan, job: &Job, state: &mut Journal, path: &Path) -> Result
         key = digest(format!("{key}:{}", r.proposal).as_bytes());
     }
     let node = if let Some(node) = &r.node {
+        ensure!(
+            r.device.as_deref() == plan.device(node),
+            "pinned workflow device unavailable"
+        );
         node.clone()
     } else {
         match plan.select(job, state)? {
             Ok(node) => {
                 r.queue = matches!(r.state, State::Busy)
                     && r.declined.as_ref().is_none_or(|d| d == &node);
+                r.device = plan.device(&node).map(str::to_owned);
                 r.node = Some(node.clone());
                 r.state = State::Unknown;
                 state.jobs.insert(job.id.clone(), r.clone());
@@ -271,6 +284,7 @@ fn reconcile(plan: &Plan, job: &Job, state: &mut Journal, path: &Path) -> Result
         Reply::Report { mut record, pack } => {
             ensure!(r.run.is_none() || r.run == record.run, "run changed");
             record.proposal = r.proposal;
+            record.device = r.device;
             record.node = Some(node);
             if state.cancelled && matches!(record.state, State::Succeeded) {
                 record.state = State::Cancelled;
@@ -427,7 +441,11 @@ mod tests;
 pub(super) fn advance(plan: &Plan, input: Option<Record>, cancel: bool) -> Result<Record> {
     let path = journal(plan)?;
     let _guard = lock(&path)?;
-    let fingerprint = digest(&serde_json::to_vec(&(plan, &input))?);
+    // The pool can change while this attempt waits. Once a request may have
+    // reached a worker, the journal pins its device until an explicit refusal.
+    let fingerprint = digest(&serde_json::to_vec(&(
+        &plan.key, &plan.repo, &plan.base, &plan.jobs, &input,
+    ))?);
     let mut state: Journal = if path.try_exists()? {
         load(&path)?
     } else {
