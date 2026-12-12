@@ -71,6 +71,27 @@ impl Flight {
 }
 
 impl HostExecutor {
+    fn dependency_output(&self, task: &Task, id: &str) -> Result<Value, String> {
+        let id = id.to_owned();
+        if !task.depends_on.contains(&id) {
+            return Err("source must be a dependency".into());
+        }
+        let ws = task.workspace_id;
+        let seq = self.ctx.agent_seq.clone();
+        let source = self
+            .ctx
+            .with_memory(move |mem| TaskStore::new(mem, HOST_OWNER, seq.as_ref()).get(ws, &id))
+            .map_err(|e| e.to_string())?
+            .ok_or("missing source")?;
+        if !run::same_membership(task, &source) {
+            return Err("source must be in this job".into());
+        }
+        source
+            .typed_result
+            .and_then(|r| r.raw.execution)
+            .ok_or_else(|| "missing source output".into())
+    }
+
     pub(super) fn placement(
         &mut self,
         task: &Task,
@@ -81,27 +102,19 @@ impl HostExecutor {
             .to_owned();
         let attempt = dispatch_attempt(task).ok_or("placement requires a typed attempt")?;
         let ws = task.workspace_id;
-        if let Some(src) = params.as_object_mut().and_then(|o| o.remove("source")) {
-            let id = src
-                .as_str()
-                .ok_or("source must name an upstream task")?
-                .to_owned();
-            if !task.depends_on.contains(&id) {
-                return Err("source must be a dependency".into());
+        for (param, dest) in [("source", "input"), ("feedback", "feedback")] {
+            if let Some(id) = params.as_object_mut().and_then(|o| o.remove(param)) {
+                let result =
+                    self.dependency_output(task, id.as_str().ok_or("invalid upstream id")?)?;
+                if dest == "input" {
+                    params["input"] = result;
+                } else {
+                    if !params["input"].is_object() {
+                        return Err("feedback requires source".into());
+                    }
+                    params["input"]["feedback"] = result;
+                }
             }
-            let seq = self.ctx.agent_seq.clone();
-            let source = self
-                .ctx
-                .with_memory(move |mem| TaskStore::new(mem, HOST_OWNER, seq.as_ref()).get(ws, &id))
-                .map_err(|e| e.to_string())?
-                .ok_or("missing source")?;
-            if !run::same_membership(task, &source) {
-                return Err("source must be in this job".into());
-            }
-            params["input"] = source
-                .typed_result
-                .and_then(|r| r.raw.execution)
-                .ok_or("missing source output")?;
         }
         let ticket = if matches!(&task.command,tasty_agent::TaskCommand::Custom{ipc_method,..} if ipc_method==tasty_workflow::lane::MERGE)
         {

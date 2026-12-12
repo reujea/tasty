@@ -60,7 +60,7 @@
 
 ### Conductor용 v2 workflow
 
-중앙 workspace에 `tasty agent semaphore-create --workspace 513 --name tasty-develop-merge --permits 1`로 병합 세마포어를 한 번 만든다. 아래 정의의 claude·codex 값은 각 provider의 agent recipe 이름이다. 리뷰어는 최종 답변에 verdict(pass 또는 revise), reviewed_sha, findings 배열을 JSON으로 반환해야 한다. fixes는 순서대로 호출할 수정 recipe 이름이며 최대 둘이다.
+중앙 workspace에 `tasty agent semaphore-create --workspace 513 --name tasty-develop-merge --permits 1`로 병합 세마포어를 한 번 만든다. 아래 정의의 claude·codex 값은 각 provider의 agent recipe 이름이다. 리뷰어는 최종 답변에 verdict(pass 또는 revise), reviewed_sha, findings 배열을 JSON으로 반환해야 한다. fixes는 순서대로 호출할 수정 recipe 이름이며 최대 둘이다. 수정 agent에게는 해당 SHA의 리뷰 지적을 전달한다. 이슈에 `"resume":true`를 지정하면 수정 턴은 구현 세션을 이어 쓴다.
 
 ```json
 {"name":"batch","base":"BASE_SHA","target":"integration","issues":[

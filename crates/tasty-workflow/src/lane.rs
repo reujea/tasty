@@ -23,6 +23,8 @@ struct Issue {
     codex: String,
     #[serde(default)]
     fixes: Vec<String>,
+    #[serde(default)]
+    resume: bool,
     #[serde(default = "empty")]
     resources: Value,
 }
@@ -72,7 +74,10 @@ impl Issue {
             let mut task = json!({"id":work,"command":{"kind":"custom","ipc_method":native::PLACE,
                 "params":{"base":base,"recipe":recipe,"publish":format!("work/{id}"),"resources":self.resources}}});
             if let Some(source) = previous {
-                task["depends_on"] = json!([source]);
+                let feedback = format!("{prefix}_{id}_review_{}", n - 1);
+                task["depends_on"] = json!([source, feedback]);
+                task["command"]["params"]["feedback"] = json!(feedback);
+                task["command"]["params"]["resume"] = json!(self.resume);
                 task["command"]["params"]["source"] = json!(source);
             }
             tasks.push(task);

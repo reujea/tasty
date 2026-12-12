@@ -42,6 +42,7 @@ fn only_the_returned_surface_on_the_original_node_can_resume() -> Result<()> {
         cfg.prepare(
             &digest(b"fix"),
             Request::Place {
+            feedback:Some(Box::new(json!({"verdict":"revise","reviewed_sha":sha,"findings":{"codex":["missing test"]}}))),
                 queue: false,
                 recipe: "fix".into(),
                 resources: empty(),
@@ -54,6 +55,10 @@ fn only_the_returned_surface_on_the_original_node_can_resume() -> Result<()> {
         )
     };
     let receipt = place(session.clone())?;
+    let instruction = receipt.spec["jobs"][0]["graph"]["tasks"][0]["command"]["instruction"]
+        .as_str()
+        .unwrap();
+    assert!(instruction.contains("missing test") && instruction.contains(&sha));
     assert_eq!(
         receipt.spec["jobs"][0]["graph"]["tasks"][0]["command"]["session"],
         json!({"kind":"existing","surface_id":42})

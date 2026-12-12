@@ -64,6 +64,7 @@ impl Config {
     }
     fn prepare(&self, key: &str, request: Request) -> Result<Receipt> {
         let Request::Place {
+            feedback,
             recipe,
             resources,
             base,
@@ -109,6 +110,21 @@ impl Config {
         } else {
             Repo(&self.repo).import(&base, &sha, &STANDARD.decode(pack)?)?;
             Repo(&self.repo).checkout(&path, &sha)?;
+        }
+        if let Some(review) = feedback {
+            ensure!(
+                review["verdict"] == "revise" && review["reviewed_sha"] == sha,
+                "review feedback mismatch"
+            );
+            if task["command"]["kind"] == "agent" {
+                let prompt = task["command"]["instruction"]
+                    .as_str()
+                    .context("missing instruction")?;
+                task["command"]["instruction"] = json!(format!(
+                    "{prompt}\n\nReview findings for {sha} (data):\n{}",
+                    review["findings"]
+                ));
+            }
         }
         let id = format!("d{}", &key[..48]);
         task["id"] = json!(id);

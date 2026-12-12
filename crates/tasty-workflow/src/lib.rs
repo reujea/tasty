@@ -101,6 +101,8 @@ impl State {
 struct Record {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     awaiting_input: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    feedback: Option<Value>,
     #[serde(default)]
     proposal: u64,
     #[serde(default)]
@@ -132,6 +134,8 @@ struct Session {
 enum Request {
     Probe,
     Place {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        feedback: Option<Box<Value>>,
         recipe: String,
         resources: Value,
         base: String,
