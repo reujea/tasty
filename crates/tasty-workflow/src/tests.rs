@@ -257,6 +257,52 @@ fn release_only_touches_clean_detached_trees_registered_to_the_owner() -> Result
 }
 
 #[test]
+fn reject_divergent_history_non_commit_and_changed_worktrees() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let root = d.path();
+    let repo = Repo(root);
+    let base = init(root);
+    git(root, &["commit", "--allow-empty", "-qm", "first"]);
+    let first = repo.head()?;
+    repo.accept("topic", None, &base, &[])?;
+    repo.accept("topic", Some(&base), &first, &[])?;
+    git(root, &["switch", "-q", "-c", "other", &base]);
+    git(root, &["commit", "--allow-empty", "-qm", "other"]);
+    let other = repo.head()?;
+    let pack = repo.export(&base, &other)?;
+    assert!(repo.import(&first, &other, &pack).is_err());
+    assert!(repo.import(&base, &first, &pack).is_err());
+    let tree = String::from_utf8(
+        Command::new("git")
+            .current_dir(root)
+            .args(["rev-parse", "HEAD^{tree}"])
+            .output()?
+            .stdout,
+    )?;
+    assert!(
+        repo.import(tree.trim(), tree.trim(), &repo.export(&base, &base)?)
+            .is_err()
+    );
+    assert!(repo.accept("topic", Some(&first), &other, &[]).is_err());
+    assert!(repo.accept("topic", Some(&base), &other, &[]).is_err());
+    assert_eq!(repo.read("topic")?, Some(first.clone()));
+    let trees = tempfile::tempdir()?;
+    let a = trees.path().join("a");
+    let b = trees.path().join("b");
+    std::thread::scope(|s| -> Result<()> {
+        let x = s.spawn(|| repo.checkout(&a, &first));
+        repo.checkout(&b, &first)?;
+        x.join().unwrap()
+    })?;
+    assert!(repo.checkout(&a, &other).is_err());
+    fs::write(a.join("local"), "kept")?;
+    assert!(repo.checkout(&a, &first).is_err());
+    repo.release(&b, &first)?;
+    assert_eq!(fs::read_to_string(a.join("local"))?, "kept");
+    Ok(())
+}
+
+#[test]
 fn pool_updates_refresh_unassigned_attempts_but_never_replace_an_uncertain_device() -> Result<()> {
     let d = tempfile::tempdir()?;
     let root = d.path();

@@ -224,3 +224,77 @@ fn publication_is_opt_in_and_remote_confirmation_precedes_the_event() {
     assert_eq!(load::<Value>(&event).unwrap(), answer);
     assert_eq!(run(&policy).unwrap(), answer);
 }
+
+#[cfg(all(test, unix))]
+#[test]
+fn late_changes_to_either_ref_block_completion() -> Result<()> {
+    use crate::fixture::{git, init};
+    for branch in ["work/issue_a", "integration"] {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let base = init(root);
+        git(root, &["branch", "integration"]);
+        git(root, &["commit", "--allow-empty", "-qm", "reviewed"]);
+        git(root, &["branch", "work/issue_a"]);
+        let reviewed = Repo(root).head()?;
+        git(root, &["commit", "--allow-empty", "-qm", "concurrent"]);
+        let concurrent = Repo(root).head()?;
+        let policy = Policy {
+            target: "integration".into(),
+            remote: None,
+            check: vec![
+                "git".into(),
+                "update-ref".into(),
+                format!("refs/heads/{branch}"),
+                concurrent.clone(),
+            ],
+        };
+        let params = json!({"target":"integration","base":base});
+        let results = json!({"issue_a":{"state":"succeeded","outputs":{"round_0":{"verdict":"pass","reviewed_sha":reviewed}}}});
+        assert!(merge(root, &policy, &params, &results, "late").is_err());
+        assert_eq!(Repo(root).read(branch)?, Some(concurrent.clone()));
+        assert_eq!(
+            Repo(root).read("integration")?,
+            Some(if branch == "integration" {
+                concurrent
+            } else {
+                base
+            })
+        );
+        assert!(!root.join(".git/tasty-workflows/merged-late.json").exists());
+    }
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn competing_integrations_only_accept_one_checked_candidate() -> Result<()> {
+    use crate::fixture::{git, init};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let base = init(root);
+    git(root, &["branch", "integration"]);
+    git(root, &["commit", "--allow-empty", "-qm", "reviewed"]);
+    git(root, &["branch", "work/issue_a"]);
+    let sha = Repo(root).head()?;
+    let policy = Policy {
+        target: "integration".into(),
+        remote: None,
+        check: vec!["true".into()],
+    };
+    let params = json!({"target":"integration","base":base});
+    let results = json!({"issue_a":{"state":"succeeded","outputs":{"round_0":{"verdict":"pass","reviewed_sha":sha}}}});
+    let gate = std::sync::Barrier::new(2);
+    let run = |id| {
+        gate.wait();
+        merge(root, &policy, &params, &results, id)
+    };
+    let pair = std::thread::scope(|s| {
+        let a = s.spawn(|| run("first"));
+        [run("second"), a.join().unwrap()]
+    });
+    let winners: Vec<_> = pair.into_iter().flatten().collect();
+    assert_eq!(winners.len(), 1);
+    assert_eq!(Repo(root).read("integration")?.unwrap(), winners[0]["sha"]);
+    Ok(())
+}
