@@ -73,7 +73,7 @@ fn other_methods_are_not_found_on_the_request_channel() {
 
 #[test]
 fn workflow_probe_requires_a_registered_device_and_tracks_participation() {
-    let server = common::TastyInstance::spawn();
+    let server = common::shared();
     let client = open_request_channel(server.port());
     let probe = || {
         client.call(
@@ -103,6 +103,7 @@ fn workflow_probe_requires_a_registered_device_and_tracks_participation() {
     assert!(reply["budget"].is_object());
     configure(id, false);
     assert_eq!(probe().unwrap()["recipes"], json!([]));
+    std::fs::remove_file(home.join("workflow-node.json")).unwrap();
 }
 
 #[cfg(unix)]
