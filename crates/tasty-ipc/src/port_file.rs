@@ -168,6 +168,12 @@ fn prepare_publication(custom_path: Option<&Path>) -> Result<PreparedPublication
         std::fs::create_dir_all(parent)?;
     }
     let target = file_replace::resolve_link(&path)?;
+    // Check the resolved destination before observing or replacing an existing file.
+    if let Some(home) = tasty_home()
+        && same_publication_location(&target, &home.join(tasty_net_identity::DEVICE_KEY_FILE))?
+    {
+        anyhow::bail!("port file must not replace the device key");
+    }
     match std::fs::metadata(&target) {
         Ok(meta) if !meta.is_file() => anyhow::bail!("port file is not a regular file"),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

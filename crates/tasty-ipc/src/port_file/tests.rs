@@ -506,3 +506,40 @@ fn a_numeric_only_publication_ignores_a_record_leading_to_its_port_file() {
     write_port_file_to(4243, Some(&path)).expect("a numeric only write");
     assert_eq!(fs::read(&path).unwrap(), b"4243");
 }
+
+#[test]
+fn a_port_file_cannot_replace_the_device_key() {
+    struct RestoreHome;
+    impl Drop for RestoreHome {
+        fn drop(&mut self) {
+            tasty_utils::path::pop_home_override();
+        }
+    }
+    let root = tempfile::tempdir().unwrap();
+    tasty_utils::path::push_home_override(root.path().to_owned());
+    let _home = RestoreHome;
+    let reserved = root.path().join(tasty_net_identity::DEVICE_KEY_FILE);
+    assert!(publish_port_file_to(4242, Some(&reserved)).is_err());
+    assert!(!reserved.exists());
+    fs::write(&reserved, b"fixture").unwrap();
+    let result = publish_port_file_with(
+        4242,
+        Some(&reserved),
+        || -> Result<()> { panic!("the record must not be published") },
+        |()| {},
+    );
+    assert!(result.is_err());
+    #[cfg(unix)]
+    {
+        let alias = root.path().join("alias");
+        std::os::unix::fs::symlink(&reserved, &alias).unwrap();
+        assert!(publish_port_file_to(4242, Some(&alias)).is_err());
+    }
+    let other = root
+        .path()
+        .join("other")
+        .join(tasty_net_identity::DEVICE_KEY_FILE);
+    let publication = publish_port_file_to(4242, Some(&other)).unwrap();
+    assert!(cleanup_after_release(&publication));
+    assert_eq!(fs::read(&reserved).unwrap(), b"fixture");
+}
