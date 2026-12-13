@@ -30,10 +30,13 @@ impl Subscription {
         grant: Option<&crate::core::attach::AttachLock>,
         terminals: &crate::runtime::terminal_store::TerminalStore,
     ) -> bool {
+        self.owns_stream(grant) && terminals.matches_generation(self.surface, self.generation)
+    }
+
+    fn owns_stream(&self, grant: Option<&crate::core::attach::AttachLock>) -> bool {
         grant.is_some_and(|grant| {
             grant.ready && grant.holder == self.client && grant.granted_seq == self.grant
-        }) && terminals.matches_generation(self.surface, self.generation)
-            && self.hub.matches_client_binding(self.client, &self.binding)
+        }) && self.hub.matches_client_binding(self.client, &self.binding)
     }
 }
 
@@ -68,6 +71,25 @@ impl EngineMut<'_> {
             hub.unregister_bound(client, &binding);
             return;
         }
+        self.install_terminal_subscription(
+            (surface, client),
+            grant.granted_seq,
+            hub,
+            binding,
+            mux,
+            announce,
+        );
+    }
+
+    fn install_terminal_subscription(
+        &mut self,
+        (surface, client): (u32, u32),
+        grant: u64,
+        hub: &StreamHub,
+        binding: Weak<()>,
+        mux: bool,
+        announce: bool,
+    ) {
         let Some(terminal) = self.runtime.terminals.get_mut(surface) else {
             return;
         };
@@ -116,7 +138,7 @@ impl EngineMut<'_> {
             Subscription {
                 surface,
                 client,
-                grant: grant.granted_seq,
+                grant,
                 generation,
                 binding,
                 hub: hub.clone(),
@@ -219,9 +241,26 @@ impl EngineMut<'_> {
         let mut byte_budget = 1024 * 1024usize;
         let mut needs_poll = false;
         for (key, mut subscription) in std::mem::take(&mut self.remote.attach_subscriptions) {
-            let current =
-                subscription.is_current(grants.get(&subscription.surface), &self.runtime.terminals);
-            if !current {
+            if !subscription.owns_stream(grants.get(&subscription.surface)) {
+                continue;
+            }
+            if !self
+                .runtime
+                .terminals
+                .matches_generation(subscription.surface, subscription.generation)
+            {
+                // Workspace taps follow the committed structure delta. A single surface
+                // keeps its original connection and grant but needs a fresh snapshot and token.
+                if !subscription.mux {
+                    self.install_terminal_subscription(
+                        key,
+                        subscription.grant,
+                        &subscription.hub,
+                        subscription.binding,
+                        false,
+                        false,
+                    );
+                }
                 continue;
             }
             // 처리권은 여기서만 바뀐다. 선언 전 구간과 구독이 끊긴 뒤에는 서버가 효과를 낸다.

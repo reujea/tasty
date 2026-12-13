@@ -153,9 +153,22 @@ fn a_replaced_terminal_gets_a_new_token_and_the_old_one_is_rejected() {
     );
 
     engine.poll_attach_subscriptions();
-    engine.subscribe_terminal(sid, client, &hub, false, false);
+    let snapshot = rx
+        .try_recv()
+        .expect("the replacement sends a snapshot before its token");
+    assert_eq!(snapshot.tag, StreamTag::Data);
     let new = last_target_token(&rx, sid).expect("new subscription announces a token");
     assert_ne!(new, old);
+    engine
+        .runtime
+        .terminals
+        .get_mut(sid)
+        .unwrap()
+        .process_bytes(b"new output");
+    engine.poll_attach_subscriptions();
+    let data = rx.try_recv().expect("the new terminal continues streaming");
+    assert_eq!(data.tag, StreamTag::Data);
+    assert_eq!(&data.payload[..], b"new output");
     assert_eq!(
         admit(&mut engine, &hub, client, 1, sid, old),
         Err(INPUT_RECEIPT_TARGET_RETIRED),

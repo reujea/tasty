@@ -244,6 +244,12 @@ pub fn write_workspace_input(stream: &mut AttachStream, surface_id: u32, bytes: 
         .unwrap_or_else(|e| panic!("{}", frame_io_failure("프레임 쓰기", &e)));
 }
 
+pub fn write_surface_input(stream: &mut AttachStream, bytes: &[u8]) {
+    stream
+        .write(StreamTag::Data, bytes)
+        .unwrap_or_else(|e| panic!("{}", frame_io_failure("surface input", &e)));
+}
+
 pub fn write_control_frame(stream: &mut AttachStream, payload: &Value) {
     let bytes = serde_json::to_vec(payload).unwrap();
     stream

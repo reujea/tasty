@@ -266,7 +266,8 @@ workspace descriptor의 `ipc.stream.input-receipt`는 서버가 서버 파일 �
   교체된 뒤 다시 tap) 새 토큰을 발급한다. 표시한 연결에는 출력 snapshot 다음에 `InputTarget{surface_id, token}`으로
   알리고, 표시를 받는 순간 그 연결의 지금 구독마다 같은 메시지를 보낸다. 토큰은 구독
   (`src/remote/subscription.rs`의 `Subscription`)에 묶여 있어 그 연결·grant·터미널 세대가 그대로일 때만 맞는다.
-  표시를 받는 순간 이 셋 중 하나가 바뀐 구독(출력 poll이 버릴 구독)은 알리지 않고, 정리는 다음 poll이 한다.
+  단일 surface 연결에서 터미널만 교체되면 다음 출력 poll이 새 터미널을 구독해 화면과 새 토큰을 보낸다.
+  연결이나 점유가 바뀌면 구독을 이어받지 않는다. 옛 토큰으로는 새 터미널에 붙여넣을 수 없다.
   표시한 연결에 토큰을 넣지 못하면 서버는 그 연결을 끝낸다.
 - **요청**: `ReceiptedPaste{epoch, sequence, surface_id, target_token, path}`는 그 surface의 마지막 토큰과 경로를
   싣는다. 완성된 입력 바이트는 싣지 않는다. `PumpOutcome.input_events`에서 Data·MeshInput·확인 지점·사용 표시와
