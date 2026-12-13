@@ -135,10 +135,11 @@ mod imp {
 #[cfg(windows)]
 mod imp {
     use windows_sys::Win32::Foundation::{
-        CloseHandle, ERROR_INVALID_PARAMETER, FILETIME, GetLastError,
+        CloseHandle, ERROR_INVALID_PARAMETER, FILETIME, GetLastError, WAIT_OBJECT_0, WAIT_TIMEOUT,
     };
     use windows_sys::Win32::System::Threading::{
-        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        WaitForSingleObject,
     };
 
     use super::StartLookup;
@@ -146,7 +147,13 @@ mod imp {
     /// `GetProcessTimes`의 생성 시각(100ns FILETIME).
     pub(super) fn lookup(pid: u32) -> StartLookup {
         // SAFETY: OpenProcess 는 실패하면 NULL 을 돌려준다. 그 경우 바로 마지막 오류를 본다.
-        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        let handle = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                0,
+                pid,
+            )
+        };
         if handle.is_null() {
             // SAFETY: 인자 없는 스레드 지역 오류 조회다.
             let err = unsafe { GetLastError() };
@@ -165,12 +172,17 @@ mod imp {
         // SAFETY: handle 은 위에서 연 유효한 핸들이고 출력 버퍼는 지역 변수다.
         let ok =
             unsafe { GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) };
+        // 다른 핸들이 남아 있으면 종료된 프로세스도 생성 시각을 돌려준다.
+        // SAFETY: SYNCHRONIZE 권한으로 연 핸들을 닫기 전에 대기 없이 조회한다.
+        let status = unsafe { WaitForSingleObject(handle, 0) };
         // SAFETY: 위 OpenProcess 의 NULL 이 아닌 핸들이다.
         unsafe {
             CloseHandle(handle);
         }
-        if ok == 0 {
-            return StartLookup::Unreadable;
+        match status {
+            WAIT_OBJECT_0 => return StartLookup::Gone,
+            WAIT_TIMEOUT if ok != 0 => {}
+            _ => return StartLookup::Unreadable,
         }
         StartLookup::Started(
             (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime),
@@ -249,7 +261,9 @@ mod tests {
             .expect("spawn");
         let pid = child.id();
         child.wait().expect("reap");
-        // Windows 는 열린 핸들이 끝난 프로세스를 붙잡으므로 핸들을 먼저 닫는다.
+        // Windows에서는 자식 핸들을 유지해 종료된 프로세스 객체를 다시 열 수 있게 한다.
+        #[cfg(windows)]
+        assert_eq!(lookup(pid), StartLookup::Gone);
         drop(child);
         assert_eq!(lookup(pid), StartLookup::Gone);
         assert_eq!(same_process_checked(pid, Some(t)), Some(false));
