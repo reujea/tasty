@@ -392,7 +392,7 @@ Obsidian 스타일 `[[문서명]]`/`[[문서명|표시텍스트]]` 문법을 인
   한 번 더 파싱해 미리 센다 — 정의가 소스 상 참조보다 **앞에** 올 수 있어(`[^a]: ...`가 `[^a]`
   참조들보다 먼저 오는 문서도 유효), 단일 순방향 패스만으로는 정의 종료 시점에 최종 참조 횟수를
   알 수 없기 때문.
-- **`aria-label`** — 참조는 `markdown.footnote.ref_aria`("각주 N으로 이동"), backlink 는 참조가
+- **`aria-label`** — 참조는 `markdown.footnote.ref_aria`("N번 각주로 이동"), backlink 는 참조가
   1회면 `markdown.footnote.backlink_aria`("각주 N에서 본문으로 돌아가기"), 2회 이상이면
   `markdown.footnote.backlink_aria_nth`("각주 N의 M번째 참조로 돌아가기")로 어느 참조인지 구분한다.
   `lang/{en,ko,ja,zh-Hans}.toml` 네 파일에 키가 있다. `sanitize_html` 은 `a` 태그에 한해 `aria-label` 을
