@@ -621,7 +621,10 @@ fn values_are_looked_up_by_storage_key_and_resolved_per_item() {
     );
     assert_eq!(unmet(&found), [("bypass-needs-inherit", vec!["approval"])]);
 
-    let m = parse(SHARED_KEY_PAGE).expect("shared storage key page validates");
+    // Validate external declarations before use. The lower-level evaluator also
+    // handles unchecked pages supplied directly by a caller.
+    assert!(parse(SHARED_KEY_PAGE).is_err());
+    let m: Manifest = toml::from_str(SHARED_KEY_PAGE).unwrap();
     let page = first_page(&m);
     // 키 없음과 형 불일치: a 는 거짓, b 는 참(각자 기본값)이라 맞다.
     assert!(judge_relations(page, store(&[])).is_empty());
@@ -708,7 +711,7 @@ fn results_follow_declaration_order_and_copy_the_rule_values() {
     );
     assert_ne!(again[0].values, found[1].values);
 
-    // 같은 항목 id·저장 키를 쓰는 다른 페이지는 자기 조회로만 판정한다.
+    // 같은 항목 id와 다른 저장 키를 쓰는 다른 페이지는 자기 조회로만 판정한다.
     let two_pages = format!(
         "{}{}",
         relation_manifest(CODEX_RULE),
@@ -722,7 +725,7 @@ fn results_follow_declaration_order_and_copy_the_rule_values() {
         kind = "toggle"
         id = "auto_bypass"
         label_key = "y.auto_bypass"
-        storage_key = "auto_bypass"
+        storage_key = "other_bypass"
         default = false
 "#
     );
@@ -737,4 +740,45 @@ fn results_follow_declaration_order_and_copy_the_rule_values() {
         )),
         [("bypass-needs-inherit", vec!["sandbox"])]
     );
+}
+
+#[test]
+fn settings_reject_non_finite_number_declarations() {
+    for field in ["default", "min", "max"] {
+        for value in ["nan", "inf", "-inf"] {
+            let src = relation_manifest("").replace(
+                "default = 6.0\n        min = 1.0",
+                &format!("{field} = {value}"),
+            );
+            let manifest: Manifest = toml::from_str(&src).unwrap();
+            let error = manifest.validate().unwrap_err().to_string();
+            assert!(error.contains(field) && error.contains("finite"), "{error}");
+        }
+    }
+}
+
+#[test]
+fn settings_reject_reused_storage_keys_within_and_across_pages() {
+    let src = relation_manifest("");
+    let duplicate = src.replace("storage_key = \"warn\"", "storage_key = \"auto_bypass\"");
+    let extra = r#"
+[[contributes.settings_pages]]
+id = "other"
+title_key = "x.other"
+category = "plugin"
+[[contributes.settings_pages.items]]
+kind = "toggle"
+id = "other"
+label_key = "x.other"
+storage_key = "auto_bypass"
+default = false
+"#;
+    for doc in [duplicate, format!("{src}{extra}")] {
+        let manifest: Manifest = toml::from_str(&doc).unwrap();
+        let error = manifest.validate().unwrap_err().to_string();
+        assert!(
+            error.contains("storage_key") && error.contains("auto_bypass"),
+            "{error}"
+        );
+    }
 }

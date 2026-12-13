@@ -1,14 +1,15 @@
 //! 매니페스트를 읽고 선언의 형식·참조·충돌을 검사한다.
 //! 문자열 형식 검사는 validators 모듈을 사용한다.
 
+mod settings;
+
 use std::collections::HashSet;
 use std::path::Path;
 
 use super::types::{
     AutoWaitDecl, BindingMode, CliArgType, CliCommandDecl, CliSubcommandDecl, CommandDecl,
     CommandScope, HOOK_TIMEOUT_MS_MAX, HOST_API_VERSION, HookMode, MANIFEST_VERSION, Manifest,
-    PresetFieldInputType, SettingsItemDecl, SettingsPageContribute, SurfaceKindDecl, ToolAction,
-    ToolContribute,
+    PresetFieldInputType, SettingsPageContribute, SurfaceKindDecl, ToolAction, ToolContribute,
 };
 use super::validators::{
     event_pattern_covers, event_pattern_namespace, is_reserved_event_namespace,
@@ -775,6 +776,7 @@ impl Manifest {
     fn validate_contributed_settings_pages(&self) -> anyhow::Result<()> {
         if !self.contributes.settings_pages.is_empty() {
             let mut seen_page_ids = HashSet::new();
+            let mut storage_keys = HashSet::new();
             for page in &self.contributes.settings_pages {
                 if !is_valid_settings_id(&page.id) {
                     anyhow::bail!(
@@ -795,6 +797,17 @@ impl Manifest {
                     );
                 }
                 Self::validate_settings_page_items(page)?;
+                for item in &page.items {
+                    let (id, _, key) = item.common();
+                    if !storage_keys.insert(key) {
+                        anyhow::bail!(
+                            "contributes.settings_pages '{}' item '{}': storage_key '{}' declared twice in this manifest",
+                            page.id,
+                            id,
+                            key
+                        );
+                    }
+                }
                 crate::settings_rule::check_relation_rules(page)?;
             }
         }
@@ -835,74 +848,7 @@ impl Manifest {
                     storage_key
                 );
             }
-            Self::validate_settings_item_variant(page, id, item)?;
-        }
-        Ok(())
-    }
-
-    fn validate_settings_item_variant(
-        page: &SettingsPageContribute,
-        id: &str,
-        item: &SettingsItemDecl,
-    ) -> anyhow::Result<()> {
-        match item {
-            SettingsItemDecl::FontOverride { .. } | SettingsItemDecl::Toggle { .. } => {}
-            SettingsItemDecl::Select {
-                options, default, ..
-            } => {
-                if !options.iter().any(|o| &o.value == default) {
-                    anyhow::bail!(
-                        "contributes.settings_pages '{}' item '{}': select default '{}' is not among options",
-                        page.id,
-                        id,
-                        default
-                    );
-                }
-            }
-            SettingsItemDecl::Number {
-                default,
-                min,
-                max,
-                integer,
-                ..
-            } => {
-                use crate::settings_rule::cmp_declared;
-                use std::cmp::Ordering::{Greater, Less};
-                if let (Some(mn), Some(mx)) = (min, max)
-                    && cmp_declared(*mn, *mx, *integer) == Some(Greater)
-                {
-                    anyhow::bail!(
-                        "contributes.settings_pages '{}' item '{}': number min ({}) > max ({})",
-                        page.id,
-                        id,
-                        mn,
-                        mx
-                    );
-                }
-                if let Some(mn) = min
-                    && cmp_declared(*default, *mn, *integer) == Some(Less)
-                {
-                    anyhow::bail!(
-                        "contributes.settings_pages '{}' item '{}': number default ({}) < min ({})",
-                        page.id,
-                        id,
-                        default,
-                        mn
-                    );
-                }
-                if let Some(mx) = max
-                    && cmp_declared(*default, *mx, *integer) == Some(Greater)
-                {
-                    anyhow::bail!(
-                        "contributes.settings_pages '{}' item '{}': number default ({}) > max ({})",
-                        page.id,
-                        id,
-                        default,
-                        mx
-                    );
-                }
-                crate::settings_rule::check_integer_declaration(&page.id, id, item)?;
-            }
+            settings::validate_settings_item_variant(page, id, item)?;
         }
         Ok(())
     }

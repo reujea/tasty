@@ -2726,7 +2726,7 @@ fn settings_pages_number_integer_accepts_integer_literals() {
         "default = 6.5",
         "default = 0.0\n        min = -0.5",
         "default = 3.0\n        max = 10.5",
-        "default = 3.0\n        max = inf",
+        "default = 3.0\n        max = 1e308",
     ] {
         parse(&number_item_manifest(&format!("        {keys}")))
             .unwrap_or_else(|e| panic!("{keys}: {e}"));
