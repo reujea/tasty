@@ -352,7 +352,7 @@ fn items_from_state(
             .iter()
             .position(|c| std::ptr::eq(c, cmd))
             .and_then(|i| labels.get(i))
-            .map(|s| s.trim_end_matches(':').to_string())
+            .cloned()
             .unwrap_or_default();
         items.push(CommandItemView {
             label: raw_label,
@@ -538,7 +538,7 @@ fn icon_for(cmd: &PaletteCommand) -> Option<icons::Icon> {
     })
 }
 
-/// 플러그인을 포함한 공용 번역에서 라벨을 읽고 끝의 :를 제거한다. 키가 없으면 원문을 쓴다.
+/// 플러그인을 포함한 공용 번역에서 라벨을 읽고 끝의 반각·전각 콜론을 제거한다. 키가 없으면 원문을 쓴다.
 fn label_for(cmd: &PaletteCommand) -> String {
     let raw = match cmd {
         PaletteCommand::Host { label_key, .. } => t(label_key).to_string(),
@@ -546,7 +546,7 @@ fn label_for(cmd: &PaletteCommand) -> String {
             crate::adapters::ui::label_or_raw_key(title_i18n_key)
         }
     };
-    raw.trim_end_matches(':').to_string()
+    crate::i18n::command_label(&raw)
 }
 
 #[cfg(test)]
@@ -622,11 +622,30 @@ mod props_tests {
     }
 
     #[test]
-    fn items_from_state_strips_trailing_colon_from_labels() {
-        let cmds = vec![host("a", "k.a")];
-        let labels = vec!["Settings: New window:".to_string()];
-        let (items, _ids) = items_from_state(&cmds, &labels, "", |_| Vec::new());
-        assert_eq!(items[0].label, "Settings: New window");
+    fn chinese_bar_labels_drop_the_fullwidth_colon() {
+        // 번역 저장소는 프로세스에서 처음 고른 언어로 고정된다.
+        const CHILD: &str = "TASTY_TEST_ZH_BAR_LABELS";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        crate::i18n::init("zh-Hans");
+        let all = crate::state::command_palette::all_commands(&[]);
+        for (id, expected) in [
+            ("toggle_left_sidebar", "显示/隐藏左侧边栏"),
+            ("toggle_top_bar", "显示/隐藏顶部栏"),
+        ] {
+            let cmd = all
+                .iter()
+                .find(|cmd| matches!(cmd, PaletteCommand::Host { id: found, .. } if *found == id))
+                .unwrap();
+            assert_eq!(label_for(cmd), expected);
+        }
     }
 
     #[test]

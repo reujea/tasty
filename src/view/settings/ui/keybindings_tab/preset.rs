@@ -250,7 +250,7 @@ fn draw_preset_diff_table(
             let cur_raw = current.get_bindings(field_id).unwrap_or(&[]);
             let next_raw = preset.get_bindings(field_id).unwrap_or(&[]);
             let changed = cur_raw != next_raw;
-            let action = t(label_key).trim_end_matches(':').trim().to_string();
+            let action = crate::i18n::command_label(t(label_key));
 
             let next_fg = if changed {
                 th.accent_primary_raised().to_egui()

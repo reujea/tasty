@@ -111,7 +111,7 @@ fn unusable_labels(settings: &Settings) -> Vec<String> {
     let label_of = |field: &str| {
         KeybindingSettings::binding_fields()
             .find(|(id, _)| *id == field)
-            .map(|(_, key)| t(key).trim_end_matches(':').to_string())
+            .map(|(_, key)| crate::i18n::command_label(t(key)))
             .unwrap_or_else(|| field.to_string())
     };
     let fields = kb

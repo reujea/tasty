@@ -21,3 +21,25 @@ impl tasty_plugin_protocol::host_port::I18nNamespaceRegistrar for BinI18nRegistr
         unregister_namespace(namespace);
     }
 }
+
+/// 단축키 설정의 라벨을 명령 이름으로 쓸 때 끝의 구분자만 뺀다.
+#[cfg(feature = "gui")]
+pub(crate) fn command_label(raw: &str) -> String {
+    raw.trim()
+        .trim_end_matches([':', '：'])
+        .trim_end()
+        .to_owned()
+}
+
+#[cfg(all(test, feature = "gui"))]
+#[test]
+fn command_label_preserves_internal_punctuation() {
+    for (raw, expected) in [
+        ("Settings: New window:", "Settings: New window"),
+        ("  设置：新窗口 ： ", "设置：新窗口"),
+        ("No suffix", "No suffix"),
+        ("", ""),
+    ] {
+        assert_eq!(command_label(raw), expected);
+    }
+}

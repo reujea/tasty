@@ -25,7 +25,7 @@ fn choose_host_command(
     id: &str,
     label_key: &str,
 ) -> CommandTarget {
-    let label = crate::i18n::t(label_key).trim_end_matches(':').to_string();
+    let label = crate::i18n::command_label(crate::i18n::t(label_key));
     press_enter_with_query(state, read, &label);
     let (cmd, target) = state.command_palette.pending_run.take().expect("queued");
     assert!(matches!(cmd, PaletteCommand::Host { id: chosen, .. } if chosen == id));

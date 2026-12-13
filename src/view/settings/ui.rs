@@ -632,7 +632,7 @@ fn conflict_message_text(
         let raw = crate::settings::KeybindingSettings::label_key_for(&pending.conflicting_field)
             .map(t)
             .unwrap_or(pending.conflicting_field.as_str());
-        raw.trim_end_matches(':').trim().to_string()
+        crate::i18n::command_label(raw)
     };
     let combo_display =
         crate::settings::KeybindingSettings::format_display(&pending.combo, general);
