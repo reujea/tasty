@@ -43,3 +43,25 @@ fn command_label_preserves_internal_punctuation() {
         assert_eq!(command_label(raw), expected);
     }
 }
+
+/// 번역 저장소가 처음 고른 언어로 고정되므로 해당 시험만 별도 프로세스에서 실행한다.
+#[cfg(all(test, feature = "gui"))]
+pub(crate) fn in_chinese_test_process() -> bool {
+    const CHILD: &str = "TASTY_TEST_ZH_LABELS";
+    if std::env::var_os(CHILD).is_some() {
+        init("zh-Hans");
+        return true;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", std::thread::current().name().unwrap()])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout} {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
+}

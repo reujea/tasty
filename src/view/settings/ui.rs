@@ -2040,6 +2040,30 @@ mod tab_key_tests {
         assert_eq!(result, Some(false));
     }
 
+    #[test]
+    fn chinese_conflict_uses_the_command_name_without_a_separator() {
+        if !crate::i18n::in_chinese_test_process() {
+            return;
+        }
+        let pending = PendingBinding {
+            target_field: "new_tab".into(),
+            target_idx: 0,
+            combo: "Ctrl+T".into(),
+            conflicting_field: "toggle_top_bar".into(),
+            conflicting_idx: 0,
+            bare_target: None,
+            bare_raw_key: String::new(),
+            conflicting_bare: None,
+            conflicting_label: None,
+        };
+        let text = conflict_message_text(&pending, &Settings::default().general);
+        assert!(text.contains("“显示/隐藏顶部栏”"), "{text}");
+        for (_, key) in crate::settings::KeybindingSettings::binding_fields() {
+            let label = crate::i18n::command_label(t(key));
+            assert!(!label.ends_with([':', '：']), "{key}: {label}");
+        }
+    }
+
     /// 안내문 높이에 맞춰 팝업이 커지고 버튼 공간을 확보하는지 확인한다.
     #[test]
     fn conflict_popup_dims_fits_content() {

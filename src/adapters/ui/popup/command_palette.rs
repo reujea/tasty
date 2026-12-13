@@ -623,22 +623,14 @@ mod props_tests {
 
     #[test]
     fn chinese_bar_labels_drop_the_fullwidth_colon() {
-        // 번역 저장소는 프로세스에서 처음 고른 언어로 고정된다.
-        const CHILD: &str = "TASTY_TEST_ZH_BAR_LABELS";
-        if std::env::var_os(CHILD).is_none() {
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", std::thread::current().name().unwrap()])
-                .env(CHILD, "1")
-                .status()
-                .unwrap();
-            assert!(status.success());
+        if !crate::i18n::in_chinese_test_process() {
             return;
         }
-        crate::i18n::init("zh-Hans");
         let all = crate::state::command_palette::all_commands(&[]);
         for (id, expected) in [
             ("toggle_left_sidebar", "显示/隐藏左侧边栏"),
             ("toggle_top_bar", "显示/隐藏顶部栏"),
+            ("toggle_workflow_list", "打开/关闭工作流列表"),
         ] {
             let cmd = all
                 .iter()
