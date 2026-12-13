@@ -704,12 +704,12 @@ mod tests {
         assert_eq!(engine.live.notifications.all().count(), items);
         assert_eq!(sounds(), 0, "놓인 항목에 합쳐진 알림");
 
-        // 따로 쌓인 놓인 항목(대상 없는 시스템 사건 모양)에도 뒤의 속한 알림이 합쳐진다.
+        // 별도 저장한 시스템 사건은 뒤에 오는 워크스페이스 알림의 소리를 막지 않는다.
         push(&mut state, error, NotificationMerge::Separate, Placed);
         push(&mut state, error, NotificationMerge::Coalesce, Workspace);
         drain_pending_intents(&mut core, &mut state, &mut engine);
-        assert_eq!(engine.live.notifications.all().count(), items + 1);
-        assert_eq!(sounds(), 0, "따로 쌓인 놓인 항목에 합쳐진 알림");
+        assert_eq!(engine.live.notifications.all().count(), items + 2);
+        assert_eq!(sounds(), 1, "시스템 사건과 구분한 워크스페이스 알림");
 
         // 소리 없는 알림(벨 알림)은 새 항목으로 저장되지만 소리 프레임을 만들지 않는다.
         let items = engine.live.notifications.all().count();

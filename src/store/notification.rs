@@ -59,6 +59,7 @@ pub struct Notification {
     /// IPC(`notification.list` 응답, `notification.created` 이벤트)로 내보내는 본문. `None`이면 `body`를 그대로
     /// 내보낸다. 다른 플러그인에 보이면 안 되는 값을 알림 패널에만 보일 때 쓴다.
     pub ipc_body: Option<String>,
+    separate: bool,
     pub timestamp: Instant,
     pub read: bool,
 }
@@ -125,19 +126,13 @@ impl NotificationStore {
         let coalesce_window = Duration::from_millis(self.coalesce_ms);
 
         if let Some(existing) = self.notifications.iter_mut().rev().find(|n| {
-            n.level == level
+            !n.separate
+                && n.level == level
                 && n.source_workspace == source_workspace
                 && n.source_surface == source_surface
                 && now.duration_since(n.timestamp) < coalesce_window
         }) {
             if !body.is_empty() {
-                if let Some(ipc) = existing.ipc_body.as_mut() {
-                    *ipc = if ipc.is_empty() {
-                        body.clone()
-                    } else {
-                        format!("{ipc}\n{body}")
-                    };
-                }
                 if existing.body.is_empty() {
                     existing.body = body;
                 } else {
@@ -187,6 +182,7 @@ impl NotificationStore {
             Instant::now(),
         );
         if let Some(n) = self.notifications.back_mut() {
+            n.separate = true;
             n.ipc_body = ipc_body;
         }
         id
@@ -213,6 +209,7 @@ impl NotificationStore {
             title,
             body,
             ipc_body: None,
+            separate: false,
             timestamp: now,
             read: false,
         });
@@ -397,14 +394,36 @@ mod level_tests {
     use super::*;
 
     #[test]
-    fn separate_notices_do_not_merge_inside_the_coalesce_window() {
+    fn a_separate_warning_cannot_be_rewritten_by_a_later_merge() {
         let mut store = NotificationStore::with_coalesce_ms(60_000);
         let level = NotificationLevel::Warning;
-        let a = store.add_separate(1, 0, "A".into(), "a".into(), level);
-        let b = store.add_separate(1, 0, "B".into(), "b".into(), level);
-        assert_ne!(a, b);
-        let titles: Vec<_> = store.all().map(|n| n.title.as_str()).collect();
-        assert_eq!(titles, ["A", "B"]);
+        let id = store.add_separate_with_ipc_body(
+            1,
+            0,
+            "Settings".into(),
+            "Detail".into(),
+            Some("Summary".into()),
+            level,
+        );
+        store.mark_read(id);
+        assert!(
+            store
+                .add_with_level(1, 0, "First".into(), "one".into(), level)
+                .is_some()
+        );
+        assert!(
+            store
+                .add_with_level(1, 0, "Second".into(), "two".into(), level)
+                .is_none()
+        );
+        let rows: Vec<_> = store.all().collect();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].title, "Settings");
+        assert_eq!(rows[0].body, "Detail");
+        assert_eq!(rows[0].ipc_body(), "Summary");
+        assert!(rows[0].read);
+        assert_eq!(rows[1].title, "Second");
+        assert_eq!(rows[1].ipc_body(), "one\ntwo");
     }
 
     #[test]
