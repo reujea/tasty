@@ -570,10 +570,15 @@ mod through_the_runner {
             .trim()
             .parse()
             .unwrap();
-        // runner 정지 = executor drop. 돌아온 시점에 그룹 종료와 보고 저장이 끝나 있어야 한다.
+        // Drop signals the group and reaps its direct child. The grandchild can
+        // still be exiting when the parent has already been reaped.
         drop(runner);
         assert!(
-            super::gone(child),
+            tasty_utils::test_wait::holds_by_every(
+                std::time::Instant::now() + std::time::Duration::from_secs(3),
+                std::time::Duration::from_millis(10),
+                |_| super::gone(child),
+            ),
             "postprocess grandchild {child} survived the runner stop"
         );
         let judge = get(&ctx, "judge");
