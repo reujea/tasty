@@ -565,7 +565,7 @@ mod tests;
 
 #[cfg(test)]
 #[path = "plugin_rules_save_tests.rs"]
-mod save_tests;
+pub(super) mod save_tests;
 
 #[cfg(test)]
 #[path = "plugin_rules_nan_tests.rs"]

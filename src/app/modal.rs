@@ -15,6 +15,18 @@ use crate::view;
 use crate::view::ModalKind;
 use crate::view::ui::View as _;
 
+/// 모달을 꺼내기 전에 저장을 거절하면 창과 초안이 살아 있어야 한다.
+pub(crate) fn allow_modal_close(
+    check: Option<&crate::settings_ui::plugin_rules::SaveCheck>,
+    refuse_save: impl FnOnce(crate::settings_ui::plugin_rules::Blocked),
+) -> bool {
+    if let Some(blocked) = check.and_then(|c| c.blocked.as_ref()) {
+        refuse_save(blocked.clone());
+        return false;
+    }
+    true
+}
+
 impl App {
     pub(crate) fn open_modal(
         &mut self,
@@ -34,7 +46,7 @@ impl App {
         // 푸터 Save 로 닫히려는 설정 창은 꺼내기 전에 저장 후보를 판정한다. 관계 규칙이 어긋나면 창을 그대로
         // 두고 아무것도 적용하지 않는다.
         let check = self.settings_save_check();
-        if let Some(blocked) = check.as_ref().and_then(|c| c.blocked.clone()) {
+        if !allow_modal_close(check.as_ref(), |blocked| {
             if let Some(settings_modal) = self
                 .view
                 .active_modal_id()
@@ -43,6 +55,7 @@ impl App {
             {
                 settings_modal.refuse_save(blocked);
             }
+        }) {
             return;
         }
         let Some(active) = self.view.take_active_modal() else {

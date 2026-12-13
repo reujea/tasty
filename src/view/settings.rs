@@ -30,10 +30,7 @@ pub struct SettingsView {
     shown: bool,
     double_tap: crate::double_tap::DoubleTapDetector,
     captured_double_tap: Option<String>,
-    should_close: bool,
-    /// footer Save 로 닫혔는가. plugin override draft 는 이것이 참일 때만 회수된다 —
-    /// Cancel · 창 닫기 · 설정 토글 키로 닫으면 그 draft 는 버려진다.
-    committed: bool,
+    close: SettingsClose,
     original_restore_content: bool,
     /// 창을 열 때의 설정. 저장할 때 창이 바꾸지 않은 값을 그사이 다른 경로가 바꿨는지 가린다.
     opened_settings: Settings,
@@ -46,6 +43,32 @@ pub struct SettingsView {
     /// 지금 처리하는 창 사건이 저널 보류 뒤 재생된 것인지(`set_input_replayed`).
     #[cfg(target_os = "linux")]
     input_replayed: bool,
+}
+
+#[derive(Default)]
+struct SettingsClose {
+    should_close: bool,
+    /// footer Save 로 닫혔는가. plugin override draft 는 이것이 참일 때만 회수된다 —
+    /// Cancel · 창 닫기 · 설정 토글 키로 닫으면 그 draft 는 버려진다.
+    committed: bool,
+}
+
+impl SettingsClose {
+    fn panel_result(&mut self, action: Option<bool>, titlebar_close: bool) {
+        if let Some(committed) = close_outcome(action, titlebar_close) {
+            self.should_close = true;
+            self.committed = committed;
+        }
+    }
+
+    fn refuse_save(
+        &mut self,
+        state: &mut SettingsUiState,
+        blocked: settings_ui::plugin_rules::Blocked,
+    ) {
+        *self = Self::default();
+        state.save_blocked(blocked);
+    }
 }
 
 impl SettingsView {
@@ -88,8 +111,7 @@ impl SettingsView {
             shown: false,
             double_tap: crate::double_tap::DoubleTapDetector::new(),
             captured_double_tap: None,
-            should_close: false,
-            committed: false,
+            close: SettingsClose::default(),
             toasts: ToastManager::for_settings_window(),
         }
     }
@@ -115,7 +137,7 @@ impl SettingsView {
 
     /// 푸터 Save 로 닫히려는 중인가. 앱은 이때만 꺼내기 전에 저장 후보의 관계 규칙을 판정한다.
     pub(crate) fn closing_with_save(&self) -> bool {
-        self.should_close && self.committed
+        self.close.should_close && self.close.committed
     }
 
     /// 창을 열 때 복사한 플러그인 설정 페이지.
@@ -126,9 +148,7 @@ impl SettingsView {
     /// 관계 규칙이 어긋나 Save 를 거둔다. 창은 열린 채 알림을 세우고 입력 없이 다음 프레임을 그린다. 열 때 값·
     /// 편집본·초안·단축키 초안·부수 편집 초안은 그대로다.
     pub(crate) fn refuse_save(&mut self, blocked: settings_ui::plugin_rules::Blocked) {
-        self.should_close = false;
-        self.committed = false;
-        self.settings_ui_state.save_blocked(blocked);
+        self.close.refuse_save(&mut self.settings_ui_state, blocked);
         self.base.state.dirty = true;
         self.base.winit.request_redraw();
     }
@@ -195,7 +215,7 @@ impl SettingsView {
     pub(crate) fn take_execution_edits(
         &mut self,
     ) -> Option<crate::app::settings_edit::SettingsEdits> {
-        self.committed.then(|| {
+        self.close.committed.then(|| {
             self.settings_ui_state.take_execution_edits(
                 self.original_restore_content && !self.settings.general.restore_surface_content,
             )
@@ -211,7 +231,7 @@ impl SettingsView {
         Option<crate::plugin::registry_state::ShortcutOverride>,
     > {
         let draft = std::mem::take(&mut self.settings_ui_state.plugin_shortcuts_draft);
-        if self.committed {
+        if self.close.committed {
             draft
         } else {
             std::collections::BTreeMap::new()
@@ -343,10 +363,7 @@ impl View for SettingsView {
 
         self.settings_ui_state.invalidate_edited_export();
         self.settings = settings;
-        if let Some(committed) = close_outcome(action, titlebar_close) {
-            self.should_close = true;
-            self.committed = committed;
-        }
+        self.close.panel_result(action, titlebar_close);
         if let Some(msg) = self.settings_ui_state.take_import_export_toast() {
             self.toasts.push(
                 msg,
@@ -517,7 +534,7 @@ impl SettingsView {
         let recording = self.settings_ui_state.is_recording();
         match settings_double_tap(&self.settings.keybindings, recording, dt, levels, receives) {
             SettingsTap::Close => {
-                self.should_close = true;
+                self.close.should_close = true;
                 Some(ViewAction::Close)
             }
             SettingsTap::Capture => {
@@ -535,7 +552,7 @@ impl SettingsView {
         let is_recording = self.settings_ui_state.is_recording();
         match event {
             WindowEvent::CloseRequested => {
-                self.should_close = true;
+                self.close.should_close = true;
                 return ViewAction::Close;
             }
             WindowEvent::Resized(new_size) => {
@@ -582,7 +599,7 @@ impl SettingsView {
                         self.base.state.modifiers,
                     )
                 {
-                    self.should_close = true;
+                    self.close.should_close = true;
                     return ViewAction::Close;
                 }
 
@@ -607,7 +624,7 @@ impl SettingsView {
             _ => {}
         }
 
-        if self.should_close {
+        if self.close.should_close {
             ViewAction::Close
         } else {
             ViewAction::None

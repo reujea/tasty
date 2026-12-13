@@ -275,23 +275,50 @@ fn leaving_the_section_drops_its_menu_and_keeps_the_chosen_edge() {
     assert_eq!(w.st.bars.edge, Some(BarEdge::Top));
 }
 
-/// 관계 규칙에 막힌 Save는 섹션의 창 상태(고른 변, 열린 메뉴)와 초안을 그대로 둔다.
+/// 푸터 Save가 관계 규칙에 막히면 창이 닫히지 않고 Bars 편집과 고른 변이 남는다.
 #[test]
 fn a_refused_save_keeps_the_sections_window_state() {
-    let mut w = Window::open(Settings::default());
+    use super::plugin_rules::save_tests::{PLUGIN, page};
+    use crate::settings::PluginSettingValue;
+
+    let mut opened = Settings::default();
+    opened.set_plugin_setting(PLUGIN, "auto_bypass", PluginSettingValue::Bool(true));
+    opened.set_plugin_setting(
+        PLUGIN,
+        "default_approval_policy",
+        PluginSettingValue::Text("never".into()),
+    );
+    let mut w = Window::open(opened.clone());
+    w.st.set_settings_pages(vec![SettingsPageEntry {
+        plugin_id: PLUGIN.into(),
+        page: page(),
+    }]);
     w.settle();
     w.st.bars.edge = Some(BarEdge::Left);
     let out = w.scroll_to_end();
     w.click(&out, t("settings.bars.add_widget"));
-    w.key(egui::Key::Enter);
+    let out = w.key(egui::Key::Enter);
     let draft = w.draft_bars().clone();
-    let out = w.scroll_to_end();
-    w.click(&out, t("settings.bars.add_widget"));
-    let state = w.st.bars.clone();
-    assert!(state.menu.is_some());
-    w.st.save_blocked(super::plugin_rules::Blocked::default());
-    w.settle();
-    assert_eq!(w.st.bars, state);
+    assert_ne!(draft, opened.bars);
+
+    let (_, action) = w.click(&out, t("button.save"));
+    let mut close = crate::view::settings::SettingsClose::default();
+    close.panel_result(action, false);
+    assert!(close.should_close && close.committed);
+    assert_eq!(w.settings.bars, draft);
+    let check = plugin_rules::check_save(&opened, &w.settings, Some(&opened), &w.st.settings_pages);
+    assert!(!crate::app::modal::allow_modal_close(
+        Some(&check),
+        |blocked| {
+            close.refuse_save(&mut w.st, blocked);
+        }
+    ));
+    assert!(!close.should_close && !close.committed);
+    let (out, _) = w.settle();
+    assert!(drawn(&out, t("settings.relation.show")));
+    assert_eq!(w.st.active_tab, SettingsTab::Appearance);
+    assert_eq!(w.st.appearance_sub_tab, AppearanceSubTab::Bars);
+    assert_eq!(w.st.bars.edge, Some(BarEdge::Left));
     assert_eq!(w.draft_bars(), &draft);
 }
 

@@ -12,14 +12,14 @@ use tasty_plugin_manifest::{
     SettingsRuleDecl,
 };
 
-const PLUGIN: &str = "probe-plugin";
+pub(in crate::view::settings::ui) const PLUGIN: &str = "probe-plugin";
 const RULE: &str = "probe.rule.bypass_needs_inherit";
 const SCREEN: egui::Rect = egui::Rect {
     min: egui::Pos2::ZERO,
     max: egui::pos2(900.0, 640.0),
 };
 
-fn page() -> SettingsPageContribute {
+pub(in crate::view::settings::ui) fn page() -> SettingsPageContribute {
     let option = |value: &str| SelectOptionDecl {
         value: value.into(),
         label_key: format!("probe.option.{value}"),
