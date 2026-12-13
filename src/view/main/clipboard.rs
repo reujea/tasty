@@ -80,7 +80,7 @@ pub(crate) enum TerminalPaste {
     Delivered,
     /// Nothing went: the clipboard was empty or unreadable, or there was no terminal to take it.
     NotDelivered,
-    /// The clipboard is read in the background (native Wayland); the result is delivered later.
+    /// The clipboard is read in the background (X11 or native Wayland); the result is delivered later.
     #[cfg(target_os = "linux")]
     Pending,
 }
@@ -96,7 +96,8 @@ impl MainView {
             .map(crate::adapters::ui::ToastScope::Surface)
             .unwrap_or(crate::adapters::ui::ToastScope::Window);
         self.pending_terminal_paste = None;
-        match self.clipboard.start_paste() {
+        let mirror = sid.is_some_and(|id| engine.mirror_workspace_of(id).is_some());
+        match self.clipboard.start_paste(mirror) {
             crate::clipboard::terminal::PasteStart::Now(result) => {
                 if self.deliver_paste(engine, result, scope, sid) {
                     TerminalPaste::Delivered
@@ -136,13 +137,19 @@ impl MainView {
             self.base.state.focused,
             self.state.focused_surface_id(engine),
         ) {
+            #[cfg(target_os = "linux")]
+            self.clipboard.discard_paste_image();
             tracing::debug!("terminal paste dropped: its window or surface is no longer focused");
             return;
         }
         let sid = pending.target.as_ref().map(|t| t.surface_id());
-        if !self.deliver_paste(engine, result, pending.scope, sid) {
+        if self.deliver_paste(engine, result, pending.scope, sid) {
+            self.record_paste_typing(engine, sid, std::time::Instant::now());
+        } else {
             tracing::debug!("background terminal paste delivered nothing");
         }
+        #[cfg(target_os = "linux")]
+        self.clipboard.discard_paste_image();
     }
 
     /// A terminal paste is being read; the event loop keeps polling.

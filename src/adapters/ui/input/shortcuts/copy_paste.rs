@@ -251,12 +251,14 @@ impl MainView {
         if pasted == crate::view::main::clipboard::TerminalPaste::NotDelivered {
             return false;
         }
-        self.record_paste_typing(engine, sid, at);
+        if pasted == crate::view::main::clipboard::TerminalPaste::Delivered {
+            self.record_paste_typing(engine, sid, at);
+        }
         true
     }
 
     /// 키보드와 팔레트 붙여넣기 모두 사용자 입력으로 기록한다. 붙여 넣은 때에만 한 번 부른다.
-    fn record_paste_typing(
+    pub(crate) fn record_paste_typing(
         &mut self,
         engine: &EngineRead<'_>,
         sid: Option<u32>,

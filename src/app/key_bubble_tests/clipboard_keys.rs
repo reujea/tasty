@@ -102,13 +102,23 @@ fn a_copy_key_that_also_binds_paste_passes_without_pasting_when_nothing_is_selec
         "the E2E display's clipboard takes text"
     );
     // 붙여넣기가 실행됐다면 글자를 읽을 수 있는 클립보드다(이 시험이 붙여넣기를 놓치지 않는다는 전제).
+    let content = match view.clipboard.start_paste(false) {
+        crate::clipboard::terminal::PasteStart::Now(result) => result,
+        #[cfg(target_os = "linux")]
+        crate::clipboard::terminal::PasteStart::Pending => {
+            let mut answer = None;
+            assert!(tasty_utils::test_wait::holds_by(
+                std::time::Instant::now() + std::time::Duration::from_secs(3),
+                || {
+                    answer = view.clipboard.poll_paste();
+                    answer.is_some()
+                }
+            ));
+            answer.unwrap()
+        }
+    };
     assert!(
-        matches!(
-            view.clipboard.start_paste(),
-            crate::clipboard::terminal::PasteStart::Now(Ok(Some(
-                crate::clipboard::context::PasteContent::Text(ref text)
-            ))) if text == "pasteme"
-        ),
+        matches!(content, Ok(Some(crate::clipboard::context::PasteContent::Text(ref text))) if text == "pasteme"),
         "the clipboard reads back the text a paste would send"
     );
 

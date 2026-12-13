@@ -3,8 +3,11 @@
 //! and pastes; everywhere else, and on a Wayland window whose compositor gave no data device, the
 //! arboard path stays. The primary selection (vi `"*`) always uses arboard.
 //!
-//! A foreign Wayland selection is read without blocking the winit thread, so a paste may finish
+//! An X11 or foreign Wayland selection is read without blocking the winit thread, so a paste may finish
 //! later through `poll_paste`. The caller checks that its target is still the same.
+
+#[cfg(target_os = "linux")]
+mod x11;
 
 use super::context::{ClipboardContext, PasteContent};
 #[cfg(target_os = "linux")]
@@ -13,6 +16,8 @@ use super::error::DisplayBackend;
 
 pub(crate) struct TerminalClipboard {
     host: ClipboardContext,
+    #[cfg(target_os = "linux")]
+    x11: Option<x11::Reader>,
     #[cfg(target_os = "linux")]
     wayland: Option<WaylandPaste>,
 }
@@ -29,7 +34,7 @@ struct WaylandPaste {
 pub(crate) enum PasteStart {
     /// The content (or the failure) is known now.
     Now(Result<Option<PasteContent>, super::error::ClipboardError>),
-    /// A foreign Wayland selection is being read; the result comes from `poll_paste`.
+    /// A selection is being read in the background; the result comes from `poll_paste`.
     #[cfg(target_os = "linux")]
     Pending,
 }
@@ -56,6 +61,8 @@ impl TerminalClipboard {
         Self {
             host: ClipboardContext::new(display),
             #[cfg(target_os = "linux")]
+            x11: (display == DisplayBackend::Other).then(x11::Reader::default),
+            #[cfg(target_os = "linux")]
             wayland,
         }
     }
@@ -64,6 +71,8 @@ impl TerminalClipboard {
     pub(crate) fn unavailable(error: super::error::ClipboardError) -> Self {
         Self {
             host: ClipboardContext::unavailable(error),
+            #[cfg(target_os = "linux")]
+            x11: None,
             #[cfg(target_os = "linux")]
             wayland: None,
         }
@@ -101,7 +110,14 @@ impl TerminalClipboard {
     }
 
     /// Starts a paste. A newer paste replaces one still being read.
-    pub(crate) fn start_paste(&mut self) -> PasteStart {
+    pub(crate) fn start_paste(&mut self, _mirror: bool) -> PasteStart {
+        #[cfg(target_os = "linux")]
+        if let Some(reader) = self.x11.as_mut() {
+            return match reader.start(_mirror) {
+                Ok(()) => PasteStart::Pending,
+                Err(error) => PasteStart::Now(Err(error)),
+            };
+        }
         #[cfg(target_os = "linux")]
         if let Some(wayland) = self.wayland.as_mut() {
             use crate::file::drag::SelectionPaste;
@@ -130,6 +146,10 @@ impl TerminalClipboard {
         &mut self,
     ) -> Option<Result<Option<PasteContent>, super::error::ClipboardError>> {
         #[cfg(target_os = "linux")]
+        if let Some(reader) = self.x11.as_mut() {
+            return reader.poll();
+        }
+        #[cfg(target_os = "linux")]
         if let Some(wayland) = self.wayland.as_mut() {
             let tag = wayland.pending?;
             let received = match wayland.selection.poll_received() {
@@ -155,6 +175,14 @@ impl TerminalClipboard {
         None
     }
 
+    /// A dropped paste must not retain the decoded screenshot until the next request.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn discard_paste_image(&mut self) {
+        if let Some(reader) = self.x11.as_mut() {
+            drop(reader.take_image());
+        }
+    }
+
     /// Runs the Wayland selection's queue for a window whose loop does not poll text selections
     /// (the home-in-use screen). True while copied text is still being sent, so the caller polls
     /// again soon. Without a Wayland selection there is nothing to run.
@@ -170,7 +198,8 @@ impl TerminalClipboard {
     /// A paste is being read; the window must keep polling.
     pub(crate) fn paste_pending(&self) -> bool {
         #[cfg(target_os = "linux")]
-        return self.wayland.as_ref().is_some_and(|w| w.pending.is_some());
+        return self.x11.as_ref().is_some_and(x11::Reader::pending)
+            || self.wayland.as_ref().is_some_and(|w| w.pending.is_some());
         #[cfg(not(target_os = "linux"))]
         false
     }
@@ -188,6 +217,10 @@ impl TerminalClipboard {
                 .own_png()
                 .map_err(ClipboardError::TransferFailed)?;
             return own_image(png);
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(reader) = self.x11.as_mut() {
+            return reader.take_image();
         }
         self.host.get_image()
     }
@@ -338,7 +371,7 @@ mod tests {
         // No selection owner: nothing reaches other apps, so "* keeps the terminal key.
         assert_eq!(clipboard.set_text_primary("x"), Err(error.clone()));
         assert!(matches!(
-            clipboard.start_paste(),
+            clipboard.start_paste(false),
             PasteStart::Now(Err(e)) if e == error
         ));
         assert!(clipboard.poll_paste().is_none());
