@@ -17,6 +17,8 @@
 
 ## [Unreleased]
 
+## [0.15.2] - 2026-12-13
+
 ### Added
 
 - **Workflow에서 작업별로 실행할 머신을 지정할 수 있다.** 등록한 노드의 라벨·지원 작업·CPU·메모리 예산을 조회하고 `workflow.place`로 원격 작업을 실행한다. 중앙이 인수한 커밋을 다음 노드가 빌드한다. `tasty agent workflow-submit --conductor`는 이슈별 구현과 두 리뷰, 병합 검사를 v2 실행으로 제출한다. [설정과 명령](docs/dev-guide/distributed-workflow.md)
@@ -81,6 +83,9 @@
 - **(BREAK) plugin 프로세스에 묻는 저장 전 설정 검사가 없어진다.** 매니페스트 `[contributes.settings_check]` 표는 읽지 않고(남아 있어도 오류 없이 무시한다), host 는 `<namespace>.settings_check` 를 보내지 않는다. 검사 한 번의 30초 기한, 멈춘 plugin 을 띄워 검사하던 동작, 사용자가 끈 plugin 을 검사하는 동안만 띄우던 동작도 함께 없어진다. 0.15.0과 0.15.1에는 이 검사를 부르는 화면이 없었으므로 설정 창의 동작은 바뀌지 않는다. plugin 설정 가운데 `toggle`·`select`·`number` 항목의 저장 전 판정은 host 가 `[[contributes.settings_pages.items]]` 선언(`number` 의 `min`·`max`, `select` 의 `options`)만으로 하고, 선언하지 않은 제한은 걸지 않는다. 저장 뒤 알림 `plugin.settings_changed` 와 읽기 메서드 `settings.get_plugin_setting` 은 그대로다. plugin 이 자기 namespace 에 같은 이름의 메서드를 두는 것은 막지 않는다. [plugin 개발 — 설정 페이지](docs/dev-guide/plugin-development.md#설정-페이지).
 
 ### Fixed
+
+- 여러 터미널을 복원할 때 로딩 화면 갱신 요청이 입력 대기열을 채워 잘못된 입력 초과 알림이 뜨던 문제를 고쳤다.
+- Windows에서 종료된 프로세스를 실행 중으로 잘못 판단하던 문제를 고쳤다. 로컬 workflow 노드의 설정 경로에 드라이브 문자나 공백이 있어도 실행 상태를 복구할 수 있다.
 
 - **다른 창이 열려 있으면 이미 닫힌 창의 늦은 닫기 요청이 앱을 끄지 않는다.** 창 닫기 요청(제목 줄 닫기 버튼·창 닫기 단축키)이 처리되기 전에 그 창이 먼저 닫혔으면(예: IPC `window.close`로 먼저 닫힘), 전에는 다른 메인 창이 하나만 남아 있으면 마지막 창을 닫을 때처럼 종료 흐름(`general.close_behavior`에 따라 종료 확인 창·종료·최소화)으로 갔고, journal이 멈춘 동안에는 확인 없이 종료했다. 둘 이상 남아 있으면 이미 닫힌 그 창의 닫기 통지(plugin `window.closed`, Lua `window.delete.post`)가 한 번 더 났다. 이제 그런 요청은 아무 일도 하지 않는다.
 - **저장된 원격 행의 마지막 서피스를 닫아 원격 워크스페이스까지 닫히면 행과 저장 항목도 지운다.** 전에는 서버에서 워크스페이스가 닫혔는데도 행이 다른 곳에서 닫힌 행으로 남았다. 서버가 그 요청으로 워크스페이스를 닫았다고 알릴 때만 지우고, 일부만 닫거나 거절되면 행을 남긴다.
