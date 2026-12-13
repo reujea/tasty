@@ -391,3 +391,22 @@ fn nonblocking_participant_lock_uses_the_blocking_namespace_and_releases_on_drop
     let bad = dir.path().join("missing/child.toml");
     assert!(try_lock(&bad).is_err(), "path errors are not contention");
 }
+
+/// A concurrent fork keeps a copy of the open file description until exec.
+#[cfg(unix)]
+#[test]
+fn dropping_the_writer_releases_the_lock_even_with_a_duplicate_descriptor() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tasty.port");
+    let writer = lock(&path).unwrap();
+    let inherited = writer._file.try_clone().unwrap();
+    assert!(try_lock(&path).unwrap().is_none());
+    drop(writer);
+    let next = try_lock(&path)
+        .unwrap()
+        .expect("the writer has released the lock");
+    drop(inherited);
+    assert!(try_lock(&path).unwrap().is_none());
+    drop(next);
+    assert!(try_lock(&path).unwrap().is_some());
+}

@@ -226,6 +226,17 @@ pub struct WriteLock {
     _file: File,
 }
 
+// On Unix a concurrent fork may still hold a duplicate until exec. Closing our
+// descriptor alone would then keep the lock beyond the caller's critical section.
+#[cfg(unix)]
+impl Drop for WriteLock {
+    fn drop(&mut self) {
+        if let Err(error) = self._file.unlock() {
+            tracing::warn!(%error, "could not release the file replacement lock before close");
+        }
+    }
+}
+
 /// `path`의 쓰기 잠금을 잡는다. 다른 Tasty 프로세스가 쥐고 있으면 풀릴 때까지 기다린다.
 /// 메인 루프에서 부르지 않는다.
 pub fn lock(path: &Path) -> io::Result<WriteLock> {
