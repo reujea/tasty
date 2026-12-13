@@ -56,31 +56,23 @@ impl PublicationInputs {
             }
             event => event,
         };
-        // Wake hints carry no payload. Their source queue/Terminal retains all data in arrival order.
-        let app_event = match &event {
-            DeferredEvent::App(event) => Some(event),
-            #[cfg(feature = "gui")]
-            _ => None,
-        };
-        if let Some(event) = app_event {
-            let duplicate = self.events.iter().any(|(old, _)| match old {
-                DeferredEvent::App(old) => wake_class(old)
-                    .zip(wake_class(event))
-                    .is_some_and(|(a, b)| a == b),
-                #[cfg(feature = "gui")]
-                _ => false,
-            });
-            if duplicate {
-                return Ok(());
-            }
+        // Only wake hints can merge. Never reorder input around a repaint.
+        let wake = event.wake_key();
+        if let Some(key) = wake
+            && let Some((queued, _)) = self
+                .events
+                .iter_mut()
+                .find(|(old, _)| old.wake_key() == Some(key))
+        {
+            queued.merge_wake(&event);
+            return Ok(());
         }
-        #[cfg(feature="gui")]
-        if let DeferredEvent::Window {window,event:winit::event::WindowEvent::RedrawRequested,..}=&event
-            && self.events.iter().any(|(old,_)|matches!(old,DeferredEvent::Window {window:old,event:winit::event::WindowEvent::RedrawRequested,..} if old==window)) {
-                return Ok(());
-            }
         let weight = weight(&event);
         if self.events.len() >= MAX_EVENTS || self.bytes.saturating_add(weight) > MAX_BYTES {
+            // Internal wake hints are logged on overflow, but no user input was lost.
+            if wake.is_some() {
+                return Err(event);
+            }
             self.rejected = self.rejected.saturating_add(1);
             #[cfg(feature = "gui")]
             if let DeferredEvent::Window { window, .. } = &event {
@@ -100,6 +92,50 @@ impl PublicationInputs {
         let (event, weight) = self.events.pop_front()?;
         self.bytes -= weight;
         Some(event)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WakeKey {
+    Global(u8),
+    #[cfg(feature = "gui")]
+    Repaint(winit::window::WindowId),
+    #[cfg(feature = "gui")]
+    TimedRepaint(winit::window::WindowId),
+    #[cfg(feature = "gui")]
+    Redraw(winit::window::WindowId),
+}
+
+impl DeferredEvent {
+    fn merge_wake(&mut self, _other: &Self) {
+        #[cfg(feature = "gui")]
+        if let (
+            Self::App(AppEvent::EguiRepaintAfter { at: deadline, .. }),
+            Self::App(AppEvent::EguiRepaintAfter { at, .. }),
+        ) = (self, _other)
+        {
+            *deadline = (*deadline).min(*at);
+        }
+    }
+
+    fn wake_key(&self) -> Option<WakeKey> {
+        match self {
+            #[cfg(feature = "gui")]
+            Self::App(AppEvent::EguiRepaint { window_id }) => Some(WakeKey::Repaint(*window_id)),
+            #[cfg(feature = "gui")]
+            Self::App(AppEvent::EguiRepaintAfter { window_id, .. }) => {
+                Some(WakeKey::TimedRepaint(*window_id))
+            }
+            #[cfg(feature = "gui")]
+            Self::Window {
+                window,
+                event: winit::event::WindowEvent::RedrawRequested,
+                ..
+            } => Some(WakeKey::Redraw(*window)),
+            Self::App(event) => wake_class(event).map(WakeKey::Global),
+            #[cfg(feature = "gui")]
+            Self::Window { .. } => None,
+        }
     }
 }
 
@@ -312,6 +348,18 @@ impl crate::app::App {
             .collect();
     }
 
+    pub(crate) fn should_defer_app_event(&self, event: &AppEvent) -> bool {
+        self.journal.pauses_observation()
+            && !self.journal.is_halted()
+            && !matches!(
+                event,
+                AppEvent::JournalReady
+                    | AppEvent::Shutdown
+                    | AppEvent::QuitRequested
+                    | AppEvent::CloseWindow(_)
+            )
+    }
+
     pub(crate) fn defer_publication_event(&mut self, event: DeferredEvent) {
         if let Err(event) = self.publication_inputs.push(event) {
             if matches!(&event, DeferredEvent::App(AppEvent::SessionOutputReady)) {
@@ -447,3 +495,6 @@ fn host_keyboard_focus(
             )
         })
 }
+
+#[cfg(all(test, feature = "gui"))]
+mod tests;

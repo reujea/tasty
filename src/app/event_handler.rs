@@ -69,16 +69,10 @@ impl ApplicationHandler<AppEvent> for App {
             return;
         }
 
-        if self.journal.pauses_observation()
-            && !self.journal.is_halted()
-            && !matches!(
-                event,
-                AppEvent::JournalReady
-                    | AppEvent::Shutdown
-                    | AppEvent::QuitRequested
-                    | AppEvent::CloseWindow(_)
-            )
-        {
+        if self.is_boot_repaint(&event) {
+            return;
+        }
+        if self.should_defer_app_event(&event) {
             self.defer_publication_event(crate::app::publication_input::DeferredEvent::App(event));
             return;
         }

@@ -10,6 +10,12 @@ use super::timers::Tick;
 use crate::view::RepaintSource;
 
 impl App {
+    /// 로딩 창은 drive_boot_frame이 직접 다음 프레임을 요청하므로 즉시 요청을 보류할 필요가 없다.
+    pub(crate) fn is_boot_repaint(&self, event: &crate::AppEvent) -> bool {
+        matches!(event, crate::AppEvent::EguiRepaint { window_id }
+            if self.boot.as_ref().is_some_and(|boot| boot.window.id() == *window_id))
+    }
+
     /// egui viewport는 창마다 ROOT이므로 winit 창 ID로 대상을 찾는다.
     pub(crate) fn deliver_egui_repaint(&mut self, window_id: WindowId) {
         if let Some(w) = self.view.views.get_mut(&window_id) {

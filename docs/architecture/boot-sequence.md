@@ -49,10 +49,15 @@ finish_boot
   WaitingEngine 이 아니거나 부팅 완료 후(steady-state 종료 cascade)에는 no-op.
   이 구간의 계측은 종료 쪽 마커 `S2 boot_worker_reclaim` 이다 —
   [shutdown-sequence](shutdown-sequence.md).
-- **AppEvent** 는 종료 계열(Shutdown/QuitRequested)만 즉시 처리하고 나머지는
-  `BootResources.pending_events` 에 지연 → Ready 후 도착 순서대로 재생한다. 특히
-  `TerminalOutput` 을 부팅 중 소비하면 대상 engine 이 아직 창에 붙기 전의 임시 관계
+- **AppEvent** 중 종료 요청과 `JournalReady`는 즉시 처리한다. 로딩 창은
+  `drive_boot_frame`이 다음 프레임을 직접 요청하므로 이 창의 즉시 `EguiRepaint`는
+  보류하지 않고 버린다. 나머지 이벤트는 journal 게시 중에는 `PublicationInputs`에,
+  그 외에는 `BootResources.pending_events`에 보관해 부팅 완료 후 처리한다. 특히
+  `SessionOutputReady`를 부팅 중 소비하면 대상 engine 이 아직 창에 붙기 전의 임시 관계
   (`App.engines`)에 있어 waker dedup 게이트가 닫힌 채 wake 가 유실된다.
+- **게시 중 보류** 시 `PublicationInputs`는 같은 창의 즉시 갱신 요청을 하나로 합치고
+  지연 갱신은 가장 이른 시각만 보존한다. 부팅 완료 후에도 같은 규칙을 적용한다.
+  내부 깨우기 요청만 거절되면 입력 손실 알림은 표시하지 않는다.
 - **IPC** 는 서버 자체가 `finish_boot` 에서 시작하므로 부팅 중 유입이 구조적으로
   없다. `about_to_wait` 의 steady-state 파이프라인(plugin pump / intent drain 등)도
   부팅 미완 동안 타지 않는다.
