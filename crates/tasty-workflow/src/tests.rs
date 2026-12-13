@@ -145,7 +145,7 @@ fn lost_ack_recovers_pinned_run_without_another_submission() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let dir = temp.path();
     let base = init(dir);
-    let config = dir.join("node.json");
+    let config = dir.join("local node.json");
     save(
         &config,
         &json!({"node":"b","enabled":false,"workspace":7,"labels":[],

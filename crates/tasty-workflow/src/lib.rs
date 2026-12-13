@@ -262,6 +262,12 @@ fn send(endpoint: &Endpoint, message: &Message) -> Result<Reply> {
     if let Some(route) = &endpoint.link {
         return route.call(message);
     }
+    if endpoint.host == "local" {
+        return worker::handle(
+            load(Path::new(&endpoint.config))?,
+            serde_json::from_value(serde_json::to_value(message)?)?,
+        );
+    }
     for word in [&endpoint.host, &endpoint.binary, &endpoint.config] {
         ensure!(
             !word.is_empty()
@@ -270,12 +276,6 @@ fn send(endpoint: &Endpoint, message: &Message) -> Result<Reply> {
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || b"/._-".contains(&c)),
             "invalid SSH alias or path"
-        );
-    }
-    if endpoint.host == "local" {
-        return worker::handle(
-            load(Path::new(&endpoint.config))?,
-            serde_json::from_value(serde_json::to_value(message)?)?,
         );
     }
     let mut cmd = Command::new("ssh");
