@@ -2821,6 +2821,8 @@ fn terminal_query_response_does_not_suppress_busy() {
     terminal.process_bytes(b"\x1b[6n"); // DSR → send_terminal_response 경로
     terminal.process_bytes(b"x"); // 응답 직후(=억제 창 안)의 프로그램 출력
 
+    assert!(!terminal.last_output_is_input_echo());
+    assert!(terminal.busy_with_foreground(FAKE_SHELL_PID, Some(&fake_fg("editor", 2))));
     let st = terminal.lock_state();
     assert!(
         st.last_activity_at > st.last_input_at + INPUT_ECHO_WINDOW,
@@ -2835,6 +2837,8 @@ fn user_input_still_suppresses_echo() {
     terminal.send_key("x");
     terminal.process_bytes(b"x");
 
+    assert!(terminal.last_output_is_input_echo());
+    assert!(!terminal.busy_with_foreground(FAKE_SHELL_PID, Some(&fake_fg("editor", 2))));
     let st = terminal.lock_state();
     assert!(st.last_activity_at <= st.last_input_at + INPUT_ECHO_WINDOW);
 }
@@ -2874,6 +2878,7 @@ fn set_times(t: &Terminal, output_ago: std::time::Duration, input_ago: std::time
     st.last_output_at = output_at;
     st.last_activity_at = output_at;
     st.last_input_at = now.checked_sub(input_ago).expect("instant underflow");
+    st.record_activity(output_at);
 }
 
 fn ms(n: u64) -> std::time::Duration {
@@ -3245,4 +3250,35 @@ fn typed_key_output_is_classified_as_input_echo() {
     terminal.send_key("x");
     terminal.process_bytes(b"x");
     assert!(terminal.last_output_is_input_echo());
+}
+
+#[test]
+fn silent_inputs_do_not_turn_an_echo_into_busy_output() {
+    let mut terminal = Terminal::new_detached(80, 24);
+    let fg = fake_fg("editor", 2);
+    terminal.send_key("x");
+    terminal.process_bytes(b"x");
+    for _ in 0..3 {
+        terminal.send_key("\x1b[<0;36;6m");
+    }
+    terminal.process_bytes(b"\x1b]2;title\x07");
+    assert!(terminal.last_output_is_input_echo());
+    assert!(!terminal.busy_with_foreground(FAKE_SHELL_PID, Some(&fg)));
+}
+
+#[test]
+fn silent_inputs_do_not_hide_program_output_or_invent_initial_activity() {
+    let mut terminal = Terminal::new_detached(80, 24);
+    let fg = fake_fg("editor", 2);
+    terminal.send_key("x");
+    assert!(!terminal.busy_with_foreground(FAKE_SHELL_PID, Some(&fg)));
+    {
+        let mut st = terminal.lock_state();
+        let now = std::time::Instant::now();
+        st.last_input_at = now - INPUT_ECHO_WINDOW - ms(1);
+        st.ingest_at(b"output", now);
+    }
+    terminal.send_key("x");
+    assert!(!terminal.last_output_is_input_echo());
+    assert!(terminal.busy_with_foreground(FAKE_SHELL_PID, Some(&fg)));
 }

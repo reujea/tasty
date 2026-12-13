@@ -11,8 +11,7 @@ use termwiz::surface::Surface;
 #[cfg(windows)]
 use crate::CURSOR_OUTPUT_SUPPRESS_WINDOW;
 use crate::{
-    BUSY_LATCH_NONE, BUSY_OUTPUT_WINDOW, INPUT_ECHO_WINDOW, Terminal, TerminalEvent, TerminalState,
-    foreground_process,
+    BUSY_LATCH_NONE, BUSY_OUTPUT_WINDOW, Terminal, TerminalEvent, TerminalState, foreground_process,
 };
 
 impl TerminalState {
@@ -116,14 +115,14 @@ impl Terminal {
                 &crate::STATE_POISON_REPORTED,
             ),
         };
-        if st.last_activity_at.elapsed() >= BUSY_OUTPUT_WINDOW {
+        if st.last_activity_echo.is_none() || st.last_activity_at.elapsed() >= BUSY_OUTPUT_WINDOW {
             self.clear_busy_latch();
             return false;
         }
         let latch = u64::from(info.pid);
         // 입력 에코와 OS 크기 통지 뒤 재그리기는 새 busy를 켜지 않는다. 이미 busy(latch)면 유지한다.
         if self.busy_latch.load(Ordering::Relaxed) != latch
-            && (is_input_echo(&st) || st.last_activity_is_resize_redraw())
+            && (st.last_activity_echo == Some(true) || st.last_activity_is_resize_redraw())
         {
             self.clear_busy_latch();
             return false;
@@ -132,7 +131,7 @@ impl Terminal {
         true
     }
 
-    /// 마지막 활동 출력이 마지막 입력의 에코 구간에 있는가. busy 판정의 에코 규칙과 같은 술어다.
+    /// 마지막 활동 출력이 도착했을 때 입력 에코였는가. busy 판정의 에코 규칙과 같은 술어다.
     /// 화면 갱신 빈도 상한이 입력 에코를 입력 기인 프레임으로 분류할 때 쓴다.
     /// 락이 사용 중이면 판정하지 않고 `false`(에코 아님)를 반환한다.
     pub fn last_output_is_input_echo(&self) -> bool {
@@ -145,7 +144,7 @@ impl Terminal {
                 &crate::STATE_POISON_REPORTED,
             ),
         };
-        is_input_echo(&st)
+        st.last_activity_echo == Some(true)
     }
 
     fn clear_busy_latch(&self) {
@@ -314,11 +313,4 @@ impl TerminalState {
         self.last_screen_control_at
             .is_some_and(|at| at.elapsed() < CURSOR_OUTPUT_SUPPRESS_WINDOW)
     }
-}
-
-/// 입력 에코 구간(`last_input_at <= last_activity_at <= last_input_at + INPUT_ECHO_WINDOW`).
-/// 에코는 입력 뒤에 와야 하므로 마지막 입력보다 앞선 출력은 에코가 아니다.
-fn is_input_echo(st: &TerminalState) -> bool {
-    st.last_input_at <= st.last_activity_at
-        && st.last_activity_at <= st.last_input_at + INPUT_ECHO_WINDOW
 }

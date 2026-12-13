@@ -223,6 +223,8 @@ pub(crate) struct TerminalState {
     first_output_at: Option<std::time::Instant>,
     /// busy 판정이 쓰는 마지막 활동 출력 시각. 제목만 바꾸는 action 뿐인 출력은 갱신하지 않는다.
     last_activity_at: std::time::Instant,
+    /// None until the first activity. Later input cannot reclassify earlier output.
+    last_activity_echo: Option<bool>,
     /// 마지막 활동 청크를 받은 시각(청크마다 한 번 잡아 `last_output_at`과 같은 값). OS 크기 통지 뒤
     /// 재그리기 구간 판정은 이 값을 써서 침묵 판정과 같은 청크를 같은 쪽으로 가른다.
     last_activity_chunk_at: std::time::Instant,
@@ -468,6 +470,7 @@ impl TerminalState {
             last_output_at: std::time::Instant::now(),
             first_output_at: None,
             last_activity_at: std::time::Instant::now(),
+            last_activity_echo: None,
             last_activity_chunk_at: std::time::Instant::now(),
             resize_redraw: None,
             resize_in_flight: None,
@@ -528,15 +531,28 @@ impl TerminalState {
         changed
     }
 
+    fn record_activity(&mut self, chunk_at: std::time::Instant) {
+        self.last_activity_chunk_at = chunk_at;
+        self.last_activity_echo = Some(
+            chunk_at
+                .checked_duration_since(self.last_input_at)
+                .is_some_and(|elapsed| elapsed <= INPUT_ECHO_WINDOW),
+        );
+    }
+
     /// Parse raw VT bytes and apply them to the surface. Returns true if the surface changed.
     fn apply_bytes(&mut self, data: &[u8], chunk_at: std::time::Instant) -> bool {
         let mut changed = false;
+        let mut recorded = false;
         let actions = self.parser.parse_as_vec(data);
         for action in actions {
             // Mode 분기의 continue 보다 앞에서 판정해야 동기화 출력 같은 Mode action 도 활동이 된다.
             if !is_busy_neutral_action(&action) {
                 self.last_activity_at = std::time::Instant::now();
-                self.last_activity_chunk_at = chunk_at;
+                if !recorded {
+                    self.record_activity(chunk_at);
+                    recorded = true;
+                }
             }
             if is_screen_repaint_action(&action) {
                 self.last_screen_control_at = Some(std::time::Instant::now());
