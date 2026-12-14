@@ -120,9 +120,9 @@ impl RequestContext {
         &mut self,
         engine: &crate::runtime::engine_read::EngineRead<'_>,
         section_idx: usize,
-    ) {
+    ) -> bool {
         let Some(cat) = engine.categories().get(section_idx).map(|c| c.id) else {
-            return;
+            return false;
         };
         #[cfg(feature = "gui")]
         let collapsed = engine
@@ -157,6 +157,15 @@ impl RequestContext {
             });
         if let Some(global) = target {
             self.switch_workspace(engine, global);
+            return true;
+        }
+        #[cfg(feature = "gui")]
+        {
+            collapsed
+        }
+        #[cfg(not(feature = "gui"))]
+        {
+            false
         }
     }
 
@@ -168,9 +177,9 @@ impl RequestContext {
         engine: &crate::runtime::engine_read::EngineRead<'_>,
         from: usize,
         local_idx: usize,
-    ) {
+    ) -> bool {
         let Some(cat) = engine.workspace_at(from).map(|ws| ws.category) else {
-            return;
+            return false;
         };
         let global = engine
             .workspaces_in_category(cat)
@@ -178,6 +187,9 @@ impl RequestContext {
             .map(|(gi, _)| *gi);
         if let Some(global) = global {
             self.switch_workspace(engine, global);
+            true
+        } else {
+            false
         }
     }
 
@@ -202,9 +214,12 @@ impl RequestContext {
         engine: &crate::runtime::engine_read::EngineRead<'_>,
         from: usize,
         delta: isize,
-    ) {
+    ) -> bool {
         if let Some(target) = self.relative_workspace_from(engine, from, delta) {
             self.switch_workspace(engine, target);
+            true
+        } else {
+            false
         }
     }
 
@@ -290,10 +305,11 @@ impl RequestContext {
         engine: &crate::runtime::engine_read::EngineRead<'_>,
         from: usize,
         delta: isize,
-    ) {
+    ) -> bool {
         if let Some(section_idx) = self.relative_category_section_from(engine, from, delta) {
-            self.switch_to_category(engine, section_idx);
+            return self.switch_to_category(engine, section_idx);
         }
+        false
     }
 
     /// 전역 인덱스 `from` workspace 의 카테고리에서 delta(±1) 방향 카테고리의 섹션 인덱스.

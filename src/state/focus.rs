@@ -20,10 +20,9 @@ impl RequestContext {
         engine: &CoreState,
         target: &super::command_target::CommandTarget,
         forward: bool,
-    ) {
-        self.attach_pending.deselect();
+    ) -> bool {
         let (Some(ws), Some(id)) = (target.find_workspace(engine), target.pane) else {
-            return;
+            return false;
         };
         let layout = ws.pane_layout();
         let next = if forward {
@@ -31,7 +30,12 @@ impl RequestContext {
         } else {
             layout.prev_pane_id(id)
         };
+        if next == id || layout.find_pane(id).is_none() {
+            return false;
+        }
+        self.attach_pending.deselect();
         self.navigation.select_pane(&engine.workspaces(), ws, next);
+        true
     }
 
     pub fn move_surface_focus_forward(&mut self, engine: &CoreState) {
@@ -51,7 +55,7 @@ impl RequestContext {
         engine: &CoreState,
         target: &super::command_target::CommandTarget,
         backward: bool,
-    ) {
+    ) -> bool {
         #[cfg(feature = "gui")]
         if let Some(draft) = target.draft
             && !self.attach_pending.draft_live(engine, draft)
@@ -60,16 +64,16 @@ impl RequestContext {
                 "surface focus step ignored: the target draft {} is gone",
                 draft.0
             );
-            return;
+            return false;
         }
-        self.attach_pending.deselect();
         let Some((_, _, tab)) = target.find_tab(engine) else {
-            return;
+            return false;
         };
         let ids = tab.all_surface_ids();
-        if ids.is_empty() {
-            return;
+        if ids.len() <= 1 && target.draft.is_none() || ids.is_empty() {
+            return false;
         }
+        self.attach_pending.deselect();
         let current = match target.draft {
             Some(_) => target.draft_base_surface,
             None => target
@@ -83,6 +87,7 @@ impl RequestContext {
             tab,
             ids[(position + step) % ids.len()],
         );
+        true
     }
 
     pub fn focus_pane_at_position(

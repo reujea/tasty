@@ -6,6 +6,8 @@
 - **코드**: `crates/tasty-settings/src/keybindings.rs` (+ `crud.rs` · `presets.rs` · `parse.rs`) · 이식 번들 `crates/tasty-host-plugin/src/keybinding_bundle.rs` · 가져오기/내보내기 화면 `src/view/settings/ui/keybindings_tab/import_export.rs`
 - **화면**: [설정 창](../settings/screens/settings.md) Keybindings 탭
 
+번호로 탭·워크스페이스·카테고리를 고를 때 존재하지 않는 번호는 키를 소비하지 않는다. 이미 선택한 번호는 소비한다. 다음·이전 전환은 이동할 다른 대상이 있어야 키를 소비한다.
+
 ## 목적
 
 ESC·Enter처럼 당연하게 쓰이는 기본 조작을 제외한 Tasty 자체 **단축키는 `KeybindingSettings` 한 곳에서 정의**되며 코드에 하드코딩되지 않는다([키 매핑](../../design/policies/key-mapping.md) "규칙 (필수)"). 사용자가 Settings 의 Keybindings 탭에서 액션별 키 조합을 추가/삭제/변경한다. OS 메뉴(macOS NSMenu / Windows AcceleratorTable)의 key equivalent 도 이 binding 을 따라간다.

@@ -309,20 +309,16 @@ impl MainView {
         commands: NodeCommands<'_>,
     ) -> bool {
         if commands.has("focus_pane_next") {
-            state.move_pane_focus_in(engine, t, true);
-            return true;
+            return state.move_pane_focus_in(engine, t, true);
         }
         if commands.has("focus_pane_prev") {
-            state.move_pane_focus_in(engine, t, false);
-            return true;
+            return state.move_pane_focus_in(engine, t, false);
         }
         if commands.has("focus_surface_next") {
-            state.move_surface_focus_in(engine, t, false);
-            return true;
+            return state.move_surface_focus_in(engine, t, false);
         }
         if commands.has("focus_surface_prev") {
-            state.move_surface_focus_in(engine, t, true);
-            return true;
+            return state.move_surface_focus_in(engine, t, true);
         }
         false
     }
@@ -491,12 +487,10 @@ impl MainView {
             return true;
         }
         if commands.has("next_tab") {
-            state.step_visible_tab_in(engine, t, true);
-            return true;
+            return state.step_visible_tab_in(engine, t, true);
         }
         if commands.has("prev_tab") {
-            state.step_visible_tab_in(engine, t, false);
-            return true;
+            return state.step_visible_tab_in(engine, t, false);
         }
         false
     }

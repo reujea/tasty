@@ -551,7 +551,7 @@ native 콜백은 가져갈지를 동기로 정하고 실행은 나중에 host �
   가지 않는다. 처리하는 도중에 밀려난 키는 이미 실행한 효과만 남는다. 상한과 조건은 `key_hold::HELD_LIMIT`,
   `PressBook::copy_evicted`·`forward_blocked`, `webview_keys::consume_native_inputs`가 정본이다
   (`an_evicted_forward_never_runs_its_host_action`, `a_forward_evicted_during_its_callback_ends_as_discarded`).
-- 핸들러가 동작 없이 처리했다고 답하는 경우(없는 번호의 탭·workspace 전환)는 처리한 키로 본다.
+- 번호로 탭·워크스페이스·카테고리를 고를 때 존재하지 않는 번호는 키를 소비하지 않는다. 이미 선택한 번호는 소비한다. 다음·이전 전환은 이동할 다른 대상이 있어야 키를 소비한다.
 
 키 설정·카테고리 사용 여부(`workspace_categories_enabled`)와 PluginCommandRegistry·PluginsConfig의 전역 revision이 바뀔 때만 정책 스냅숏을 다시 만든다.
 modifier가 있으면 winit과 같은 US physical-key 변환을 쓰고 표 밖 키는 논리 키로 돌아간다.

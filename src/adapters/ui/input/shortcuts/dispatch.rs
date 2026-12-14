@@ -204,12 +204,12 @@ impl MainView {
                 }
                 return true;
             }
-            "focus_pane_next" => state.move_pane_focus_in(engine, target, true),
-            "focus_pane_prev" => state.move_pane_focus_in(engine, target, false),
-            "focus_surface_next" => state.move_surface_focus_in(engine, target, false),
-            "focus_surface_prev" => state.move_surface_focus_in(engine, target, true),
-            "next_tab" => state.step_visible_tab_in(engine, target, true),
-            "prev_tab" => state.step_visible_tab_in(engine, target, false),
+            "focus_pane_next" => return state.move_pane_focus_in(engine, target, true),
+            "focus_pane_prev" => return state.move_pane_focus_in(engine, target, false),
+            "focus_surface_next" => return state.move_surface_focus_in(engine, target, false),
+            "focus_surface_prev" => return state.move_surface_focus_in(engine, target, true),
+            "next_tab" => return state.step_visible_tab_in(engine, target, true),
+            "prev_tab" => return state.step_visible_tab_in(engine, target, false),
             "restore_closed" => {
                 super::structure::restore_closed(state, engine, target, "restore_closed");
                 state.resize_all(engine, terminal_rect, cell_w, cell_h, scale_factor);
@@ -634,7 +634,9 @@ impl MainView {
             return true;
         }
         if let Some(numeric) = commands.numeric() {
-            numeric.apply(&mut self.state, engine, target);
+            if !numeric.apply(&mut self.state, engine, target) {
+                return false;
+            }
             if engine.workspaces().is_empty() {
                 self.request_close();
             }

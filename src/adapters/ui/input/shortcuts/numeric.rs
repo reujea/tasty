@@ -98,15 +98,16 @@ impl NumericSwitch {
         state: &mut crate::state::MainViewState,
         engine: &EngineRead<'_>,
         target: &crate::state::command_target::CommandTarget,
-    ) {
+    ) -> bool {
         use NumericAxis::*;
         use SwitchSlot::*;
         match (self.axis, self.slot) {
-            (Tab, Next | Previous) => {
-                state.step_visible_tab_in(engine, target, self.slot == Next);
-            }
+            (Tab, Next | Previous) => state.step_visible_tab_in(engine, target, self.slot == Next),
             (Tab, Index(i)) => {
-                state.goto_tab_in(engine, target.pane, i);
+                matches!(
+                    state.goto_tab_in(engine, target.pane, i),
+                    tasty_model::TabSwitch::Switched | tasty_model::TabSwitch::AlreadyActive
+                )
             }
             (Workspace, Next | Previous) => step_target_workspace(
                 state,
@@ -114,13 +115,15 @@ impl NumericSwitch {
                 target,
                 if self.slot == Next { 1 } else { -1 },
             ),
-            (Workspace, Index(i)) if engine.settings.general.workspace_categories_enabled => {
-                if let Some(from) = target.workspace_index(engine) {
-                    state.switch_workspace_in_category_of(engine, from, i);
-                }
-            }
+            (Workspace, Index(i)) if engine.settings.general.workspace_categories_enabled => target
+                .workspace_index(engine)
+                .is_some_and(|from| state.switch_workspace_in_category_of(engine, from, i)),
             (Workspace, Index(i)) => {
+                if engine.workspace_at(i).is_none() {
+                    return false;
+                }
                 state.switch_workspace(engine, i);
+                true
             }
             (Category, Next | Previous) => step_target_category(
                 state,
@@ -128,9 +131,7 @@ impl NumericSwitch {
                 target,
                 if self.slot == Next { 1 } else { -1 },
             ),
-            (Category, Index(i)) => {
-                state.switch_to_category(engine, i);
-            }
+            (Category, Index(i)) => state.switch_to_category(engine, i),
         }
     }
 }
@@ -150,10 +151,7 @@ pub(super) fn apply_numeric_key(
         mods,
         engine.settings.general.workspace_categories_enabled,
     )
-    .is_some_and(|command| {
-        command.apply(state, engine, target);
-        true
-    })
+    .is_some_and(|command| command.apply(state, engine, target))
 }
 
 /// 명령 대상 workspace 에서 다음·이전 workspace 로 옮긴다. 대상 workspace 가 없으면 하지 않는다.
@@ -162,10 +160,10 @@ fn step_target_workspace(
     engine: &EngineRead<'_>,
     target: &crate::state::command_target::CommandTarget,
     delta: isize,
-) {
-    if let Some(from) = target.workspace_index(engine) {
-        state.step_workspace_from(engine, from, delta);
-    }
+) -> bool {
+    target
+        .workspace_index(engine)
+        .is_some_and(|from| state.step_workspace_from(engine, from, delta))
 }
 
 /// 명령 대상 workspace 의 카테고리에서 다음·이전 카테고리로 옮긴다. 대상 workspace 가 없으면 하지 않는다.
@@ -175,8 +173,8 @@ fn step_target_category(
     engine: &EngineRead<'_>,
     target: &crate::state::command_target::CommandTarget,
     delta: isize,
-) {
-    if let Some(from) = target.workspace_index(engine) {
-        state.step_category_from(engine, from, delta);
-    }
+) -> bool {
+    target
+        .workspace_index(engine)
+        .is_some_and(|from| state.step_category_from(engine, from, delta))
 }

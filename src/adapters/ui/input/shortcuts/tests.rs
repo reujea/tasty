@@ -1171,3 +1171,26 @@ fn apply_zoom_key(
         )
     })
 }
+
+#[test]
+fn missing_slots_and_single_surface_steps_do_not_consume_the_key() {
+    let (mut state, mut session) = fresh_state();
+    let engine = session.borrow_mut();
+    let read = engine.read();
+    let target = state.command_target(&read);
+    let kb = crate::settings::KeybindingSettings::default();
+    for (key, acted) in [("1", true), ("9", false)] {
+        assert_eq!(
+            super::numeric::apply_numeric_key(
+                &mut state,
+                &read,
+                &kb,
+                &k_char(key),
+                mods_ctrl(),
+                &target
+            ),
+            acted
+        );
+    }
+    assert!(!state.move_surface_focus_in(&read, &target, false));
+}

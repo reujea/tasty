@@ -81,15 +81,15 @@ impl RequestContext {
         engine: &CoreState,
         target: &crate::state::command_target::CommandTarget,
         forward: bool,
-    ) {
+    ) -> bool {
         let Some(pane) = target.find_pane(engine) else {
-            return;
+            return false;
         };
         let drafts = self.visible_draft_tabs(engine, pane.id);
         let real = pane.tabs.len();
         let count = real + drafts.len();
-        if count == 0 {
-            return;
+        if count <= 1 {
+            return false;
         }
         // 입력 때 초안이 대상이었으면 그 초안 자리에서만 움직인다. 초안이 사라졌으면 뒤의 기존 탭으로 바꿔
         // 읽지 않는다.
@@ -101,7 +101,7 @@ impl RequestContext {
                         "tab step ignored: the target draft {} is gone",
                         draft.0
                     );
-                    return;
+                    return false;
                 };
                 real + index
             }
@@ -111,7 +111,7 @@ impl RequestContext {
                         target: "tasty::state::tab",
                         "tab step ignored: the target tab is gone"
                     );
-                    return;
+                    return false;
                 };
                 index
             }
@@ -121,7 +121,10 @@ impl RequestContext {
         } else {
             (selected + count - 1) % count
         };
-        self.goto_tab_in(engine, Some(pane.id), next);
+        matches!(
+            self.goto_tab_in(engine, Some(pane.id), next),
+            TabSwitch::Switched | TabSwitch::AlreadyActive
+        )
     }
 
     #[cfg(feature = "gui")]
