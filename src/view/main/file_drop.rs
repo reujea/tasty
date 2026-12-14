@@ -73,7 +73,59 @@ fn explorer_drop(
     }
 }
 
+// AppKit and OLE deliver file paths without winit cursor events during a drag.
+// Sample the destination window, including when the drag began in another app.
+#[cfg(target_os = "macos")]
+fn drag_position(window: &winit::window::Window) -> Option<(f32, f32)> {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let _main = objc2::MainThreadMarker::new()?;
+    let RawWindowHandle::AppKit(handle) = window.window_handle().ok()?.as_raw() else {
+        return None;
+    };
+    // SAFETY: winit owns the view for this window borrow on the main thread.
+    let view = unsafe { &*handle.ns_view.as_ptr().cast::<objc2_app_kit::NSView>() };
+    let point = view.window()?.mouseLocationOutsideOfEventStream();
+    let mut local = view.convertPoint_fromView(point, None);
+    if !view.isFlipped() {
+        local.y = view.bounds().size.height - local.y;
+    }
+    let scale = window.scale_factor();
+    Some(((local.x * scale) as f32, (local.y * scale) as f32))
+}
+
+#[cfg(windows)]
+fn drag_position(window: &winit::window::Window) -> Option<(f32, f32)> {
+    use windows::Win32::{
+        Foundation::{HWND, POINT},
+        Graphics::Gdi::ScreenToClient,
+        UI::WindowsAndMessaging::GetCursorPos,
+    };
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let RawWindowHandle::Win32(handle) = window.window_handle().ok()?.as_raw() else {
+        return None;
+    };
+    let mut point = POINT::default();
+    // SAFETY: the local point is writable for this call.
+    unsafe { GetCursorPos(&mut point) }.ok()?;
+    // SAFETY: the borrowed window owns the HWND and point is initialized.
+    unsafe { ScreenToClient(HWND(handle.hwnd.get() as _), &mut point) }
+        .as_bool()
+        .then_some((point.x as f32, point.y as f32))
+}
+
 impl MainView {
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(super) fn refresh_drop_position(&mut self) {
+        let Some(hover) = self.state.drop_hover.as_mut() else {
+            return;
+        };
+        let pos = drag_position(&self.base.winit);
+        if hover.cursor != pos {
+            hover.cursor = pos;
+            self.base.state.dirty = true;
+        }
+    }
+
     pub(crate) fn handle_hovered_file(&mut self, path: PathBuf) {
         let cursor = self.cursor_position.map(|p| (p.x as f32, p.y as f32));
         #[cfg(target_os = "linux")]
@@ -155,6 +207,11 @@ impl MainView {
             self.state.pending_drop_position = pointer
                 .position()
                 .map(|(x, y)| (PhysicalPx(x), PhysicalPx(y)));
+        }
+        #[cfg(any(windows, target_os = "macos"))]
+        if self.state.pending_file_drops.is_empty() {
+            self.state.pending_drop_position =
+                drag_position(&self.base.winit).map(|(x, y)| (PhysicalPx(x), PhysicalPx(y)));
         }
         self.state.pending_file_drops.push(path);
         // OS가 취소 이벤트를 보내지 않아도 hover 표시를 지운다.

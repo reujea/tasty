@@ -118,6 +118,8 @@ impl MainView {
             hover.cursor = Some(pos);
             self.base.state.dirty = true;
         }
+        #[cfg(any(windows, target_os = "macos"))]
+        self.refresh_drop_position();
         self.state.reconcile_presentation(engine);
         // 열기 요청은 render_if_dirty 전에 소비해야 한다. egui가 이번 프레임에 만든
         // 요청이 다음 프레임까지 남아 키·마우스 차단과 Escape 취소에 사용되기 때문이다.
