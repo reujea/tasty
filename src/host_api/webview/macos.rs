@@ -7,6 +7,7 @@ mod content_rules;
 mod debug_snapshot;
 mod delegate_state;
 mod edit_command;
+mod history;
 mod http;
 pub(super) mod input_order;
 mod key_give;
@@ -1070,41 +1071,6 @@ impl PlatformWebView {
             let config = self.webview.configuration();
             let prefs = config.preferences();
             let _: () = objc2::msg_send![&prefs, setJavaScriptEnabled: enabled];
-        }
-    }
-
-    /// WebKit can restore a previously allowed page without requesting its resources again.
-    /// Hide the document before caching it, then reload the same history entry through the
-    /// current gate. A fresh navigation and a same-document fragment change do neither.
-    fn reload_restored_html(&self) {
-        use objc2_web_kit::{WKContentWorld, WKUserScript, WKUserScriptInjectionTime};
-        let mtm = MainThreadMarker::new().expect("WebKit runs on the main thread");
-        let source = NSString::from_str(
-            r#"
-            window.addEventListener("pagehide", event => {
-                if (event.isTrusted && event.persisted && document.documentElement) {
-                    document.documentElement.style.setProperty("display", "none", "important");
-                }
-            }, true);
-            window.addEventListener("pageshow", event => {
-                if (event.isTrusted && event.persisted) window.location.reload();
-            }, true);
-        "#,
-        );
-        // SAFETY: WebKit retains the script on the main thread in the isolated client world.
-        #[allow(clippy::multiple_unsafe_ops_per_block)]
-        unsafe {
-            let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
-                mtm.alloc(),
-                &source,
-                WKUserScriptInjectionTime::AtDocumentStart,
-                true,
-                &WKContentWorld::defaultClientWorld(mtm),
-            );
-            self.webview
-                .configuration()
-                .userContentController()
-                .addUserScript(&script);
         }
     }
 
