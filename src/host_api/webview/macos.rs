@@ -22,7 +22,8 @@ pub(crate) use http::available as http_available;
 use delegate_state::PendingDecision;
 use edit_command::run_editing_command;
 use navigation_debug::log_navigation_action;
-use remote_block::RemoteBlock;
+use remote_block::{Decision, RemoteBlock};
+use tasty_html_script::top_level::Designation;
 
 use std::cell::{Cell, RefCell};
 use std::ptr::NonNull;
@@ -112,6 +113,7 @@ define_class!(
         fn did_start_provisional(&self, _web_view: &WKWebView, navigation: Option<&WKNavigation>) {
             let sid = self.ivars().surface_id;
             tracing::debug!("WebView surface {sid}: load started");
+            self.ivars().remote.started();
             self.ivars().nav_state.set(NavState::Loading);
             self.ivars().cancelled_decisions.borrow_mut().started();
             *self.ivars().chrome_navigation.borrow_mut() = navigation.map(|n| n.retain());
@@ -132,7 +134,8 @@ define_class!(
 
         /// main frame 문서가 commit됐다(docs/surfaces/html/index.md 후보 이벤트, 미측정).
         #[unsafe(method(webView:didCommitNavigation:))]
-        fn did_commit(&self, web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
+        fn did_commit(&self, web_view: &WKWebView, navigation: Option<&WKNavigation>) {
+            self.ivars().end_current_top_level(navigation);
             // SAFETY: main thread WebKit delegate 호출. URL()은 Retained 값을 반환한다.
             let url =
                 unsafe { web_view.URL().and_then(|u| u.absoluteString()) }.map(|u| u.to_string());
@@ -215,6 +218,7 @@ define_class!(
                 &ivars.nav_state,
                 &ivars.content_process_ended,
                 |_| {
+                    ivars.remote.reset();
                     ivars.cancel_pending_decision();
                     ivars.gate_failed();
                     ivars.gate_finished();
@@ -306,26 +310,44 @@ define_class!(
                     return;
                 }
             }
-            if let (Some(gate), Some(url)) = (self.ivars().script_gate.borrow().as_ref(), &url) {
-                // SAFETY: main thread WebKit delegate 호출. targetFrame()/isMainFrame()/
-                // navigationType()은 이 호출 동안 유효한 navigation_action을 읽는다.
-                #[allow(clippy::multiple_unsafe_ops_per_block)]
-                let (target_main_frame, reload) = unsafe {
-                    (
-                        navigation_action.targetFrame().map(|f| f.isMainFrame()),
-                        navigation_action.navigationType() == WKNavigationType::Reload,
-                    )
-                };
-                match target_main_frame {
-                    // 같은 문서의 fragment 이동은 로드가 아니므로 건너뛴다. 재로드는 fragment가 있어도 거친다.
-                    Some(true) if reload || !gate.is_fragment_move(url) => {
-                        gate.load_started();
-                        self.ivars().remote.sync(gate);
-                        // 새 로드가 앞에서 보류한 결정을 대신한다. load_started 뒤라 그 표는 이미 낡았다.
-                        self.ivars().cancel_pending_decision();
-                        // provisional 시작이 새 세대를 기록할 때까지 어떤 종료든 이 로드를 끝낸다.
-                        self.ivars().gate_load_pending.set(true);
-                        *self.ivars().gate_navigation.borrow_mut() = None;
+            let gesture = self
+                .ivars()
+                .navigations
+                .click
+                .take(Instant::now(), main_frame);
+            // SAFETY: WKNavigationAction belongs to this main-thread delegate call.
+            let ty = unsafe { navigation_action.navigationType() };
+            let gate_ref = self.ivars().script_gate.borrow();
+            let gate = gate_ref.as_ref();
+            let starting = main_frame == Some(true)
+                && url.as_deref().is_some_and(|url| {
+                    ty == WKNavigationType::Reload || !gate.is_some_and(|g| g.is_fragment_move(url))
+                });
+            let mut redirect = false;
+            if starting && let Some(url) = url.as_deref() {
+                match self.ivars().remote.decide(url, ty, gesture, gate) {
+                    Decision::Cancel => {
+                        drop(gate_ref);
+                        decision_handler
+                            .call((WKNavigationActionPolicy::Cancel, NonNull::from(preferences)));
+                        return;
+                    }
+                    Decision::Redirect => redirect = true,
+                    Decision::Start => {}
+                }
+            }
+            if let (Some(gate), Some(url)) = (gate, &url) {
+                match main_frame {
+                    Some(true) if starting => {
+                        if !redirect {
+                            gate.load_started();
+                            self.ivars().remote.sync(gate);
+                            // 새 로드가 앞에서 보류한 결정을 대신한다. load_started 뒤라 그 표는 이미 낡았다.
+                            self.ivars().cancel_pending_decision();
+                            // provisional 시작이 새 세대를 기록할 때까지 어떤 종료든 이 로드를 끝낸다.
+                            self.ivars().gate_load_pending.set(true);
+                            *self.ivars().gate_navigation.borrow_mut() = None;
+                        }
                         match gate.main_response(url) {
                             Response::Decided(js) => {
                                 // SAFETY: main thread WebKit delegate 호출. preferences는 이 호출 동안 유효하다.
@@ -344,7 +366,7 @@ define_class!(
                                         handler: decision_handler.copy(),
                                         preferences: preferences.retain(),
                                     });
-                                self.record_navigation(url.clone(), main_frame);
+                                self.record_navigation(url.clone(), main_frame, gesture);
                                 return;
                             }
                         }
@@ -358,8 +380,9 @@ define_class!(
                     _ => {}
                 }
             }
+            drop(gate_ref);
             if let Some(url) = url {
-                self.record_navigation(url, main_frame);
+                self.record_navigation(url, main_frame, gesture);
             }
             decision_handler.call((WKNavigationActionPolicy::Allow, NonNull::from(preferences)));
         }
@@ -412,15 +435,15 @@ impl NavDelegate {
             document.session().expect_main_response(url);
         }
         if let Some(url) = url {
-            self.record_navigation(url, main);
+            let gesture = self.ivars().navigations.click.take(Instant::now(), main);
+            self.record_navigation(url, main, gesture);
         }
         decision_handler.call((WKNavigationActionPolicy::Allow, NonNull::from(preferences)));
     }
 
     /// 탐색 시도를 기록한다. 이 뷰의 OS 클릭 뒤 시간 창 안의 main frame 탐색만 사용자 조작으로 표시한다.
-    fn record_navigation(&self, url: String, main_frame: Option<bool>) {
+    fn record_navigation(&self, url: String, main_frame: Option<bool>, user_gesture: bool) {
         let navigations = &self.ivars().navigations;
-        let user_gesture = navigations.click.take(Instant::now(), main_frame);
         tracing::debug!(
             surface_id = self.ivars().surface_id,
             ?main_frame,
@@ -998,6 +1021,7 @@ impl PlatformWebView {
     /// 로드를 요청하며 chrome을 Loading으로 둔다. 시작 신호 없이 끝나는 로드가 Loading에 남지 않게
     /// chrome 세대를 비워(모름 = 현재) 다음 시작 신호 전의 종료를 이 로드의 것으로 본다.
     fn begin_load(&self) {
+        self.remote.reset();
         self.webview.ivars().click.cancel();
         self._nav_delegate.ivars().cancel_pending_decision();
         self.nav_state.set(NavState::Loading);
@@ -1038,7 +1062,11 @@ impl PlatformWebView {
                 let ns_url = NSURL::URLWithString(&NSString::from_str(url));
                 if let Some(ns_url) = ns_url {
                     let request = objc2_foundation::NSURLRequest::requestWithURL(&ns_url);
-                    self.webview.loadRequest(&request);
+                    self.remote.designate(Designation::Url(url.to_owned()));
+                    if self.webview.loadRequest(&request).is_none() {
+                        self.remote.reset();
+                        self.nav_state.set(NavState::Failed);
+                    }
                 }
             }
         }
@@ -1101,63 +1129,6 @@ impl PlatformWebView {
     /// 팔레트·host 키 경로의 편집 명령. 엔진이 포커스 frame과 편집 가능 여부를 판단한다.
     pub fn execute_edit(&self, action: super::WebViewEditAction) {
         run_editing_command(&self.webview, action);
-    }
-
-    pub fn reload(&self) {
-        self.webview.ivars().click.cancel();
-        self._nav_delegate.ivars().cancel_pending_decision();
-        // SAFETY: main thread WKWebView API.
-        if unsafe { self.webview.reload() }.is_none() {
-            tracing::debug!("WKWebView reload started no navigation");
-        }
-    }
-
-    pub fn go_back(&self) {
-        self.webview.ivars().click.cancel();
-        self._nav_delegate.ivars().cancel_pending_decision();
-        // SAFETY: main thread WKWebView API.
-        if unsafe { self.webview.goBack() }.is_none() {
-            tracing::debug!("WKWebView goBack started no navigation");
-        }
-    }
-
-    pub fn go_forward(&self) {
-        self.webview.ivars().click.cancel();
-        self._nav_delegate.ivars().cancel_pending_decision();
-        // SAFETY: main thread WKWebView API.
-        if unsafe { self.webview.goForward() }.is_none() {
-            tracing::debug!("WKWebView goForward started no navigation");
-        }
-    }
-
-    /// 주소 표시용 탐색 정보. 주소 선택 규칙은 `committed_document_url`이 정한다.
-    pub fn nav_info(&self) -> crate::model::WebViewNavInfo {
-        // SAFETY: main thread WKWebView 속성 읽기. URL()은 Retained 값을 반환한다.
-        // 이유: 같은 객체의 읽기 전용 속성 세 개를 한 번에 읽는다.
-        #[allow(clippy::multiple_unsafe_ops_per_block)]
-        let (live, can_go_back, can_go_forward) = unsafe {
-            (
-                self.webview
-                    .URL()
-                    .and_then(|u| u.absoluteString())
-                    .map(|u| u.to_string()),
-                self.webview.canGoBack(),
-                self.webview.canGoForward(),
-            )
-        };
-        let live = match (&self.http, live) {
-            (Some(_), Some(url)) => Some(http::logical(&url)),
-            (_, live) => live,
-        };
-        crate::model::WebViewNavInfo {
-            url: crate::model::committed_document_url(
-                self.nav_state.get(),
-                live,
-                self._nav_delegate.ivars().committed_url.borrow().clone(),
-            ),
-            can_go_back,
-            can_go_forward,
-        }
     }
 
     /// 사용자 탐색 조작에 없는 로드 중지를 debug IPC에서 재현한다.

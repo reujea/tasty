@@ -3,9 +3,73 @@
 use objc2::MainThreadMarker;
 use objc2_foundation::NSString;
 
-use super::PlatformWebView;
+use super::{Designation, PlatformWebView, http};
+use objc2::DefinedClass;
 
 impl PlatformWebView {
+    pub fn reload(&self) {
+        self.webview.ivars().click.cancel();
+        self._nav_delegate.ivars().cancel_pending_decision();
+        self.remote.designate(Designation::Reload);
+        // SAFETY: main thread WKWebView API.
+        if unsafe { self.webview.reload() }.is_none() {
+            self.remote.reset();
+            tracing::debug!("WKWebView reload started no navigation");
+        }
+    }
+
+    pub fn go_back(&self) {
+        self.webview.ivars().click.cancel();
+        self._nav_delegate.ivars().cancel_pending_decision();
+        self.remote.designate(Designation::History);
+        // SAFETY: main thread WKWebView API.
+        if unsafe { self.webview.goBack() }.is_none() {
+            self.remote.reset();
+            tracing::debug!("WKWebView goBack started no navigation");
+        }
+    }
+
+    pub fn go_forward(&self) {
+        self.webview.ivars().click.cancel();
+        self._nav_delegate.ivars().cancel_pending_decision();
+        self.remote.designate(Designation::History);
+        // SAFETY: main thread WKWebView API.
+        if unsafe { self.webview.goForward() }.is_none() {
+            self.remote.reset();
+            tracing::debug!("WKWebView goForward started no navigation");
+        }
+    }
+
+    /// 주소 표시용 탐색 정보. 주소 선택 규칙은 `committed_document_url`이 정한다.
+    pub fn nav_info(&self) -> crate::model::WebViewNavInfo {
+        // SAFETY: main thread WKWebView 속성 읽기. URL()은 Retained 값을 반환한다.
+        // 이유: 같은 객체의 읽기 전용 속성 세 개를 한 번에 읽는다.
+        #[allow(clippy::multiple_unsafe_ops_per_block)]
+        let (live, can_go_back, can_go_forward) = unsafe {
+            (
+                self.webview
+                    .URL()
+                    .and_then(|u| u.absoluteString())
+                    .map(|u| u.to_string()),
+                self.webview.canGoBack(),
+                self.webview.canGoForward(),
+            )
+        };
+        let live = match (&self.http, live) {
+            (Some(_), Some(url)) => Some(http::logical(&url)),
+            (_, live) => live,
+        };
+        crate::model::WebViewNavInfo {
+            url: crate::model::committed_document_url(
+                self.nav_state.get(),
+                live,
+                self._nav_delegate.ivars().committed_url.borrow().clone(),
+            ),
+            can_go_back,
+            can_go_forward,
+        }
+    }
+
     /// WebKit can restore a previously allowed page without requesting its resources again.
     /// Hide the document before caching it, then reload the same history entry through the
     /// current gate. A fresh navigation and a same-document fragment change do neither.
