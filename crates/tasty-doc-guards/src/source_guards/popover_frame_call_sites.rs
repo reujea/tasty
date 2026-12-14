@@ -8,9 +8,9 @@
 //! `Frame::popup`을 직접 그리는 경로, egui 진입 호출을 `use`로 줄여 부른 형태, egui 진입의 `as` 별칭은 보지 않는다.
 //! tasty 도우미 `popup_below_widget_unfocused`는 이름이 따로 선 자리(앞뒤가 식별자 글자가 아니다)를 모두 본다. 그
 //! 자리는 정의(`fn` 뒤), 가져오기, 호출 셋 중 하나여야 한다. 가져오기는 실제 `use` 선언(문장 머리의 `use`, 앞에
-//! 속성·`pub`·`pub(..)` 허용) 경로의 끝(`;`·`,`·`}` 앞)이다. 정밀 캡처 `use<>` 의 `use` 는 선언이 아니다. 호출은
+//! 속성·`pub`·`pub(..)` 허용) 안에서 경로 문자만 거쳐 도달한 끝(`;`·`,`·`}` 앞)이다. 정밀 캡처 `use<>` 의 `use` 는 선언이 아니다. 호출은
 //! 이름 바로 뒤가 `(` 이거나, 이름 바로 뒤 turbofish `::<..>` 의 짝 맞는 `>` 다음(공백·주석은 건너뛴다)이 `(` 인
-//! 꼴이다. 호출은 경로 유무와 관계없이 세고, 맨 앞 `::` 까지 붙은 경로(`::` 앞뒤 공백·주석은 건너뛴다)를 포함해
+//! 꼴이다. 배열 타입의 길이를 구분하는 세미콜론은 타입 인수 안에 허용한다. 호출은 경로 유무와 관계없이 세고, 맨 앞 `::` 까지 붙은 경로(`::` 앞뒤 공백·주석은 건너뛴다)를 포함해
 //! 래퍼 클로저의 첫 식인지 본다. 그 밖의 꼴(`as` 별칭 가져오기, 값으로 쓰기, turbofish 를 붙인 값, 인자로 넘기기,
 //! 이름과 `(`·`::` 사이에 공백·주석이 낀 꼴 등)은 세지 못하므로 실패로 막는다.
 //!
@@ -198,6 +198,7 @@ fn classify(code: &str, at: usize, name: &str) -> Mention {
 /// turbofish `::<` 뒤 `args` 에서 짝 맞는 `>` 다음 글자부터. `->` 의 `>` 는 짝으로 세지 않는다. 짝이 없으면 없다.
 fn after_type_args(args: &str) -> Option<&str> {
     let mut depth = 1usize;
+    let mut brackets = 0usize;
     let mut prev = ' ';
     for (i, c) in args.char_indices() {
         match c {
@@ -205,9 +206,12 @@ fn after_type_args(args: &str) -> Option<&str> {
             '>' if prev != '-' => {
                 depth -= 1;
                 if depth == 0 {
-                    return Some(&args[i + 1..]);
+                    return (brackets == 0).then_some(&args[i + 1..]);
                 }
             }
+            '[' => brackets += 1,
+            ']' => brackets = brackets.checked_sub(1)?,
+            ';' if brackets > 0 => {}
             ';' | '{' | '}' => return None,
             _ => {}
         }
@@ -344,6 +348,33 @@ fn the_judge_counts_the_unfocused_popup_helper_by_its_bare_name() {
     assert_eq!(judge(rooted), (vec![], 1));
     let spaced = "with_popover_frame(ui, th, |ui| {\n    :: tasty_egui_theme :: popup_below_widget_unfocused(ui, id, &r, c, |ui| {})\n});";
     assert_eq!(judge(spaced), (vec![], 1));
+}
+
+#[test]
+fn array_types_do_not_end_the_popup_call() {
+    let call = "popup_below_widget_unfocused::<[egui::Response; 2]>(ui, id, &r, c, draw)";
+    assert_eq!(judge(call), (vec![1], 1));
+    let wrapped = format!("with_popover_frame(ui, th, |ui| {{\n    {call}\n}});");
+    assert_eq!(judge(&wrapped), (vec![], 1));
+    assert!(uncounted_mentions(&wrapped).is_empty());
+    assert_eq!(after_type_args("Vec<[[u8; 2]; 3]>> (x)"), Some(" (x)"));
+    assert_eq!(after_type_args("[u8; 2>(x)"), None);
+    assert_eq!(after_type_args("u8; other>(x)"), None);
+    assert_eq!(after_type_args("[u8; 2]; other>(x)"), None);
+}
+
+#[test]
+fn an_import_needs_both_a_statement_head_and_a_path() {
+    let helper = "popup_below_widget_unfocused";
+    for prefix in ["use m::", "pub(crate) use m::"] {
+        let src = format!("{prefix}{helper};");
+        assert!(in_use_declaration(&src, prefix.len()));
+    }
+    // 각각 한 조건만 어긋난다. 매크로 입력 안의 use는 문장 머리가 아니다.
+    for prefix in ["tokens!(use m::", "use m::other as alias = "] {
+        let src = format!("{prefix}{helper};");
+        assert!(!in_use_declaration(&src, prefix.len()), "{src}");
+    }
 }
 
 #[test]
