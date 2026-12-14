@@ -218,9 +218,42 @@ fn can_write(path: &std::path::Path) -> bool {
     // SAFETY: c is a valid nul-terminated path for the duration of the call.
     unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 }
 }
-/// Windows 폴더의 읽기 전용 속성은 쓰기 권한을 뜻하지 않고 ACL 판정은 비싸다.
-/// 쓸 수 있다고 보고 거부는 만들 때의 오류로 알린다.
-#[cfg(not(unix))]
+/// Ask for the same create rights as a local drop. Opening a directory has no side effects.
+/// Only an explicit denial disables the commands. Unavailable paths are reported on creation.
+#[cfg(windows)]
+fn can_write(path: &std::path::Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_FLAG_BACKUP_SEMANTICS,
+    };
+    let opened = std::fs::OpenOptions::new()
+        .access_mode((FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY).0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+        .open(path);
+    !matches!(opened, Err(e) if e.kind() == io::ErrorKind::PermissionDenied)
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn directory_creation_checks_both_rights_and_leaves_unknown_paths_enabled() {
+    let root = tempfile::tempdir().unwrap();
+    assert!(can_write(root.path()));
+    assert!(can_write(&root.path().join("missing")));
+    for right in ["WD", "AD"] {
+        let path = root.path().join(right);
+        std::fs::create_dir(&path).unwrap();
+        assert!(can_write(&path));
+        let output = std::process::Command::new("icacls.exe")
+            .arg(&path)
+            .args(["/deny", &format!("*S-1-1-0:({right})")])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(!can_write(&path), "{right}");
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn can_write(_path: &std::path::Path) -> bool {
     true
 }
