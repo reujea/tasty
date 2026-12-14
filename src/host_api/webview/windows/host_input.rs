@@ -46,7 +46,7 @@ struct Route {
     root: HWND,
     surface_id: u32,
     sink: Rc<dyn WebViewKeySink>,
-    target: ICoreWebView2,
+    document: Rc<std::cell::Cell<u64>>,
     click: Rc<ClickGesture>,
     replay: Rc<KeyReplay>,
 }
@@ -86,7 +86,7 @@ pub(super) fn register(
     root: HWND,
     surface_id: u32,
     sink: Rc<dyn WebViewKeySink>,
-    target: ICoreWebView2,
+    document: Rc<std::cell::Cell<u64>>,
     replay: Rc<KeyReplay>,
 ) -> RouteGuard {
     let click = Rc::new(ClickGesture::default());
@@ -97,7 +97,7 @@ pub(super) fn register(
             root,
             surface_id,
             sink,
-            target,
+            document,
             click: click.clone(),
             replay,
         });
@@ -183,12 +183,12 @@ pub(crate) fn filter_message(msg: *const c_void) -> bool {
         (
             r.surface_id,
             r.sink.clone(),
-            r.target.clone(),
+            r.document.clone(),
             r.click.clone(),
             r.replay.clone(),
         )
     });
-    let Some((surface_id, sink, target, click, replay)) = route else {
+    let Some((surface_id, sink, document, click, replay)) = route else {
         return false;
     };
     let Some(key) = vk_to_winit_key(km.vk) else {
@@ -211,16 +211,24 @@ pub(crate) fn filter_message(msg: *const c_void) -> bool {
             RepeatRoute::Held | RepeatRoute::Drop => true,
             RepeatRoute::Pass(_) => false,
             RepeatRoute::Unknown(_) => {
-                route_key_down(&*sink, surface_id, key, physical, mods, true, |action| {
-                    super::run_editing_command(&target, action, surface_id)
+                route_key_down(&*sink, surface_id, key, physical, mods, true, |_, _| {
+                    KeyDownRoute::Consumed
                 })
                 .consumed()
             }
         }
     } else {
-        let route = route_key_down(&*sink, surface_id, key, physical, mods, false, |action| {
-            super::run_editing_command(&target, action, surface_id)
-        });
+        let route = route_key_down(
+            &*sink,
+            surface_id,
+            key,
+            physical,
+            mods,
+            false,
+            |action, key| {
+                KeyDownRoute::Forwarded(sink.defer_edit(surface_id, action, key, mods, document))
+            },
+        );
         match route {
             KeyDownRoute::Forwarded(id) => replay.forwarded(id, key_id, copy),
             KeyDownRoute::Pass => replay.decide(key_id, true),

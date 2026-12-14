@@ -18,8 +18,8 @@ use objc2::rc::Retained;
 use objc2::{DefinedClass, Message, msg_send};
 use objc2_app_kit::NSEvent;
 
+use super::KeyWebView;
 use super::keyboard::{macos_keycode_to_physical, ns_chars_to_winit_key, nsevent_mods_to_winit};
-use super::{KeyWebView, run_editing_command};
 use crate::host_api::webview::key_hold::{HELD_EVENT_LIMIT, KeyHold, RepeatRoute, Settled};
 use crate::host_api::webview::keys::WebViewKeySink;
 
@@ -189,18 +189,22 @@ impl KeyWebView {
             return true;
         }
         // Edit 메뉴가 없어 Cmd 편집 키(실행 취소 포함)도 사용자 바인딩으로 이 WebView의 편집 명령을 실행한다.
-        if let Some(action) = ivars
+        let forwarded = match ivars
             .key_bridge
             .edit_action(ivars.surface_id, &key, &physical, mods)
         {
-            ivars.replay.decide(code, false);
-            run_editing_command(self, action);
-            return true;
-        }
-        match ivars
-            .key_bridge
-            .forward_key(ivars.surface_id, key, physical, mods)
-        {
+            Some(action) => Some(ivars.key_bridge.defer_edit(
+                ivars.surface_id,
+                action,
+                key,
+                mods,
+                ivars.document.clone(),
+            )),
+            None => ivars
+                .key_bridge
+                .forward_key(ivars.surface_id, key, physical, mods),
+        };
+        match forwarded {
             Some(id) => {
                 ivars.replay.forwarded(id, code, held);
                 if let Some(window) = self.window() {

@@ -21,6 +21,10 @@
 
 ### Fixed
 
+- **macOS와 Windows의 웹페이지에서 실행할 수 없는 편집 키를 돌려준다.** 선택이 없는 복사와 읽기 전용 입력란의 붙여넣기 등이 해당한다. [편집 액션](docs/design/systems/webview.md#편집-액션)
+
+- **웹페이지의 복사 버튼도 공통 알림을 표시한다.** 페이지가 직접 쓴 형식은 그대로 유지한다. [클립보드](docs/features/clipboard/index.md)
+
 - **포트 파일 경로를 서버와 CLI에서 같은 규칙으로 해석한다.** Windows의 `/c/` 형식도 숫자 파일과 연결 레코드가 같은 위치를 가리킨다. [경로 해석](docs/concepts/path-resolution.md)
 
 - **Windows 탐색기에서 드라이브 상대 주소를 현재 폴더 기준으로 연다.** 다른 드라이브는 시작할 때 기록한 폴더를 쓴다. [주소 입력](docs/surfaces/explorer/index.md)

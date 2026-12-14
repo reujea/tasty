@@ -104,6 +104,8 @@ fn is_engine_extra_edit_key(key: &Key, mods: ModifiersState) -> bool {
 /// 입력 시점에 각 범위에서 고른 첫 명령. 소유자가 있는 페이지는 그 플러그인의 명령만 받는다.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ReceivedCommands {
+    #[cfg(any(target_os = "macos", windows, test))]
+    pub(crate) edit: Option<super::edit_probe::Probe>,
     pub(crate) host: PathLevels,
     pub(crate) actions: crate::shortcuts::captured::HostCommands,
     pub(crate) surface: Option<(String, String)>,
@@ -347,6 +349,16 @@ impl HostShortcutPolicy {
 /// native 콜백에서 동기 판정·포커스 관측을 전달하는 계약.
 /// 구현과 callback은 같은 GUI 스레드에서 사용하며 Send/Sync를 요구하지 않는다.
 pub trait WebViewKeySink {
+    #[cfg(any(target_os = "macos", windows, test))]
+    fn defer_edit(
+        &self,
+        surface_id: u32,
+        action: WebViewEditAction,
+        key: Key,
+        mods: ModifiersState,
+        document: Rc<std::cell::Cell<u64>>,
+    ) -> u64;
+
     /// true이면 backend가 페이지 전달을 막는다. 큐 등록과 실제 액션 성공은 별개다.
     /// key는 레이아웃 문자, physical은 위치이며 알 수 없으면 Unidentified다. backend는 결과를 키에 짝짓기 위해
     /// [`Self::forward_key`]를 쓰고, 이 함수는 판정만 보는 시험에 쓴다.
@@ -632,6 +644,15 @@ impl WebViewKeyBridge {
     }
 
     /// 소비 중인 대기열의 다음 입력을 꺼낸다. 남은 항목은 대기열에 그대로 보인다.
+    #[cfg(any(target_os = "macos", windows, test))]
+    pub(crate) fn front_edit(&self) -> Option<(u32, super::edit_probe::Probe)> {
+        let queue = self.inputs.borrow();
+        let NativeInput::Forwarded(event) = queue.front()? else {
+            return None;
+        };
+        Some((event.surface_id, event.commands.edit.clone()?))
+    }
+
     pub fn pop_input(&self) -> Option<NativeInput> {
         self.inputs.borrow_mut().pop_front()
     }
@@ -945,7 +966,7 @@ impl KeyDownRoute {
 
 /// key-down 하나를 사용자 바인딩으로 판정한다. 소비했으면 backend는 페이지·엔진에 보내지 않는다.
 /// 자동 반복은 다시 실행하지 않는다. 첫 누름을 가져간 기록이 있는 반복은 backend가 그 기록을 먼저 따르고, 이 함수는
-/// 기록이 없을 때의 판정이다. 편집 명령은 `run_edit`로 그 WebView에 실행한다.
+/// 기록이 없을 때의 판정이다. 편집 명령도 실행 가능 여부를 판정할 때까지 그 WebView에 보관한다.
 /// 소비하지 않을 때는 sink 상태를 바꾸지 않으므로, 같은 키를 두 경로가 차례로 판정해도 한 번만 실행된다.
 /// Windows의 메시지 훅과 `AcceleratorKeyPressed`가 이 순서를 함께 쓴다.
 #[cfg(any(windows, test))]
@@ -956,7 +977,7 @@ pub(crate) fn route_key_down(
     physical: PhysicalKey,
     mods: ModifiersState,
     repeat: bool,
-    run_edit: impl FnOnce(WebViewEditAction),
+    run_edit: impl FnOnce(WebViewEditAction, Key) -> KeyDownRoute,
 ) -> KeyDownRoute {
     if repeat {
         return if sink.consumes_repeat(surface_id, &key, &physical, mods) {
@@ -969,8 +990,7 @@ pub(crate) fn route_key_down(
         return KeyDownRoute::Consumed;
     }
     if let Some(action) = sink.edit_action(surface_id, &key, &physical, mods) {
-        run_edit(action);
-        return KeyDownRoute::Consumed;
+        return run_edit(action, key);
     }
     match sink.forward_key(surface_id, key, physical, mods) {
         Some(id) => KeyDownRoute::Forwarded(id),
@@ -979,6 +999,33 @@ pub(crate) fn route_key_down(
 }
 
 impl WebViewKeySink for WebViewKeyBridge {
+    #[cfg(any(target_os = "macos", windows, test))]
+    fn defer_edit(
+        &self,
+        surface_id: u32,
+        action: WebViewEditAction,
+        key: Key,
+        mods: ModifiersState,
+        document: Rc<std::cell::Cell<u64>>,
+    ) -> u64 {
+        let id = self.next_id();
+        let commands = ReceivedCommands {
+            edit: Some(super::edit_probe::Probe::new(action, document)),
+            ..Default::default()
+        };
+        self.inputs.borrow_mut().push_back(
+            WebViewKeyEvent {
+                id,
+                surface_id,
+                key,
+                mods,
+                commands,
+            }
+            .into(),
+        );
+        id
+    }
+
     /// 정책이 선택한 키만 큐에 넣는다. 실행 시점이나 최종 동작 성공을 여기서 보장하지 않는다.
     fn forward_key(
         &self,
@@ -1171,6 +1218,35 @@ mod webviews_gone_tests;
 mod tests {
     use super::*;
     use winit::keyboard::{KeyCode, NamedKey, NativeKeyCode};
+
+    #[test]
+    fn pending_native_edits_preserve_order_and_retire_with_the_page() {
+        let bridge = WebViewKeyBridge::new();
+        let first = bridge.defer_edit(
+            7,
+            WebViewEditAction::Cut,
+            ch("x"),
+            ModifiersState::CONTROL,
+            Rc::default(),
+        );
+        let second = bridge.defer_edit(
+            8,
+            WebViewEditAction::Copy,
+            ch("c"),
+            ModifiersState::CONTROL,
+            Rc::default(),
+        );
+        let (surface, probe) = bridge.front_edit().unwrap();
+        assert_eq!(surface, 7);
+        assert!(probe.waiting(|_| {}));
+        assert_eq!(bridge.retire_page(7), vec![first]);
+        probe.reply("run");
+        assert_eq!(bridge.front_edit().unwrap().0, 8);
+        assert!(
+            matches!(bridge.pop_input(), Some(NativeInput::Forwarded(event)) if event.id == second && event.commands.edit.as_ref().unwrap().decision().is_none())
+        );
+        assert!(bridge.front_edit().is_none());
+    }
 
     pub(super) fn ch(c: &str) -> Key {
         Key::Character(c.into())
@@ -2033,7 +2109,11 @@ mod tests {
         let ctrl = ModifiersState::CONTROL;
         let mut edits = Vec::new();
         let judge = |key: &str, mods: ModifiersState, repeat: bool, edits: &mut Vec<_>| {
-            route_key_down(&bridge, 7, ch(key), phys, mods, repeat, |a| edits.push(a)).consumed()
+            route_key_down(&bridge, 7, ch(key), phys, mods, repeat, |a, _| {
+                edits.push(a);
+                KeyDownRoute::Consumed
+            })
+            .consumed()
         };
 
         // 훅 경로: 소비하면 끝이다(accelerator가 오지 않는다).

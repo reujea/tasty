@@ -3,6 +3,7 @@
 
 mod bed_focus;
 mod content_rules;
+mod copy_feedback;
 #[cfg(debug_assertions)]
 mod debug_snapshot;
 mod delegate_state;
@@ -20,7 +21,6 @@ mod remote_block;
 pub(crate) use http::available as http_available;
 
 use delegate_state::PendingDecision;
-use edit_command::run_editing_command;
 use navigation_debug::log_navigation_action;
 use remote_block::{Decision, RemoteBlock};
 use tasty_html_script::top_level::Designation;
@@ -41,6 +41,7 @@ use objc2_foundation::{
     NSError, NSPoint, NSRect, NSSize, NSString, NSURL, NSURLAuthenticationChallenge,
     NSURLCredential, NSURLSessionAuthChallengeDisposition,
 };
+use objc2_web_kit::WKScriptMessageHandler;
 use objc2_web_kit::{
     WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
     WKNavigationType, WKWebView, WKWebViewConfiguration, WKWebpagePreferences,
@@ -62,6 +63,7 @@ struct NavigationRecorder {
 }
 
 struct NavDelegateIvars {
+    page_feedback: super::copy_feedback::Feedback,
     surface_id: u32,
     entry_source: Option<EntryResponseSource>,
     /// The remote HTTP document this view shows through its endpoint proxy.
@@ -108,6 +110,30 @@ define_class!(
 
     unsafe impl NSObjectProtocol for NavDelegate {}
 
+    // SAFETY: the selector and parameter types match WKScriptMessageHandler on the main thread.
+    unsafe impl WKScriptMessageHandler for NavDelegate {
+        #[unsafe(method(userContentController:didReceiveScriptMessage:))]
+        fn received_copy(
+            &self,
+            _: &objc2_web_kit::WKUserContentController,
+            message: &objc2_web_kit::WKScriptMessage,
+        ) {
+            // SAFETY: WebKit owns the message during the callback. Ignore its body.
+            let name = unsafe { message.name() };
+            if !self.ivars().page_feedback.report(&name.to_string()) {
+                return;
+            }
+            // SAFETY: WebKit may have detached the view before delivery.
+            let Some(view) = (unsafe { message.webView() }) else {
+                return;
+            };
+            // SAFETY: we retain the view during this main-thread lookup.
+            if let Some(parent) = unsafe { view.superview() } {
+                parent.setNeedsDisplay(true);
+            }
+        }
+    }
+
     unsafe impl WKNavigationDelegate for NavDelegate {
         #[unsafe(method(webView:didStartProvisionalNavigation:))]
         fn did_start_provisional(&self, _web_view: &WKWebView, navigation: Option<&WKNavigation>) {
@@ -135,6 +161,11 @@ define_class!(
         /// main frame 문서가 commit됐다(docs/surfaces/html/index.md 후보 이벤트, 미측정).
         #[unsafe(method(webView:didCommitNavigation:))]
         fn did_commit(&self, web_view: &WKWebView, navigation: Option<&WKNavigation>) {
+            self.ivars().page_feedback.clear();
+            if let Some(view) = web_view.downcast_ref::<KeyWebView>() {
+                let document = &view.ivars().document;
+                document.set(document.get().wrapping_add(1));
+            }
             self.ivars().end_current_top_level(navigation);
             // SAFETY: main thread WebKit delegate 호출. URL()은 Retained 값을 반환한다.
             let url =
@@ -468,6 +499,7 @@ impl NavDelegate {
         http: Option<Weak<super::http_native::NativeDocument>>,
     ) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(NavDelegateIvars {
+            page_feedback: Default::default(),
             surface_id,
             entry_source,
             http,
@@ -491,6 +523,7 @@ impl NavDelegate {
 }
 
 struct KeyWebViewIvars {
+    document: Rc<Cell<u64>>,
     surface_id: u32,
     key_bridge: Rc<WebViewKeyBridge>,
     /// OS 가 이 뷰에 보낸 왼쪽 클릭. 탐색 delegate 가 user_gesture 근거로 꺼낸다.
@@ -614,6 +647,7 @@ impl KeyWebView {
     ) -> Retained<Self> {
         let replay = key_replay::KeyReplay::new(surface_id, key_bridge.clone());
         let this = Self::alloc(mtm).set_ivars(KeyWebViewIvars {
+            document: Rc::default(),
             surface_id,
             key_bridge,
             click,
@@ -820,6 +854,7 @@ impl PlatformWebView {
                 entry_source.clone(),
                 http.as_ref().map(|http| Rc::downgrade(&http.document)),
             );
+            copy_feedback::install(&webview, &nav_delegate, mtm);
             let nav_proto = ProtocolObject::from_ref(&*nav_delegate);
             webview.setNavigationDelegate(Some(nav_proto));
 
@@ -1124,11 +1159,6 @@ impl PlatformWebView {
     /// host 가 처리하지 않은 일련번호 `id` 의 사본을 지운다(사본 상한으로 버린 키). 붙잡은 key-up 도 넘기지 않는다.
     pub fn discard_forwarded_key(&self, id: u64) {
         self.webview.ivars().replay.discard(id);
-    }
-
-    /// 팔레트·host 키 경로의 편집 명령. 엔진이 포커스 frame과 편집 가능 여부를 판단한다.
-    pub fn execute_edit(&self, action: super::WebViewEditAction) {
-        run_editing_command(&self.webview, action);
     }
 
     /// 사용자 탐색 조작에 없는 로드 중지를 debug IPC에서 재현한다.

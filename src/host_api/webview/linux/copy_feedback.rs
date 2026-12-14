@@ -85,6 +85,45 @@ impl Drop for Watch {
     }
 }
 
+pub(super) fn install_page_feedback(
+    webview: &webkit2gtk::WebView,
+    feedback: &super::super::copy_feedback::Feedback,
+    wake: impl Fn() + Copy + 'static,
+) {
+    use webkit2gtk::{
+        UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime,
+        WebViewExt,
+    };
+    let Some(manager) = WebViewExt::user_content_manager(webview) else {
+        return;
+    };
+    for name in ["tastyCopy", "tastyCut"] {
+        let queued = feedback.clone();
+        manager.connect_script_message_received(Some(name), move |_, _| {
+            if queued.report(name) {
+                wake();
+            }
+        });
+        if !manager.register_script_message_handler(name) {
+            tracing::warn!("WebView: could not register {name}");
+            return;
+        }
+    }
+    manager.add_script(&UserScript::new(
+        &super::super::copy_feedback::script(),
+        UserContentInjectedFrames::AllFrames,
+        UserScriptInjectionTime::Start,
+        &[],
+        &[],
+    ));
+    let queued = feedback.clone();
+    webview.connect_load_changed(move |_, event| {
+        if event == webkit2gtk::LoadEvent::Committed {
+            queued.clear();
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

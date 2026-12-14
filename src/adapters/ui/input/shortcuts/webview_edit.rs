@@ -19,6 +19,9 @@ impl MainView {
             return false;
         };
         if !engine.live.display_modes.is_minimized(sid) {
+            #[cfg(any(windows, target_os = "macos"))]
+            return webview.execute_edit(action);
+            #[cfg(not(any(windows, target_os = "macos")))]
             webview.execute_edit(action);
         }
         true

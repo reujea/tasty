@@ -11,7 +11,7 @@ pub(super) fn run_editing_command(
     webview: &ICoreWebView2,
     action: super::super::WebViewEditAction,
     surface_id: u32,
-) {
+) -> bool {
     use super::super::WebViewEditAction as A;
     let command = match action {
         A::Copy => "copy",
@@ -36,5 +36,35 @@ pub(super) fn run_editing_command(
         unsafe { webview.CallDevToolsProtocolMethod(w!("Input.dispatchKeyEvent"), &params, &done) };
     if let Err(e) = sent {
         tracing::warn!("WebView surface {surface_id}: edit command {command} failed: {e}");
+        return false;
+    }
+    true
+}
+
+impl super::PlatformWebView {
+    pub(crate) fn probe_edit(&self, probe: super::super::edit_probe::Probe) {
+        let reply = probe.clone();
+        let done =
+            webview2_com::ExecuteScriptCompletedHandler::create(Box::new(move |result, json| {
+                let status = if result.is_ok() {
+                    serde_json::from_str::<String>(&json).ok()
+                } else {
+                    None
+                };
+                reply.reply(status.as_deref().unwrap_or("unknown"));
+                Ok(())
+            }));
+        let source = HSTRING::from(probe.source());
+        // SAFETY: this query runs on the owner thread after the accelerator callback returned.
+        if unsafe { self.webview.ExecuteScript(&source, &done) }.is_err() {
+            probe.reply("unknown");
+        }
+    }
+}
+
+impl super::PlatformWebView {
+    /// 팔레트·host 키 경로의 편집 명령. 엔진이 포커스 frame과 편집 가능 여부를 판단한다.
+    pub fn execute_edit(&self, action: super::super::WebViewEditAction) -> bool {
+        run_editing_command(&self.webview, action, self.surface_id)
     }
 }

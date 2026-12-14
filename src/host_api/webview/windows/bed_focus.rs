@@ -193,3 +193,20 @@ fn note_failure(delivery: &Delivery, surface_id: u32, what: std::fmt::Arguments<
         tracing::debug!("WebView surface {surface_id}: {what}");
     }
 }
+
+impl super::PlatformWebView {
+    /// 바탕 포커스 상태를 지금 문서와 다음에 싣는 문서에 둔다(`bed_focus`).
+    pub fn set_bed_focused(&self, focused: bool) {
+        self.bed_focus.set(&self.webview, self.surface_id, focused);
+    }
+
+    /// 마지막으로 둔 바탕 포커스 값이 실패했는지 돌려주고 표시를 지운다(`bed_focus`).
+    pub fn take_bed_focus_failed(&self) -> bool {
+        self.bed_focus.take_failed()
+    }
+
+    /// 지난번 뒤로 문서 탐색이 성공으로 끝났는지 돌려주고 표시를 지운다(`bed_focus`).
+    pub fn take_bed_focus_document_loaded(&self) -> bool {
+        self.bed_focus.take_loaded()
+    }
+}

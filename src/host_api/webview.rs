@@ -5,6 +5,10 @@
 pub(crate) mod bed_focus;
 #[cfg(any(target_os = "macos", windows, test))]
 mod click_gesture;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+mod copy_feedback;
+#[cfg(any(target_os = "macos", windows, test))]
+pub(crate) mod edit_probe;
 pub(crate) mod entry_response;
 #[cfg(any(target_os = "macos", test))]
 mod file_read_scope;

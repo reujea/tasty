@@ -83,6 +83,7 @@ pub struct PlatformWebView {
     input_held: Rc<Cell<bool>>,
     /// 편집 명령의 비동기 선택 질의가 낡았는지 판정한다.
     edit_guard: edit::EditGuard,
+    page_feedback: super::copy_feedback::Feedback,
     _copy_watch: copy_feedback::Watch,
     /// host가 가져갔지만 처리하지 못한 키를 다시 넣는다.
     key_replay: Rc<key_replay::KeyReplay>,
@@ -350,6 +351,8 @@ impl PlatformWebView {
                             flush(wake_display);
                         }
                     };
+        let page_feedback = super::copy_feedback::Feedback::default();
+        copy_feedback::install_page_feedback(&webview, &page_feedback, wake);
         let edit_guard = edit::EditGuard::with_wake(wake);
         let key_replay = Rc::new(key_replay::KeyReplay::default());
         let loads = Rc::new(RefCell::new(SignalOrderLoads::default()));
@@ -541,6 +544,7 @@ impl PlatformWebView {
             shape: RefCell::default(),
             clip_unavailable_reported: Cell::new(false),
             input_held,
+            page_feedback,
             _copy_watch: copy_feedback::Watch::install(edit_guard.feedback.clone()),
             edit_guard,
             key_replay,
@@ -981,7 +985,10 @@ impl PlatformWebView {
 
     /// 팔레트·host 키 경로의 편집 명령. 엔진이 포커스 frame과 편집 가능 여부를 판단한다.
     pub(crate) fn take_copy_feedback(&self) -> Option<bool> {
-        self.edit_guard.feedback.take()
+        self.edit_guard
+            .feedback
+            .take()
+            .or(self.page_feedback.take())
     }
 
     pub fn execute_edit(&self, action: super::WebViewEditAction) {

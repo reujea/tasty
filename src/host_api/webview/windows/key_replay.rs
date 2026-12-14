@@ -500,7 +500,7 @@ impl KeyReplay {
 /// key-down과 결과 전의 반복·key-up을 합성용 정보로 붙잡는다. 다시 넘긴 키의 반송은 판정하지 않는다.
 pub(super) fn accelerator_key_handler(
     sink: std::rc::Rc<dyn WebViewKeySink>,
-    edit_target: ICoreWebView2,
+    document: std::rc::Rc<std::cell::Cell<u64>>,
     replay: std::rc::Rc<KeyReplay>,
     surface_id: u32,
 ) -> ICoreWebView2AcceleratorKeyPressedEventHandler {
@@ -552,7 +552,15 @@ pub(super) fn accelerator_key_handler(
                 }
                 return Ok(());
             }
-            let run_edit = |action| super::run_editing_command(&edit_target, action, surface_id);
+            let run_edit = |action, key| {
+                KeyDownRoute::Forwarded(sink.defer_edit(
+                    surface_id,
+                    action,
+                    key,
+                    mods,
+                    document.clone(),
+                ))
+            };
             // host 입력 경로의 view도 판정한다. 훅이 소비한 키는 여기로 오지 않고, 훅을 지나지 않은
             // 키(중첩 메시지 루프)는 여기서 받는다(host_input 모듈 설명).
             let consumed = if repeat {

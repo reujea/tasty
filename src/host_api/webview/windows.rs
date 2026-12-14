@@ -6,6 +6,7 @@
 #![allow(clippy::multiple_unsafe_ops_per_block)]
 
 mod bed_focus;
+mod copy_feedback;
 #[cfg(debug_assertions)]
 mod debug_host_input;
 mod edit_command;
@@ -37,7 +38,6 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use self::edit_command::run_editing_command;
 #[cfg(test)]
 use self::keyboard::vk_to_winit_key;
 use self::navigation::{
@@ -115,6 +115,7 @@ pub struct PlatformWebView {
     _parent_press: Option<parent_press::ParentPressGuard>,
     /// host가 가져간 키를 결과까지 붙잡는다. 훅과 accelerator 경로가 같이 쓴다.
     key_replay: Rc<key_replay::KeyReplay>,
+    page_feedback: super::copy_feedback::Feedback,
     bed_focus: bed_focus::BedFocusScript,
 }
 
@@ -621,6 +622,10 @@ impl PlatformWebView {
                 .map_err(|e| transient(format!("add_NavigationStarting failed: {e}")))?;
 
             // ContentLoading을 main frame commit으로 본다(docs/surfaces/html/index.md 후보 이벤트, 미측정).
+            let page_feedback = super::copy_feedback::Feedback::default();
+            let reset_feedback = page_feedback.clone();
+            let document = Rc::new(Cell::new(0u64));
+            let committed_document = document.clone();
             let gate_commit = script_gate.clone();
             if entry_source.is_some() {
                 entry_adapter::deny_new_windows(&webview).map_err(|error| {
@@ -667,6 +672,8 @@ impl PlatformWebView {
                     }
                     top_commit.borrow_mut().end();
                     // 앞 문서의 frame은 사라진다.
+                    reset_feedback.clear();
+                    committed_document.set(committed_document.get().wrapping_add(1));
                     frames_commit.borrow_mut().clear();
                     let uri_str = webview_source(wv)?;
                     *commit_url.borrow_mut() = uri_str.clone();
@@ -696,6 +703,11 @@ impl PlatformWebView {
             let top_done = top_level.clone();
             let docs_done = host_documents.clone();
             let closing = Rc::new(Cell::new(false));
+            if let Err(error) =
+                copy_feedback::install(&webview, page_feedback.clone(), parent, closing.clone())
+            {
+                tracing::warn!("WebView copy feedback unavailable: {error}");
+            }
             let closing_done = closing.clone();
             let mut tok_done: i64 = 0;
             let h_done = NavigationCompletedEventHandler::create(Box::new(
@@ -882,7 +894,7 @@ impl PlatformWebView {
             ));
             let h_key = key_replay::accelerator_key_handler(
                 key_bridge.clone(),
-                webview.clone(),
+                document.clone(),
                 key_replay.clone(),
                 surface_id,
             );
@@ -908,7 +920,7 @@ impl PlatformWebView {
                     hwnd,
                     surface_id,
                     key_bridge.clone(),
-                    webview.clone(),
+                    document,
                     key_replay.clone(),
                 )
             });
@@ -923,6 +935,7 @@ impl PlatformWebView {
                 .map_err(|e| transient(format!("top-level navigation setup failed: {e}")))?;
 
             Ok(Self {
+                page_feedback,
                 hwnd,
                 controller,
                 webview,
@@ -1103,26 +1116,6 @@ impl PlatformWebView {
             document.session().attach_script_gate(gate.clone());
         }
         *self.script_gate.borrow_mut() = Some(gate);
-    }
-
-    /// 팔레트·host 키 경로의 편집 명령. 엔진이 포커스 frame과 편집 가능 여부를 판단한다.
-    pub fn execute_edit(&self, action: super::WebViewEditAction) {
-        run_editing_command(&self.webview, action, self.surface_id);
-    }
-
-    /// 바탕 포커스 상태를 지금 문서와 다음에 싣는 문서에 둔다(`bed_focus`).
-    pub fn set_bed_focused(&self, focused: bool) {
-        self.bed_focus.set(&self.webview, self.surface_id, focused);
-    }
-
-    /// 마지막으로 둔 바탕 포커스 값이 실패했는지 돌려주고 표시를 지운다(`bed_focus`).
-    pub fn take_bed_focus_failed(&self) -> bool {
-        self.bed_focus.take_failed()
-    }
-
-    /// 지난번 뒤로 문서 탐색이 성공으로 끝났는지 돌려주고 표시를 지운다(`bed_focus`).
-    pub fn take_bed_focus_document_loaded(&self) -> bool {
-        self.bed_focus.take_loaded()
     }
 
     /// 현재 Windows에서는 적용하지 않고 로그만 남긴다.

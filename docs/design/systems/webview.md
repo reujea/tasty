@@ -274,11 +274,12 @@ find·copy·cut·paste·select_all·page_undo·page_redo는 host 액션 field에
 ### 편집 액션
 
 `copy`·`cut`·`paste`·`select_all`·`page_undo`·`page_redo`의 현재 바인딩은 `ShortcutSources::edit`로 들어간다. backend는 `forward_key`보다
-먼저 `edit_action`을 묻고, 편집 액션이면 키를 받은 그 WebView에 엔진 편집 명령을 callback 안에서 요청한 뒤
-페이지 전달을 막는다. host 큐를 거치지 않고 그 native WebView 객체에 바로 요청하므로 나중에 다른 WebView나 닫힌
-surface로 옮겨 가지 않는다. macOS는 요청이 callback 안에서 끝난다. Linux의 바인딩 키는 키를 WebKit 입력 큐에 넘기고,
-web process 확장이 그 키를 입력 순서대로 받았다고 알린 뒤 실행한다(아래 순서 경로, 비동기). 순서 경로를 쓸 수 없을 때만
-Copy·Cut이 아닌 명령을 callback 안에서 바로 실행한다. Windows의 DevTools 명령은 같은 WebView에 비동기로 이어진다.
+먼저 `edit_action`을 묻는다. Linux는 키를 WebKit 입력 큐에 넘기고 웹 확장이 입력 순서대로 받았다고 알린 뒤 실행한다. 순서 경로를 쓸 수 없을 때만 Copy·Cut 이외의 명령을 콜백 안에서 바로 실행한다.
+
+macOS와 Windows에서 native WebView가 받은 편집 키는 다른 전달 키와 같은 대기열에 넣는다. 맨 앞 키에 대해서만 포커스된 문서의 선택 유무와 편집 가능한 항목인지 묻는다. 같은 출처의 하위 프레임과 열린 shadow root도 따라간다. 답을 기다릴 때만 화면의 키 처리 타이머를 예약한다. 복사할 범위가 없거나 읽기 전용 입력에 붙여넣으려 할 때처럼 실행할 수 없으면 원래 키를 돌려준다. 250ms 안에 답하지 못해도 원래 키를 돌려주고 늦은 답은 쓰지 않는다. 문서가 바뀌거나 포커스를 잃으면 키를 버린다.
+
+교차 출처 프레임이나 스크립트가 꺼져 확인할 수 없는 경우는 기존 엔진 명령을 한 번 요청한다. 명령이 접수된 뒤에는 중복 실행을 피하기 위해 키를 다시 보내지 않는다. 클립보드에 붙여넣을 형식이 있는지는 조회하지 않는다. 호스트 창과 팔레트가 직접 실행하는 경로는 명령을 요청하지 못한 경우에만 실패를 돌려준다.
+
 모두 아래 규칙을 따른다. 대상 frame·편집 가능
 여부는 엔진이 정한다: 포커스된 입력란·textarea·contenteditable·하위 frame이 대상이고, 입력란이 없으면 본문
 선택·문서 전체 선택이다. 선택 없는 복사·잘라내기 명령은 클립보드를 바꾸지 않고(Linux 키 경로는 명령 없이 키를 엔진에 넘긴다, 아래), 읽기 전용 입력과 본문은 잘라내기·붙여넣기로

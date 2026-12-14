@@ -22,7 +22,7 @@ pub(crate) enum Tick {
     #[cfg(feature = "gui")]
     NativeMenu,
     /// Linux native webview의 별도 이벤트 루프가 받은 키를 호스트에서 처리하도록 깨운다.
-    /// 실제 처리는 pump_webview_key_events가 하며 macOS·Windows에는 예약하지 않는다.
+    /// macOS·Windows에서는 편집 판정 대기 중에만 예약한다.
     #[cfg(feature = "gui")]
     WebviewKeyPoll,
     /// 변경이 있을 때만 예약해 레이아웃을 저장한다. 반복 타이머로 두면 idle에서도 계속 깨어난다.
@@ -310,15 +310,14 @@ pub(crate) fn reschedule_pending_menu_poll(
     }
 }
 
-/// Linux에서 호출자가 폴링이 필요하다고 판단한 동안만 예약한다. 그렇지 않으면 취소한다.
+/// 호출자가 폴링이 필요하다고 판단한 동안만 예약한다. 그렇지 않으면 취소한다.
 #[cfg(feature = "gui")]
 pub(crate) fn reschedule_webview_key_poll(
     hub: &mut TimerHub<Tick>,
     needs_poll: bool,
     now: Instant,
 ) {
-    let arm = needs_poll && cfg!(target_os = "linux");
-    if arm {
+    if needs_poll {
         hub.once_after(
             Tick::WebviewKeyPoll,
             WEBVIEW_KEY_POLL_INTERVAL,

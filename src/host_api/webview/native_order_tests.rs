@@ -165,7 +165,10 @@ fn send(bridge: &WebViewKeyBridge, event: Native, log: &mut Vec<String>) {
                 unknown_physical(),
                 mods,
                 false,
-                |action| ran = Some(action),
+                |action, _| {
+                    ran = Some(action);
+                    KeyDownRoute::Consumed
+                },
             );
             if let Some(action) = ran {
                 log.push(format!("edit now {sid} {action:?}"));

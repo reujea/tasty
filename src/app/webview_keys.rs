@@ -11,7 +11,7 @@ use crate::state::command_target::CommandTarget;
 
 impl App {
     /// 보이는 페이지나 수신 중인 native 작업이 활성·비최소화 창에 있으면 Linux 폴링을 예약한다.
-    /// Linux는 먼저 GTK 이벤트를 처리하며 macOS·Windows는 별도 폴링 타이머를 쓰지 않는다.
+    /// macOS·Windows는 편집 판정을 기다리는 동안만 폴링한다.
     pub(crate) fn pump_webview_key_events(&mut self) -> bool {
         let mut any_webview = false;
         let mut needs_poll = false;
@@ -41,7 +41,7 @@ impl App {
                 }
                 pass.timer
             };
-            needs_poll |= poll;
+            needs_poll |= cfg!(target_os = "linux") && poll;
         }
         #[cfg(target_os = "linux")]
         let any_webview = any_webview || crate::webview::entry_response::callbacks_pending();
@@ -56,6 +56,15 @@ impl App {
         self.consume_webview_focus_requests();
         #[cfg(target_os = "linux")]
         self.settle_held_webview_gives();
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            needs_poll |= self
+                .view
+                .views
+                .values()
+                .filter_map(|view| view.as_main())
+                .any(|main| main.webview_key_bridge.front_edit().is_some());
+        }
         needs_poll
     }
 
@@ -257,6 +266,24 @@ impl App {
         else {
             return ForwardedKeyOutcome::Gated;
         };
+        #[cfg(any(windows, target_os = "macos"))]
+        if let Some(probe) = &ev.commands.edit {
+            use crate::webview::edit_probe::Decision;
+            let Some(view) = main
+                .webviews
+                .get(&ev.surface_id)
+                .filter(|view| view.holds_keyboard_focus())
+            else {
+                return ForwardedKeyOutcome::Gated;
+            };
+            return match probe.decision() {
+                Some(Decision::Pass) => ForwardedKeyOutcome::NotHandled,
+                Some(Decision::Run) => {
+                    ForwardedKeyOutcome::from_handled(view.execute_edit(probe.action))
+                }
+                _ => ForwardedKeyOutcome::Gated,
+            };
+        }
         main.sync_window_drawn();
         let mut handled = false;
         for candidate in ev.commands.ordered() {
@@ -585,7 +612,17 @@ impl NativeInputConsumer for App {
             .views
             .get(&id)
             .and_then(|w| w.as_main())
-            .and_then(|main| main.webview_key_bridge.pop_input())
+            .and_then(|main| {
+                #[cfg(any(windows, target_os = "macos"))]
+                if let Some((sid, probe)) = main.webview_key_bridge.front_edit()
+                    && let Some(view) = main.webviews.get(&sid)
+                    && view.holds_keyboard_focus()
+                    && probe.waiting(|request| view.probe_edit(request))
+                {
+                    return None;
+                }
+                main.webview_key_bridge.pop_input()
+            })
     }
 
     fn end_native_inputs(&mut self, id: winit::window::WindowId) {

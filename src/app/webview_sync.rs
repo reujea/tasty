@@ -400,7 +400,7 @@ fn apply_webview_requests(
     engine: &crate::runtime::engine_access::EngineRef<'_>,
 ) {
     for (sid, wv) in &view.webviews {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if let Some(cut) = wv.take_copy_feedback() {
             tracing::debug!(surface_id = *sid, cut, "WebView clipboard feedback queued");
             use crate::clipboard::copy::{CopyToast, copy_feedback};
