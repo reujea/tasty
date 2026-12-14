@@ -475,6 +475,76 @@ pub fn menu_separator(ui: &mut egui::Ui, theme: &Theme) {
     ui.add_space(xs);
 }
 
+/// 화면 폭에 맞춰 라벨을 여러 줄로 표시하는 메뉴 행. 측정과 그리기가 같은 열 폭을 쓴다.
+pub struct WrappedMenuRow<'a> {
+    pub label: &'a str,
+    pub keys: &'a [&'a str],
+    pub has_icon: bool,
+}
+impl WrappedMenuRow<'_> {
+    fn fixed_width(&self, ctx: &egui::Context, th: &Theme) -> f32 {
+        let gap = th.spacing_sm.value();
+        let mut w = th.menu_item_padding_x().value() * 2.;
+        if self.has_icon {
+            w += th.icon_glyph_size_md.value() + gap;
+        }
+        if !self.keys.is_empty() {
+            let parts: Vec<_> = self.keys.iter().map(|s| crate::KbdKey::Text(s)).collect();
+            w += crate::chip::kbd_parts_width(ctx, th, &parts).value() + gap;
+        }
+        w
+    }
+    fn layout(
+        &self,
+        ctx: &egui::Context,
+        th: &Theme,
+        width: f32,
+    ) -> (std::sync::Arc<egui::Galley>, f32) {
+        let available = (width - self.fixed_width(ctx, th)).max(1.);
+        let g = ctx.fonts(|f| {
+            f.layout(
+                self.label.to_owned(),
+                egui::FontId::proportional(th.font_size_body.value()),
+                egui::Color32::PLACEHOLDER,
+                available,
+            )
+        });
+        let h = if g.rows.len() > 1 {
+            g.size().y + 2. * th.menu_item_wrap_padding_y().value()
+        } else {
+            0.
+        };
+        (g, h.max(th.menu_item_height().value()))
+    }
+    pub fn natural_width(&self, ctx: &egui::Context, th: &Theme) -> f32 {
+        self.layout(ctx, th, f32::INFINITY).0.size().x.ceil() + self.fixed_width(ctx, th)
+    }
+    pub fn height(&self, ctx: &egui::Context, th: &Theme, width: f32) -> f32 {
+        self.layout(ctx, th, width).1
+    }
+    pub fn show(
+        &self,
+        ui: &mut egui::Ui,
+        th: &Theme,
+        icon: Option<IconPainter<'_>>,
+        active: bool,
+        enabled: bool,
+    ) -> egui::Response {
+        menu_item_inner(
+            ui,
+            th,
+            icon,
+            self.label,
+            Some(Shortcut::Wrapped(self.keys)),
+            MenuItemVariant::Normal,
+            active,
+            enabled,
+            false,
+            None,
+        )
+    }
+}
+
 /// 내용 폭 메뉴가 가장 넓은 라벨에 행 패딩·안쪽 고리·테두리를 더해 하한·상한으로 제한하는지,
 /// 상한에 걸린 라벨의 끝이 줄어드는지 검사한다.
 #[cfg(test)]
@@ -859,75 +929,5 @@ mod fit_width_tests {
         assert!(cut_w <= 120.0, "{cut_w}");
         assert!(cut.ends_with('…'), "{cut}");
         assert_eq!(fit, "Git");
-    }
-}
-
-/// 화면 폭에 맞춰 라벨을 여러 줄로 표시하는 메뉴 행. 측정과 그리기가 같은 열 폭을 쓴다.
-pub struct WrappedMenuRow<'a> {
-    pub label: &'a str,
-    pub keys: &'a [&'a str],
-    pub has_icon: bool,
-}
-impl WrappedMenuRow<'_> {
-    fn fixed_width(&self, ctx: &egui::Context, th: &Theme) -> f32 {
-        let gap = th.spacing_sm.value();
-        let mut w = th.menu_item_padding_x().value() * 2.;
-        if self.has_icon {
-            w += th.icon_glyph_size_md.value() + gap;
-        }
-        if !self.keys.is_empty() {
-            let parts: Vec<_> = self.keys.iter().map(|s| crate::KbdKey::Text(s)).collect();
-            w += crate::chip::kbd_parts_width(ctx, th, &parts).value() + gap;
-        }
-        w
-    }
-    fn layout(
-        &self,
-        ctx: &egui::Context,
-        th: &Theme,
-        width: f32,
-    ) -> (std::sync::Arc<egui::Galley>, f32) {
-        let available = (width - self.fixed_width(ctx, th)).max(1.);
-        let g = ctx.fonts(|f| {
-            f.layout(
-                self.label.to_owned(),
-                egui::FontId::proportional(th.font_size_body.value()),
-                egui::Color32::PLACEHOLDER,
-                available,
-            )
-        });
-        let h = if g.rows.len() > 1 {
-            g.size().y + 2. * th.menu_item_wrap_padding_y().value()
-        } else {
-            0.
-        };
-        (g, h.max(th.menu_item_height().value()))
-    }
-    pub fn natural_width(&self, ctx: &egui::Context, th: &Theme) -> f32 {
-        self.layout(ctx, th, f32::INFINITY).0.size().x.ceil() + self.fixed_width(ctx, th)
-    }
-    pub fn height(&self, ctx: &egui::Context, th: &Theme, width: f32) -> f32 {
-        self.layout(ctx, th, width).1
-    }
-    pub fn show(
-        &self,
-        ui: &mut egui::Ui,
-        th: &Theme,
-        icon: Option<IconPainter<'_>>,
-        active: bool,
-        enabled: bool,
-    ) -> egui::Response {
-        menu_item_inner(
-            ui,
-            th,
-            icon,
-            self.label,
-            Some(Shortcut::Wrapped(self.keys)),
-            MenuItemVariant::Normal,
-            active,
-            enabled,
-            false,
-            None,
-        )
     }
 }
