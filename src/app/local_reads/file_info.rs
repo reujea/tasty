@@ -295,6 +295,10 @@ pub(super) fn read_properties(
     deliver: impl FnOnce(io::Result<PropertiesFacts>) -> bool,
 ) -> bool {
     let (facts, folders, mut links) = gather(paths);
+    if folders.is_empty() {
+        count.done.store(true, Ordering::Release);
+        return deliver(facts);
+    }
     let delivered = deliver(facts);
     if delivered {
         for folder in folders {
@@ -767,6 +771,28 @@ mod tests {
     }
 
     #[test]
+    fn properties_without_folders_are_done_before_delivery() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("plain.txt");
+        for exists in [false, true] {
+            if exists {
+                std::fs::write(&file, "abc").unwrap();
+            }
+            let count = Arc::new(FolderCount::default());
+            assert!(read_properties(
+                std::slice::from_ref(&file),
+                &count,
+                &AtomicBool::new(false),
+                |facts| {
+                    assert_eq!(facts.is_ok(), exists);
+                    assert!(count.done.load(Ordering::Acquire));
+                    true
+                },
+            ));
+        }
+    }
+
+    #[test]
     fn properties_count_a_folder_and_stop_when_cancelled() {
         let dir = tempfile::tempdir().expect("tempdir");
         let sub = dir.path().join("sub");
@@ -781,6 +807,7 @@ mod tests {
             &count,
             &AtomicBool::new(false),
             |facts| {
+                assert!(!count.done.load(Ordering::Acquire));
                 got = Some(facts);
                 true
             },
