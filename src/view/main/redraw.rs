@@ -593,12 +593,18 @@ impl MainView {
     pub(crate) fn dismiss_pending_native_menu(&mut self) -> bool {
         #[cfg(target_os = "linux")]
         if self.fallback_cont.is_some() {
-            self.state.dispatch_intent(
-                crate::intent::UiIntent::ClosePopup {
-                    id: crate::adapters::ui::fallback_menu::ID,
-                }
-                .from_user_menu("fallback_menu"),
-            );
+            use crate::adapters::ui::popup::{PopupCloseReason, focus::PopupNode};
+            self.state.dialogs.fallback_menu = None;
+            if let Some(instance) = self.state.popups.instance_for(
+                crate::adapters::ui::fallback_menu::ID,
+                &crate::model::popup_kind::PopupScope::Window,
+            ) {
+                crate::input::tree::dispatch::close_popup(
+                    &mut self.state,
+                    PopupNode::Host(instance),
+                    PopupCloseReason::OutsideClick,
+                );
+            }
             self.mark_dirty();
             return true;
         }
