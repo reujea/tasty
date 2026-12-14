@@ -1488,6 +1488,7 @@ screenshot_copied = "スクリーンショットの画像とパスをクリッ�
 screenshot_path_only = "スクリーンショットのパスをクリップボードにコピーしました。画像はコピーできませんでした: {}"
 screenshot_copy_failed = "スクリーンショットを保存しましたが、クリップボードにコピーできませんでした: {}"
 # 캡처 도구가 파일 없이 끝났다. 사용자가 취소했을 수도 있어 오류로 표현하지 않는다.
+screenshot_cancelled = "スクリーンショットをキャンセルしました。クリップボードは変更されませんでした。"
 screenshot_not_taken = "スクリーンショットは撮影されませんでした。"
 screenshot_tool_unavailable = "使用できるスクリーンショットツールがありません: {}"
 screenshot_tool_failed = "スクリーンショットツールが失敗しました: {}"

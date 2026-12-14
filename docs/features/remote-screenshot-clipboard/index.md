@@ -128,7 +128,7 @@ Tasty 의 붙여넣기 단축키는 항상 로컬 클립보드를 읽고, 그 �
 | 로컬: 경로와 이미지 게시 | Success | `toast.screenshot_copied` |
 | 로컬: 경로만 게시(`TextOnly`) | Warning | `toast.screenshot_path_only`(이미지 실패 사유) |
 | 로컬: 저장했지만 클립보드 게시 실패(`Failed`) | Error | `toast.screenshot_copy_failed`(저장 경로) |
-| 사용자 취소(`Cancelled`) | 없음 | — |
+| 사용자 취소(`Cancelled`) | Info | `toast.screenshot_cancelled` |
 | 파일 없이 끝남(`NoOutput`, 취소일 수 있음) | Info | `toast.screenshot_not_taken` |
 | 권한 거절(`PermissionDenied`, macOS) | Warning | `toast.screen_recording_permission_required` |
 | 도구 없음(`Unavailable`) · 도구 실패(`Tool`) · 저장 실패(`Storage`) | Error | `toast.screenshot_tool_unavailable` · `toast.screenshot_tool_failed` · `toast.screenshot_save_failed`(사유) |
@@ -172,7 +172,7 @@ mirror 캡처는 전송을 접수한 것만으로 성공을 알리지 않는다.
 - Given 캡처 도구가 잘린 PNG 를 남김 When 캡처 트리거 Then 그 파일을 지우고 다음 후보를 시도한다.
 - Given macOS 에서 화면 기록 권한이 미승인 When 캡처 트리거 Then 취소와 구분되는 권한 안내 토스트가 뜬다(클립보드는 바뀌지 않는다).
 - Given 로컬 캡처가 경로와 이미지를 함께 게시 When 결과를 처리 Then 요청한 윈도우에 성공 토스트가 한 번 뜬다. 경로만 게시했으면 성공이 아니라 경고 토스트다.
-- Given 캡처 도구가 없거나 실패하거나 저장에 실패 When 캡처 트리거 Then 요청한 윈도우에 사유가 담긴 오류 토스트가 뜨고, 사용자 취소에는 토스트가 없다.
+- Given 캡처 도구가 없거나 실패하거나 저장에 실패 When 캡처 트리거 Then 요청한 윈도우에 사유가 담긴 오류 토스트가 뜨고, 확인된 사용자 취소에는 정보 토스트가 뜬다.
 - Given 캡처를 기다리는 동안 다른 윈도우로 포커스를 옮김 When 결과가 도착 Then 토스트는 요청한 윈도우에 뜬다. 요청한 윈도우가 닫혔으면 어느 윈도우에도 뜨지 않는다.
 - Given 동시에 올린 두 mirror 캡처 When 회신이 역순으로 오거나 같은 upload_id 의 회신이 두 번 옴 Then 각 요청은 자기 회신으로 한 번만 안내되고 기다리지 않는 회신은 안내되지 않는다.
 - Given mirror 업로드를 보낸 뒤 회신 전에 연결이 끊김 Then 요청한 윈도우에 복사가 확인되지 않았다는 안내가 뜬다.

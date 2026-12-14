@@ -347,12 +347,11 @@ impl App {
         }
     }
 
-    /// 사용자 취소만 조용히 끝낸다. 나머지는 원 View에 사유를 알린다.
+    /// 취소를 포함한 캡처 결과를 원 View에 알린다.
     fn report_capture_failure(&mut self, origin: &std::sync::Weak<()>, err: CaptureError) {
         log_capture_failure(&err);
-        if let Some((message, kind)) = capture_failure_toast(&err) {
-            self.toast_screenshot_origin(origin, message, kind);
-        }
+        let (message, kind) = capture_failure_toast(&err);
+        self.toast_screenshot_origin(origin, message, kind);
     }
 
     /// 단축키 요청의 결과는 요청한 View에만 알린다. 그 사이 포커스가 다른 창으로 옮겨도 같다.
@@ -437,12 +436,12 @@ impl App {
     }
 }
 
-/// 캡처 실패 안내. 사용자 취소는 안내하지 않는다. 파일 없이 끝났지만 취소인지 알 수 없는
+/// 캡처 실패 안내. 사용자 취소와 파일 없이 끝났지만 취소인지 알 수 없는
 /// 경우(일부 도구는 취소해도 성공 코드로 끝난다)는 오류가 아니라 정보로 알린다.
-fn capture_failure_toast(err: &CaptureError) -> Option<(String, ToastKind)> {
+fn capture_failure_toast(err: &CaptureError) -> (String, ToastKind) {
     use crate::i18n::{t, t_fmt_fit};
-    Some(match err {
-        CaptureError::Cancelled => return None,
+    match err {
+        CaptureError::Cancelled => (t("toast.screenshot_cancelled").to_string(), ToastKind::Info),
         CaptureError::PermissionDenied => (
             t("toast.screen_recording_permission_required").to_string(),
             ToastKind::Warning,
@@ -460,7 +459,7 @@ fn capture_failure_toast(err: &CaptureError) -> Option<(String, ToastKind)> {
             t_fmt_fit("toast.screenshot_save_failed", &format!("{err:#}")),
             ToastKind::Error,
         ),
-    })
+    }
 }
 
 /// 로컬 클립보드에 실제로 올라간 범위를 알린다. 경로만 올렸으면 성공으로 표시하지 않는다.

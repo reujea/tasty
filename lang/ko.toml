@@ -1488,6 +1488,7 @@ screenshot_copied = "스크린샷 이미지와 경로를 클립보드로 복사�
 screenshot_path_only = "스크린샷 경로를 클립보드로 복사했습니다. 이미지는 복사하지 못했습니다: {}"
 screenshot_copy_failed = "스크린샷을 저장했지만 클립보드로 복사하지 못했습니다: {}"
 # 캡처 도구가 파일 없이 끝났다. 사용자가 취소했을 수도 있어 오류로 표현하지 않는다.
+screenshot_cancelled = "스크린샷을 취소했습니다. 클립보드는 변경되지 않았습니다."
 screenshot_not_taken = "스크린샷을 찍지 않았습니다."
 screenshot_tool_unavailable = "사용할 수 있는 스크린샷 도구가 없습니다: {}"
 screenshot_tool_failed = "스크린샷 도구가 실패했습니다: {}"

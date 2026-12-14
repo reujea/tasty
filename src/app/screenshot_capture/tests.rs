@@ -3,25 +3,31 @@
 use super::*;
 
 #[test]
-fn only_a_user_cancel_is_silent() {
+fn cancel_and_missing_output_have_distinct_info_messages() {
     crate::i18n::init("en");
-    assert!(capture_failure_toast(&CaptureError::Cancelled).is_none());
-    let kind = |err| capture_failure_toast(&err).map(|(_, kind)| kind);
+    let (cancelled, level) = capture_failure_toast(&CaptureError::Cancelled);
+    assert_eq!(level, ToastKind::Info);
+    assert_eq!(
+        cancelled,
+        crate::i18n::t("toast.screenshot_cancelled").to_string()
+    );
+    assert_ne!(
+        cancelled,
+        capture_failure_toast(&CaptureError::NoOutput(String::new())).0
+    );
+    let kind = |err| capture_failure_toast(&err).1;
     assert_eq!(
         kind(CaptureError::NoOutput("exited 0".into())),
-        Some(ToastKind::Info),
+        ToastKind::Info,
         "취소일 수도 있는 무출력은 오류로 표시하지 않는다"
     );
-    assert_eq!(
-        kind(CaptureError::PermissionDenied),
-        Some(ToastKind::Warning)
-    );
+    assert_eq!(kind(CaptureError::PermissionDenied), ToastKind::Warning);
     for err in [
         CaptureError::Unavailable("install one of scrot".into()),
         CaptureError::Tool(anyhow::anyhow!("scrot: exit 2")),
         CaptureError::Storage(anyhow::anyhow!("disk full")),
     ] {
-        let (message, kind) = capture_failure_toast(&err).expect("실패는 안내한다");
+        let (message, kind) = capture_failure_toast(&err);
         assert_eq!(kind, ToastKind::Error, "{message}");
     }
 }
@@ -30,7 +36,7 @@ fn only_a_user_cancel_is_silent() {
 fn the_failure_reason_is_kept_within_the_toast_limit() {
     crate::i18n::init("en");
     let reason = format!("{}TAIL-OS-ERROR", "x".repeat(400));
-    let (message, _) = capture_failure_toast(&CaptureError::Tool(anyhow::anyhow!(reason))).unwrap();
+    let (message, _) = capture_failure_toast(&CaptureError::Tool(anyhow::anyhow!(reason)));
     assert!(
         message.chars().count() <= crate::i18n::TOAST_MAX_CHARS,
         "{message}"

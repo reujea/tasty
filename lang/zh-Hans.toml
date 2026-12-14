@@ -1495,6 +1495,7 @@ screenshot_copied = "截图图像和路径已复制到剪贴板。"
 screenshot_path_only = "截图路径已复制到剪贴板。无法复制图像：{}"
 screenshot_copy_failed = "截图已保存，但无法复制到剪贴板：{}"
 # 캡처 도구가 파일 없이 끝났다. 사용자가 취소했을 수도 있어 오류로 표현하지 않는다.
+screenshot_cancelled = "已取消截图。剪贴板未更改。"
 screenshot_not_taken = "未截取屏幕。"
 screenshot_tool_unavailable = "没有可用的截图工具：{}"
 screenshot_tool_failed = "截图工具运行失败：{}"

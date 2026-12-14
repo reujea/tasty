@@ -1536,6 +1536,7 @@ screenshot_copied = "Screenshot image and path copied to the clipboard."
 screenshot_path_only = "Screenshot path copied to the clipboard. The image couldn't be copied: {}"
 screenshot_copy_failed = "Screenshot saved, but it couldn't be copied to the clipboard: {}"
 # 캡처 도구가 파일 없이 끝났다. 사용자가 취소했을 수도 있어 오류로 표현하지 않는다.
+screenshot_cancelled = "Screenshot cancelled. The clipboard was not changed."
 screenshot_not_taken = "No screenshot was taken."
 screenshot_tool_unavailable = "No screenshot tool is available: {}"
 screenshot_tool_failed = "The screenshot tool failed: {}"
