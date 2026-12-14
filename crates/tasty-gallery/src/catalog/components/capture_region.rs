@@ -90,7 +90,9 @@ fn sample(ui: &mut egui::Ui, theme: &Theme, image: egui::Vec2, selected: bool, p
     );
     painter.rect_filled(picture, 0., inks.dark.to_egui());
     let edge = theme.capture_edge_width().value();
-    if pattern {
+    if !pattern {
+        desktop(&painter, picture, inks.dark.to_egui());
+    } else {
         let step = theme.capture_min_drag().value();
         let mut x = picture.center().x;
         while x < picture.right() {
@@ -188,8 +190,12 @@ fn sample(ui: &mut egui::Ui, theme: &Theme, image: egui::Vec2, selected: bool, p
     };
     let text =
         egui::Rect::from_min_max(band.min + egui::vec2(pad, 0.), egui::pos2(x, band.bottom()));
-    ui.put(
-        text,
+    let mut label = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(text)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    label.add(
         egui::Label::new(
             egui::RichText::new(hint)
                 .font(body)
@@ -197,4 +203,46 @@ fn sample(ui: &mut egui::Ui, theme: &Theme, image: egui::Vec2, selected: bool, p
         )
         .truncate(),
     );
+}
+
+// Ratios from the capture-region gallery's two sample terminal windows.
+// Picture colors stay independent of the surrounding picker theme.
+fn desktop(painter: &egui::Painter, picture: egui::Rect, bed: egui::Color32) {
+    let theme = tasty_themes::mocha_fallback();
+    let part = |r: egui::Rect, x, y, w, h| {
+        egui::Rect::from_min_size(
+            r.min + r.size() * egui::vec2(x, y),
+            r.size() * egui::vec2(w, h),
+        )
+    };
+    painter.rect_filled(picture, 0., theme.bg_panel().to_egui());
+    let windows = if picture.height() > picture.width() {
+        [(0.08, 0.04, 0.84, 0.38), (0.08, 0.54, 0.84, 0.38)]
+    } else {
+        [(0.06, 0.10, 0.56, 0.66), (0.48, 0.28, 0.46, 0.62)]
+    };
+    for (x, y, w, h) in windows {
+        let win = part(picture, x, y, w, h);
+        painter.rect_filled(win, 0., bed);
+        painter.rect_filled(part(win, 0., 0., 1., 0.10), 0., theme.bg_app().to_egui());
+        painter.rect_filled(
+            part(win, 0., 0.10, 0.22, 0.90),
+            0.,
+            theme.bg_sidebar().to_egui(),
+        );
+        for (i, width) in [0.14, 0.10, 0.12].into_iter().enumerate() {
+            painter.rect_filled(
+                part(win, 0.04, 0.18 + i as f32 * 0.10, width, 0.04),
+                0.,
+                theme.text_secondary().to_egui(),
+            );
+        }
+        for (i, width) in [0.52, 0.38, 0.60, 0.28, 0.46].into_iter().enumerate() {
+            painter.rect_filled(
+                part(win, 0.27, 0.20 + i as f32 * 0.10, width, 0.04),
+                0.,
+                theme.accent_success().to_egui(),
+            );
+        }
+    }
 }
