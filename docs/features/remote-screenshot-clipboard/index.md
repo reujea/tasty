@@ -76,7 +76,7 @@ preflight 는 **캡처 직전**에 부른다 — 부팅 시점 값을 캐시해�
 
 | OS | 올리는 형식 |
 |---|---|
-| Linux (X11·XWayland) | 한 CLIPBOARD 소유자가 `image/png`(저장 파일과 같은 바이트), `UTF8_STRING`, `text/plain;charset=utf-8` 를 함께 제공한다. PNG 가 X11 요청 하나(`maximum_request_bytes` − 64)를 넘으면 소유하지 않고 실패한다(INCR 로 나눠 보내지 않는다) |
+| Linux (X11·XWayland) | 한 CLIPBOARD 소유자가 `image/png`(저장 파일과 같은 바이트), `UTF8_STRING`, `text/plain;charset=utf-8` 를 함께 제공한다. 한 요청보다 큰 PNG는 INCR로 나눠 내준다. |
 | Windows | 클립보드를 한 번 열어 `CF_UNICODETEXT`, 등록 형식 `PNG`, `CF_DIB`(32비트 BGRA, 아래 행부터)를 올린다 |
 | macOS | 일반 pasteboard 를 비운 뒤 `NSPasteboardTypeString` 과 `NSPasteboardTypePNG` 를 올린다(`tasty-platform::pasteboard`) |
 
@@ -86,7 +86,6 @@ preflight 는 **캡처 직전**에 부른다 — 부팅 시점 값을 캐시해�
 - 클립보드 소유는 다른 앱이 복사하거나 Tasty 가 다른 내용을 쓸 때까지 이어진다. Linux 는 그동안 소유 스레드가 PNG 바이트를 들고 있다.
 - 디코딩 비용: 3840×2160 PNG(무작위 픽셀, 33MB)에 약 26~30ms(이 저장소의 dev 프로필은 의존 크레이트를 최적화한다). 로컬은 캡처 워커에서 디코딩한다. GUI 원격 서버는 저장·재읽기·PNG 디코딩을 App 의 이미지 worker(`src/app/image_jobs.rs`, 아래 "서버측 처리")에서 하므로 서버 화면이 그동안 멈추지 않는다. 클립보드 게시는 macOS·Linux 는 worker 에서, Windows 와 네이티브 Wayland 로 시작한 Linux 는 이벤트 루프에서 한다(아래 "스레드 제약"). 헤드리스 서버는 이미지를 디코딩하지 않고 저장까지 그 자리에서 끝낸다.
 - 스레드 제약: Windows 의 클립보드 소유 창은 호출 스레드마다 만드는 메시지 전용 창(`thread_local`)이다. 다른 프로그램이 `EmptyClipboard` 하면 소유 창에 `WM_DESTROYCLIPBOARD` 가 가는데, worker 스레드는 작업을 기다리며 막혀 창 메시지를 처리하지 않으므로 소유자가 되면 그 프로그램의 복사가 늦어지거나 멈출 수 있다. 그래서 Windows 는 worker 가 저장·디코딩만 하고, 게시는 완료를 받은 이벤트 루프(메시지를 처리하는 스레드)가 한다(`image_jobs::capture::PUBLISH_ON_EVENT_LOOP`). macOS 는 `objc2-app-kit` 이 `NSPasteboard` 를 main thread 전용으로 표시하지 않고, Linux X11 은 선택 소유를 별도 스레드가 맡으므로 worker 에서 게시한다. 네이티브 Wayland 로 시작한 Linux 는 선택 소유자가 이벤트 루프 스레드에만 있어([데이터 장치](../../design/systems/linux-display-backend.md#네이티브-wayland의-데이터-장치)) Windows 처럼 이벤트 루프가 게시한다. Windows 의 이벤트 루프 게시와 macOS 의 worker 게시는 실 기기에서 재지 않았다.
-- X11 은 한 요청에 담기는 크기(약 16 MiB)를 넘는 PNG 를 올리지 못해 경로만 올린다(`TextOnly`).
 
 ### 원격(mirror) 케이스 — 기존 attach 채널 확장 (신규 프로토콜 없음)
 
