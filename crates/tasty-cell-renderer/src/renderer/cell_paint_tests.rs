@@ -240,6 +240,7 @@ fn link_cell() -> CellPaint {
         bg: link_bg(),
         fg: link_ink(),
         underline: Some(link_line()),
+        program_ink: None,
     }
 }
 
@@ -290,6 +291,7 @@ fn a_cursor_cell_in_a_link_stays_a_cursor_cell_with_a_line_in_its_ink() {
             bg: cursor_bg(),
             fg: cursor_ink(),
             underline: Some(cursor_ink()),
+            program_ink: None,
         }
     );
     assert_eq!(
@@ -298,6 +300,7 @@ fn a_cursor_cell_in_a_link_stays_a_cursor_cell_with_a_line_in_its_ink() {
             bg: cell_ink(),
             fg: bed(),
             underline: Some(bed()),
+            program_ink: None,
         }
     );
 }
@@ -449,6 +452,7 @@ fn a_block_cursor_in_a_selected_match_takes_no_selection_fill() {
             bg: composite_over(sh.inactive_bg, cell_ink()),
             fg: bed(),
             underline: None,
+            program_ink: None,
         }
     );
     assert_eq!(
@@ -457,6 +461,7 @@ fn a_block_cursor_in_a_selected_match_takes_no_selection_fill() {
             bg: composite_over(sh.active_bg, cell_ink()),
             fg: selected_fg(),
             underline: None,
+            program_ink: None,
         }
     );
 }
@@ -522,6 +527,7 @@ fn a_cursor_cell_in_the_active_match_reads_the_selected_ink() {
             bg: composite_over(sh.active_bg, cursor_bg()),
             fg: selected_fg(),
             underline: None,
+            program_ink: None,
         }
     );
     assert_eq!(
@@ -535,6 +541,7 @@ fn a_cursor_cell_in_the_active_match_reads_the_selected_ink() {
             bg: composite_over(sh.active_bg, cell_ink()),
             fg: selected_fg(),
             underline: None,
+            program_ink: None,
         }
     );
     // 커서가 아닌 현재 매치 칸은 그대로 현재 매치 글자다.
@@ -555,6 +562,7 @@ fn a_vi_cursor_in_a_selected_match_covers_the_selection() {
             bg: composite_over(sh.inactive_bg, cursor_bg()),
             fg: cursor_ink(),
             underline: None,
+            program_ink: None,
         }
     );
     let active = (point(ACTIVE), cursor_bg(), cursor_ink());
@@ -564,6 +572,7 @@ fn a_vi_cursor_in_a_selected_match_covers_the_selection() {
             bg: composite_over(sh.active_bg, cursor_bg()),
             fg: selected_fg(),
             underline: None,
+            program_ink: None,
         }
     );
 }
@@ -665,4 +674,15 @@ fn the_cursor_shape_lands_on_its_cell_and_the_wide_right_half() {
     assert_eq!(cursor_paint_at(wide, 4, 1), Some(block));
     assert_eq!(cursor_paint_at(wide, 5, 1), None);
     assert_eq!(cursor_paint_at(None, 3, 1), None);
+}
+
+#[test]
+fn an_explicit_underline_color_survives_selection_and_dim_but_yields_to_a_block_cursor() {
+    let attrs = attrs_of("\x1b[2;4;58;2;255;0;0m");
+    let selected_paint = selected(&attrs, false, true);
+    assert_eq!(
+        selected_paint.program_ink.unwrap().as_array(),
+        [1.0, 0.0, 0.0, 1.0]
+    );
+    assert_eq!(selected(&attrs, true, true).program_ink, None);
 }

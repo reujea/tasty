@@ -216,11 +216,9 @@ impl CellRenderer {
         let bg_start = self.bg_instances.len() as u32;
         let glyph_start = self.glyph_instances.len() as u32;
         self.current_viewport_offset = [viewport.x.value(), viewport.y.value()];
-        // 프로그램 선(SGR 4, 9, 53)의 값은 아직 정하지 않아 긋지 않는다.
-        self.current_line_geometry = LineGeometry::new(
+        self.current_line_geometry = LineGeometry::for_grid(
             PhysicalPx(self.font_config.metrics.cell_height),
             PhysicalPx(self.font_config.metrics.baseline),
-            None,
         );
 
         // Rows, modes and cursor come from one content cut.

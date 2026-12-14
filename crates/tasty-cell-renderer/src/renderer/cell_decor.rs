@@ -27,7 +27,7 @@ pub(super) struct LineSpan {
     pub height: PhysicalPx,
 }
 
-/// 프로그램 선(SGR 4, 9, 53)의 기하. 밑줄 종류별 모양은 아직 나누지 않는다.
+/// 프로그램 선(SGR 4, 9, 53)의 기하. 밑줄 종류별 무늬는 격자 기준으로 셰이더에서 그린다.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct ProgramLines {
     pub underline: LineSpan,
@@ -43,6 +43,27 @@ pub(super) struct LineGeometry {
 }
 
 impl LineGeometry {
+    pub(super) fn for_grid(cell_height: PhysicalPx, baseline: PhysicalPx) -> Self {
+        let mut geometry = Self::new(cell_height, baseline, None);
+        let thickness = geometry.link_underline.height;
+        let b = cell_lines::row_under_baseline(baseline.value());
+        let strike = b.saturating_sub((b + 1) / 3 + thickness.value() as u32 / 2);
+        geometry.program = Some(ProgramLines {
+            underline: geometry.link_underline,
+            strikethrough: LineSpan {
+                top: PhysicalPx(
+                    (strike as f32).min((cell_height.value() - thickness.value()).max(0.0)),
+                ),
+                height: thickness,
+            },
+            overline: LineSpan {
+                top: PhysicalPx(0.0),
+                height: thickness,
+            },
+        });
+        geometry
+    }
+
     /// 링크 밑줄은 셀 높이와 격자 기준선에서 정한다. 프로그램 선은 호출자가 넘긴다.
     pub(super) fn new(
         cell_height: PhysicalPx,
@@ -105,7 +126,7 @@ impl CellLines {
 /// 칸의 속성과 칠에서 선 목록을 낸다. 글자가 없는 칸도 선을 긋는다.
 /// preedit가 덮는 칸은 긋지 않는다. 그 위에 preedit 바탕과 글자가 놓인다.
 /// 포인터 아래 링크의 밑줄은 프로그램 밑줄 자리를 대신한다. 색은 칠이 정한 링크 밑줄 색이다.
-/// 프로그램 선의 색은 칸의 최종 글자색이다.
+/// 프로그램 선은 최종 글자색을 따르며 밑줄에만 SGR 58을 적용한다.
 pub(super) fn lines_for_cell(
     attrs: &CellAttributes,
     paint: &CellPaint,
@@ -124,7 +145,11 @@ pub(super) fn lines_for_cell(
     } else if let Some(p) = program
         && attrs.underline() != Underline::None
     {
-        lines.push(LineLayer::UnderGlyph, p.underline, paint.fg);
+        lines.push(
+            LineLayer::UnderGlyph,
+            p.underline,
+            paint.program_ink.unwrap_or(paint.fg),
+        );
     }
     if let Some(p) = program {
         if attrs.strikethrough() {
@@ -184,7 +209,15 @@ pub(super) fn fill_cell(
                 pos: [col as f32, place.row as f32],
                 viewport_offset,
                 bg_color: line.color,
-                line: [line.span.top.value(), line.span.height.value()],
+                line: [
+                    line.span.top.value(),
+                    line.span.height.value(),
+                    (if paint.underline.is_some() {
+                        Underline::Single
+                    } else {
+                        attrs.underline()
+                    }) as u8 as f32,
+                ],
             });
         }
     }

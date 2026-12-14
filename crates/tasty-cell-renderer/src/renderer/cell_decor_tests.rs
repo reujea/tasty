@@ -52,7 +52,7 @@ fn no_overlays() -> CellOverlays<'static> {
         preedit: None,
     }
 }
-/// 시험 전용 치수를 넣은 기하. `program`이 거짓이면 제품처럼 값이 없다.
+/// 시험 전용 치수를 넣은 기하. `program`이 거짓이면 선을 끈다.
 fn geometry(program: bool) -> LineGeometry {
     LineGeometry::new(
         PhysicalPx(14.0),
@@ -539,4 +539,20 @@ fn a_hidden_cell_text_stays_searchable() {
         .expect("search");
     let cols: Vec<_> = found.iter().map(|m| (m.col_start, m.col_end)).collect();
     assert_eq!(cols, vec![(1, 7)]);
+}
+
+#[test]
+fn grid_lines_use_the_scaled_cell_and_baseline() {
+    for (height, baseline, t, under, strike) in [(14., 11., 1., 12., 7.), (28., 22., 2., 24., 14.)]
+    {
+        let p = LineGeometry::for_grid(PhysicalPx(height), PhysicalPx(baseline))
+            .program
+            .unwrap();
+        assert_eq!(p.underline.top.value(), under);
+        assert_eq!(p.strikethrough.top.value(), strike);
+        assert_eq!(p.overline.top.value(), 0.);
+        for span in [p.underline, p.strikethrough, p.overline] {
+            assert_eq!(span.height.value(), t);
+        }
+    }
 }

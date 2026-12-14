@@ -10,12 +10,14 @@ struct BgInstance {
     @location(0) pos: vec2<f32>,
     @location(1) viewport_offset: vec2<f32>,
     @location(2) bg_color: vec4<f32>,
-    @location(3) line: vec2<f32>,
+    @location(3) line: vec3<f32>,
 };
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) color: vec4<f32>,
+    @location(1) pattern: vec2<f32>,
+    @location(2) @interpolate(flat) style: f32,
 };
 
 @vertex
@@ -27,8 +29,12 @@ fn vs_main(@builtin(vertex_index) vi: u32, instance: BgInstance) -> VertexOutput
 
     let p = quad_pos[vi];
     var in_cell = p * uniforms.cell_size;
+    let style = instance.line.z;
+    let thickness = max(1.0, instance.line.y);
+    let rows = select(1.0, 3.0, style == 2.0 || style == 3.0);
     if instance.line.y > 0.0 {
-        in_cell.y = instance.line.x + p.y * instance.line.y;
+        let h = min(rows * thickness, uniforms.cell_size.y);
+        in_cell.y = min(instance.line.x, uniforms.cell_size.y - h) + p.y * h;
     }
     let pixel_pos = instance.pos * uniforms.cell_size + in_cell + instance.viewport_offset;
     let ndc = pixel_pos / uniforms.viewport_size * 2.0 - 1.0;
@@ -36,11 +42,23 @@ fn vs_main(@builtin(vertex_index) vi: u32, instance: BgInstance) -> VertexOutput
     var out: VertexOutput;
     out.position = vec4(ndc.x, -ndc.y, 0.0, 1.0);
     out.color = instance.bg_color;
+    // Phase starts at the grid edge, including across wide characters and blank cells.
+    out.pattern = vec2((instance.pos.x * uniforms.cell_size.x + in_cell.x) / thickness, p.y * rows);
+    out.style = style;
     return out;
 }
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let x = in.pattern.x;
+    let y = in.pattern.y;
+    if in.style == 2.0 && y >= 1.0 && y < 2.0 { discard; }
+    if in.style == 3.0 {
+        let center = 1.5 + sin(x * 0.7853981634);
+        if y < center - 0.5 || y >= center + 0.5 { discard; }
+    }
+    if in.style == 4.0 && x % 2.0 >= 1.0 { discard; }
+    if in.style == 5.0 && x % 5.0 >= 3.0 { discard; }
     return in.color;
 }
 "#;

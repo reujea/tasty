@@ -63,7 +63,11 @@ pub(crate) fn reads_default_ink(attrs: &CellAttributes) -> bool {
     attrs.foreground() == ColorAttribute::Default && !attrs.reverse()
 }
 
-fn color_attr_to_rgba(attr: &ColorAttribute, default: GpuRgba, ansi: &[GpuRgb; 16]) -> GpuRgba {
+pub(crate) fn color_attr_to_rgba(
+    attr: &ColorAttribute,
+    default: GpuRgba,
+    ansi: &[GpuRgb; 16],
+) -> GpuRgba {
     match attr {
         ColorAttribute::Default => default,
         ColorAttribute::PaletteIndex(idx) => {

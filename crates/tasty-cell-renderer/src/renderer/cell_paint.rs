@@ -29,6 +29,7 @@ pub(super) struct CellPaint {
     pub bg: GpuRgba,
     pub fg: GpuRgba,
     pub underline: Option<GpuRgba>,
+    pub program_ink: Option<GpuRgba>,
 }
 
 /// 셀 색 위에 커서, 선택, vi 커서, 링크, 매치 순서로 칠한다.
@@ -85,6 +86,7 @@ pub(super) fn paint_cell(
             bg: composite_over(link.bg, bg),
             fg: link.fg,
             underline: Some(link.underline),
+            program_ink: None,
         };
     }
     if let (Some(search), Some(kind)) = (overlays.search, match_kind) {
@@ -95,6 +97,19 @@ pub(super) fn paint_cell(
         bg,
         fg,
         underline: link.map(|_| fg),
+        program_ink: if attrs.underline() != termwiz::cell::Underline::None
+            && !cursor_cell
+            && match_kind != Some(super::search_paint::MatchKind::Active)
+            && attrs.underline_color() != termwiz::color::ColorAttribute::Default
+        {
+            Some(crate::cell_palette::color_attr_to_rgba(
+                &attrs.underline_color(),
+                fg,
+                ansi,
+            ))
+        } else {
+            None
+        },
     }
 }
 

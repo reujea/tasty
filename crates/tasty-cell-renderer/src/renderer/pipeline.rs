@@ -153,7 +153,7 @@ impl CellRenderer {
                         wgpu::VertexAttribute {
                             offset: 32,
                             shader_location: 3,
-                            format: wgpu::VertexFormat::Float32x2,
+                            format: wgpu::VertexFormat::Float32x3,
                         },
                     ],
                 }],
