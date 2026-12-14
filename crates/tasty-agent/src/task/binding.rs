@@ -45,6 +45,36 @@ pub enum InputBinding {
         source: JobSource,
         convert: Option<Conversion>,
     },
+    /// 이 task 가 속한 workflow 실행의 입력 하나. 값은 제출 때 정해져 실행 내내 같다.
+    FromInput {
+        source: InputSource,
+        convert: Option<Conversion>,
+    },
+}
+
+/// `from_input` 이 읽는 workflow 입력. `pointer` 는 그 입력 값 안의 위치이고 빈 문자열은 값 전체다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InputSource {
+    pub from_input: String,
+    #[serde(default)]
+    pub pointer: String,
+}
+
+impl InputSource {
+    /// 입력 전체(object) 안에서 이 source 가 가리키는 위치.
+    fn pointer_in_inputs(&self) -> String {
+        format!("/{}{}", escape(&self.from_input), self.pointer)
+    }
+}
+
+/// workflow 실행에 속한 task 의 타입 문맥.
+#[derive(Clone, Copy)]
+pub struct RunTypes<'a> {
+    /// 이 job 의 `needs` 에 있는 job 의 결과 문서 타입.
+    pub jobs: &'a JobDocTypes,
+    /// workflow 입력의 타입(object). 필드가 입력 이름이다.
+    pub inputs: &'a TypeSchema,
 }
 
 /// `from_job` 이 읽는 결과 문서 위치. `pointer` 는 RFC 6901 JSON Pointer 이며 빈 문자열은 문서 전체다.
@@ -127,7 +157,9 @@ impl InputBinding {
     /// 이 binding 이 읽는 source 전체.
     pub fn sources(&self) -> &[BindingSource] {
         match self {
-            InputBinding::Literal(_) | InputBinding::FromJob { .. } => &[],
+            InputBinding::Literal(_)
+            | InputBinding::FromJob { .. }
+            | InputBinding::FromInput { .. } => &[],
             InputBinding::FromTask { source, .. } => std::slice::from_ref(source),
             InputBinding::OneOf { sources, .. } => sources,
         }
@@ -146,7 +178,8 @@ impl InputBinding {
             InputBinding::Literal(_) => None,
             InputBinding::FromTask { convert, .. }
             | InputBinding::OneOf { convert, .. }
-            | InputBinding::FromJob { convert, .. } => *convert,
+            | InputBinding::FromJob { convert, .. }
+            | InputBinding::FromInput { convert, .. } => *convert,
         }
     }
 }
@@ -189,6 +222,21 @@ impl Serialize for InputBinding {
             InputBinding::FromJob { source, convert } => {
                 m.insert("from_job".into(), Value::String(source.from_job.clone()));
                 m.insert("pointer".into(), Value::String(source.pointer.clone()));
+                if let Some(c) = convert {
+                    m.insert(
+                        "convert".into(),
+                        serde_json::to_value(c).map_err(serde::ser::Error::custom)?,
+                    );
+                }
+            }
+            InputBinding::FromInput { source, convert } => {
+                m.insert(
+                    "from_input".into(),
+                    Value::String(source.from_input.clone()),
+                );
+                if !source.pointer.is_empty() {
+                    m.insert("pointer".into(), Value::String(source.pointer.clone()));
+                }
                 if let Some(c) = convert {
                     m.insert(
                         "convert".into(),
@@ -243,9 +291,23 @@ impl<'de> Deserialize<'de> for InputBinding {
                 source: JobSource { from_job, pointer },
                 convert,
             }
+        } else if let Some(v) = m.remove("from_input") {
+            let Value::String(from_input) = v else {
+                return Err(D::Error::custom(
+                    "'from_input' must be a workflow input name",
+                ));
+            };
+            let pointer = take_pointer::<D>(&mut m)?;
+            InputBinding::FromInput {
+                source: InputSource {
+                    from_input,
+                    pointer,
+                },
+                convert,
+            }
         } else {
             return Err(D::Error::custom(
-                "binding needs one of 'literal', 'from_task', 'from_job' or 'one_of'",
+                "binding needs one of 'literal', 'from_task', 'from_job', 'from_input' or 'one_of'",
             ));
         };
         if let Some(k) = m.keys().next() {
@@ -497,7 +559,7 @@ pub fn check_inputs<'a>(
     command: &TaskCommand,
     at: &str,
     lookup: &impl Fn(&TaskId) -> Option<&'a Task>,
-    jobs: Option<&JobDocTypes>,
+    run: Option<RunTypes<'_>>,
 ) -> Result<(), TaskFailure> {
     let defs = contract.defs();
     let input = contract.input_schema();
@@ -532,7 +594,7 @@ pub fn check_inputs<'a>(
             for (name, field) in fields {
                 let loc = format!("{at}/bindings/{}", escape(name));
                 match contract.bindings.get(name) {
-                    Some(b) => check_binding(task_id, &defs, field, b, &loc, lookup, jobs)?,
+                    Some(b) => check_binding(task_id, &defs, field, b, &loc, lookup, run)?,
                     None if field.optional || field.default.is_some() => {}
                     None => {
                         return Err(input_failure(
@@ -568,9 +630,10 @@ fn check_binding<'a>(
     binding: &InputBinding,
     loc: &str,
     lookup: &impl Fn(&TaskId) -> Option<&'a Task>,
-    jobs: Option<&JobDocTypes>,
+    run: Option<RunTypes<'_>>,
 ) -> Result<(), TaskFailure> {
     let target = &field.schema;
+    let jobs = run.map(|r| r.jobs);
     let field_may_be_absent = field.optional || field.default.is_some();
     match binding {
         InputBinding::Literal(v) => defs.validate(target, v).map(|_| ()).map_err(|mut e| {
@@ -606,6 +669,49 @@ fn check_binding<'a>(
                 describe: format!(
                     "task {task_id}: input from job {} at '{}'",
                     source.from_job, source.pointer
+                ),
+            };
+            check_typed_source(
+                task_id,
+                defs,
+                target,
+                field_may_be_absent,
+                source_at,
+                *convert,
+                loc,
+            )
+        }
+        InputBinding::FromInput { source, convert } => {
+            let Some(run) = run else {
+                return Err(input_failure(
+                    format!(
+                        "task {task_id}: from_input {} can only be read by a task in a workflow job",
+                        source.from_input
+                    ),
+                    format!("{loc}/from_input"),
+                ));
+            };
+            let declared = matches!(
+                defs.resolve(run.inputs).map(|r| r.kind.clone()),
+                Ok(TypeKind::Object { fields }) if fields.contains_key(&source.from_input)
+            );
+            if !declared {
+                return Err(input_failure(
+                    format!(
+                        "task {task_id}: the workflow declares no input '{}'",
+                        source.from_input
+                    ),
+                    format!("{loc}/from_input"),
+                ));
+            }
+            let pointer = source.pointer_in_inputs();
+            let source_at = SourceAt {
+                defs,
+                schema: run.inputs,
+                pointer: &pointer,
+                describe: format!(
+                    "task {task_id}: workflow input {} at '{}'",
+                    source.from_input, source.pointer
                 ),
             };
             check_typed_source(
@@ -799,11 +905,19 @@ pub fn resolve_inputs(
     now_ms: u64,
     lookup: &impl Fn(&TaskId) -> Option<Task>,
 ) -> InputSnapshot {
-    resolve_inputs_with_jobs(task, contract, base_params, now_ms, lookup, &|_| None)
+    resolve_inputs_with_jobs(
+        task,
+        contract,
+        base_params,
+        now_ms,
+        lookup,
+        &|_| None,
+        &|| None,
+    )
 }
 
-/// [`resolve_inputs`] 에 job 결과 문서 조회를 더한 해석. `jobs` 는 job id 로 같은 실행의 결과
-/// 문서를 찾는다.
+/// [`resolve_inputs`] 에 workflow 실행의 값을 더한 해석. `jobs` 는 job id 로 같은 실행의 결과
+/// 문서를 찾고, `inputs` 는 그 실행의 입력 값 전체(object)를 준다.
 pub fn resolve_inputs_with_jobs(
     task: &Task,
     contract: &TaskContract,
@@ -811,9 +925,10 @@ pub fn resolve_inputs_with_jobs(
     now_ms: u64,
     lookup: &impl Fn(&TaskId) -> Option<Task>,
     jobs: &impl Fn(&str) -> Option<Value>,
+    inputs: &impl Fn() -> Option<Value>,
 ) -> InputSnapshot {
     let mut pins = Vec::new();
-    match resolve_value(task, contract, &mut pins, lookup, jobs).and_then(|value| {
+    match resolve_value(task, contract, &mut pins, lookup, jobs, inputs).and_then(|value| {
         let execution = resolve_execution(task, contract, &value, base_params)?;
         Ok((value, execution))
     }) {
@@ -857,6 +972,7 @@ fn resolve_value(
     pins: &mut Vec<SourcePin>,
     lookup: &impl Fn(&TaskId) -> Option<Task>,
     jobs: &impl Fn(&str) -> Option<Value>,
+    inputs: &impl Fn() -> Option<Value>,
 ) -> Result<TypedValue, TaskFailure> {
     let defs = contract.defs();
     let input = contract.input_schema();
@@ -960,6 +1076,27 @@ fn resolve_value(
                             format!(
                                 "result document of job {} has nothing at '{}'",
                                 source.from_job, source.pointer
+                            ),
+                            loc.clone(),
+                        ));
+                    }
+                }
+            }
+            InputBinding::FromInput { source, .. } => {
+                let all = inputs().ok_or_else(|| {
+                    fail(
+                        "the workflow run has no recorded inputs".into(),
+                        loc.clone(),
+                    )
+                })?;
+                match value_at(&all, &source.pointer_in_inputs()) {
+                    None if field.optional || field.default.is_some() => None,
+                    Some(value) => Some(value.clone()),
+                    None => {
+                        return Err(fail(
+                            format!(
+                                "workflow input {} has nothing at '{}'",
+                                source.from_input, source.pointer
                             ),
                             loc.clone(),
                         ));

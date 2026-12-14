@@ -6609,6 +6609,12 @@ help = "Workflow JSON file, or `-` to read standard input"
 [cli.help._root.agent.workflow-submit.arg.request_key]
 help = "Request key sent with the submission. Sending the same key again returns the first answer instead of a second run, and the run keeps the key so `workflow-list --request-key` finds it later. Omitted = a new key for this call"
 
+[cli.help._root.agent.workflow-submit.arg.inputs]
+help = "A workflow input as `NAME=VALUE`; the value is sent as a string. Repeat for more inputs. The workflow declares its inputs under `inputs` and tasks read them with a `from_input` binding"
+
+[cli.help._root.agent.workflow-submit.arg.json_inputs]
+help = "A workflow input as `NAME=JSON`, for values that are not strings (numbers, booleans, lists, objects). Repeat for more inputs"
+
 [cli.help._root.agent.workflow-delete]
 about = "Delete a finished workflow run as a whole: its tasks, job records and run record. Tasks of a run cannot be deleted one by one"
 

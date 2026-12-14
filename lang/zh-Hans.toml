@@ -6742,6 +6742,12 @@ help = "工作流 JSON 文件，或用 `-` 从标准输入读取"
 [cli.help._root.agent.workflow-submit.arg.request_key]
 help = "随提交发送的请求键。用同一个键再次发送会返回第一次的应答而不是创建第二个运行；运行会保留该键，之后可用 `workflow-list --request-key` 找到。省略 = 为本次调用生成新键"
 
+[cli.help._root.agent.workflow-submit.arg.inputs]
+help = "以 `NAME=VALUE` 形式给出一个工作流输入，值按字符串发送。有多个输入时重复该选项。工作流在 `inputs` 中声明输入，任务用 `from_input` binding 读取"
+
+[cli.help._root.agent.workflow-submit.arg.json_inputs]
+help = "以 `NAME=JSON` 形式给出一个工作流输入，用于非字符串的值（数字、布尔值、列表、对象）。有多个输入时重复该选项"
+
 [cli.help._root.agent.workflow-delete]
 about = "整体删除一个已结束的工作流运行：其任务、job 记录和运行记录。属于该工作流运行的任务不能逐个删除"
 

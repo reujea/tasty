@@ -109,8 +109,12 @@ pub(super) fn agent_command_to_method_params(
             ("agent.workflow_list", p)
         }
         WorkflowSubmit {
-            workspace_id, file, ..
-        } => build_workflow_submit_params(*workspace_id, file),
+            workspace_id,
+            file,
+            inputs,
+            json_inputs,
+            ..
+        } => build_workflow_submit_params(*workspace_id, file, inputs, json_inputs),
         WorkflowDelete {
             workspace_id,
             run_id,
@@ -589,6 +593,8 @@ fn put_cli_warnings(p: &mut serde_json::Value, warnings: Vec<String>) {
 fn build_workflow_submit_params(
     workspace_id: u32,
     file: &str,
+    inputs: &[(String, String)],
+    json_inputs: &[(String, serde_json::Value)],
 ) -> (&'static str, serde_json::Value) {
     let text = if file == "-" {
         let mut buf = String::new();
@@ -622,6 +628,17 @@ fn build_workflow_submit_params(
         }
     }
     let mut p = serde_json::json!({ "workspace_id": workspace_id, "workflow": workflow });
+    // 같은 이름을 둘 다 주면 뒤에 넣는 JSON 값이 남는다.
+    let mut values = serde_json::Map::new();
+    for (name, value) in inputs {
+        values.insert(name.clone(), serde_json::Value::from(value.as_str()));
+    }
+    for (name, value) in json_inputs {
+        values.insert(name.clone(), value.clone());
+    }
+    if !values.is_empty() {
+        p["inputs"] = serde_json::Value::Object(values);
+    }
     put_caller_surface(&mut p);
     put_cli_warnings(&mut p, warnings);
     ("agent.workflow_submit", p)

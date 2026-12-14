@@ -6521,6 +6521,12 @@ help = "ワークフロー JSON ファイル。`-` なら標準入力から読�
 [cli.help._root.agent.workflow-submit.arg.request_key]
 help = "提出に付けて送るリクエストキー。同じキーで再送すると 2 つ目の実行を作らず最初の応答を返し、実行がキーを残すので後で `workflow-list --request-key` で見つけられる。省略するとこの呼び出し用の新しいキー"
 
+[cli.help._root.agent.workflow-submit.arg.inputs]
+help = "ワークフロー入力を `NAME=VALUE` で渡す。値は文字列として送る。入力が複数あるときはオプションを繰り返す。ワークフローは `inputs` に入力を宣言し、タスクは `from_input` binding で読む"
+
+[cli.help._root.agent.workflow-submit.arg.json_inputs]
+help = "ワークフロー入力を `NAME=JSON` で渡す。文字列以外の値（数値、真偽値、リスト、オブジェクト）に使う。入力が複数あるときはオプションを繰り返す"
+
 [cli.help._root.agent.workflow-delete]
 about = "終わったワークフロー実行をまとめて削除します（task、job 記録、実行記録）。実行の task は 1 つずつ削除できません"
 

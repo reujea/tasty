@@ -85,6 +85,7 @@ fn run_view(jobs: Vec<JobView>) -> RunView {
         finished_at: None,
         durability: Default::default(),
         request_key: None,
+        inputs: Default::default(),
         job_state_counts: Default::default(),
         jobs,
     }

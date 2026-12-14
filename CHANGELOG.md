@@ -24,6 +24,8 @@
 - Windows에서 스크린샷을 저장하기 전에 영역을 선택할 수 있다. 캡처를 취소하면 클립보드를 그대로 두고 취소 알림을 표시한다.
 - 플러그인이 화면을 만들거나 복원할 때 키 포커스 상태를 받을 수 있다.
 - 터미널이 프로그램에서 지정한 다섯 가지 밑줄과 밑줄 색, 취소선, 윗줄을 표시한다.
+- **workflow 에 입력을 선언하고 실행할 때 값을 준다.** workflow 정의의 `inputs` 에 이름과 타입(기본값 포함)을 적고, task 는 binding `{"from_input": "<이름>"}` 으로 읽는다. 값은 `agent.workflow_submit` 의 `inputs` 로 주며 CLI 는 `tasty agent workflow-submit --input NAME=VALUE`(문자열)와 `--input-json NAME=JSON` 을 받는다. 값은 제출 때 타입으로 검증하고 실행 기록과 `workflow_get` 의 `run.inputs` 에 남는다.
+
 - **agent task 가 쓴 세션을 값으로 넘긴다.** binding 과 job `result` 의 원본에 `"read": "session"` 을 주면 그 agent task 가 쓴 세션이 `{provider, surface_id}` 값으로 온다. agent task 의 `session` 에 `{"kind": "from_input", "pointer": "<입력 안의 위치>"}` 를 쓰면 입력으로 받은 세션에 지시를 보낸다. 다른 job 의 세션은 결과 문서를 거쳐 `from_job` 으로 받는다. 값은 Tasty 가 그 task 에 연결한 세션 하나다.
 
 ### Changed

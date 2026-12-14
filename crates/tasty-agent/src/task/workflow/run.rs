@@ -47,9 +47,16 @@ pub struct WorkflowSpec {
     pub name: Option<String>,
     #[serde(default)]
     pub types: BTreeMap<String, TypeSchema>,
+    /// 실행할 때 값을 받는 입력. 이름 → object 필드 선언(`type`·`optional`·`default`). task 는
+    /// `from_input` binding 으로 읽는다.
+    #[serde(default)]
+    pub inputs: serde_json::Map<String, Value>,
     pub jobs: Vec<JobSpec>,
     #[serde(default)]
     pub durability: GraphDurability,
+    /// 이 실행에 준 입력 값(이름 → 값). 본문으로는 받지 않고 호스트가 제출 요청의 `inputs` 로 채운다.
+    #[serde(skip)]
+    pub input_values: Option<Value>,
     /// 제출한 surface. 본문으로는 받지 않고 호스트가 채운다.
     #[serde(skip)]
     pub created_by_surface: Option<u32>,

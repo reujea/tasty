@@ -36,6 +36,7 @@ pub fn handle_workflow_submit(
     };
     spec.created_by_surface = crate::adapters::ipc::handler::caller_surface_id(params);
     spec.request_key = request.idempotency_key.clone();
+    spec.input_values = params.get("inputs").cloned();
     let scope = engine.task_scope.clone();
     reply_task(
         core,

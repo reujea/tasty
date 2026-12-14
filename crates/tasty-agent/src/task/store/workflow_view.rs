@@ -26,6 +26,9 @@ pub struct RunView {
     pub finished_at: Option<u64>,
     pub durability: GraphDurability,
     pub request_key: Option<String>,
+    /// 제출 때 검증한 workflow 입력 값. 입력 선언이 없으면 싣지 않는다.
+    #[serde(skip_serializing_if = "Value::is_null")]
+    pub inputs: Value,
     /// job 상태별 job 수. 상태 여섯을 모두 싣는다. 실행 집계는 task 수가 아니라 이것이다.
     pub job_state_counts: BTreeMap<&'static str, usize>,
     pub jobs: Vec<JobView>,
@@ -190,6 +193,7 @@ impl TaskStore<'_> {
             finished_at: head.finished_at,
             durability: head.durability,
             request_key: head.request_key,
+            inputs: head.inputs,
             jobs,
         };
         Ok(view)

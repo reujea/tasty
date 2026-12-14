@@ -137,6 +137,8 @@ pub(crate) struct JobMember<'s> {
     pub job_id: &'s str,
     /// 이 job 의 `needs` 에 있는 job 의 결과 문서 타입.
     pub jobs: &'s super::super::binding::JobDocTypes,
+    /// workflow 입력의 타입(object).
+    pub inputs: &'s super::super::types::TypeSchema,
 }
 
 impl TaskStore<'_> {
@@ -456,8 +458,19 @@ impl TaskStore<'_> {
             if let Err(message) = record_limit::check(t, "the definition", self.record_limit()) {
                 return Err(graph_error(message, at));
             }
-            contract::check_task_in(t, &at, lookup, scope.member.as_ref().map(|m| m.jobs))
-                .map_err(|f| AgentError::TypeContract(Box::new(f)))?;
+            contract::check_task_in(
+                t,
+                &at,
+                lookup,
+                scope
+                    .member
+                    .as_ref()
+                    .map(|m| super::super::binding::RunTypes {
+                        jobs: m.jobs,
+                        inputs: m.inputs,
+                    }),
+            )
+            .map_err(|f| AgentError::TypeContract(Box::new(f)))?;
             route::check_transitions(t, &at, &planned, &lookup)
                 .map_err(|f| AgentError::TypeContract(Box::new(f)))?;
         }

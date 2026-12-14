@@ -71,3 +71,58 @@ fn workflow_delete_and_list_by_request_key_map_to_ipc() {
     assert_eq!(r.method, "agent.workflow_list");
     assert_eq!(r.params["request_key"], "k");
 }
+
+/// `--input` 은 문자열로, `--input-json` 은 JSON 값으로 요청의 `inputs` 에 실린다. 숫자처럼 보이는
+/// `--input` 값도 문자열로 남는다(커밋 id 가 숫자로 바뀌지 않는다).
+#[test]
+fn workflow_submit_sends_inputs_as_strings_and_json_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("run.json");
+    std::fs::write(
+        &path,
+        r#"{"contract_version":2,"jobs":[{"id":"a","graph":{"tasks":[
+            {"id":"r","command":{"kind":"run","command":["true"]}}]}}]}"#,
+    )
+    .unwrap();
+    let file = path.to_str().unwrap();
+    let r = req(&[
+        "tasty",
+        "agent",
+        "workflow-submit",
+        "--workspace",
+        "3",
+        file,
+        "--input",
+        "sha=1234567",
+        "--input",
+        "note=a=b",
+        "--input-json",
+        "jobs=4",
+    ]);
+    assert_eq!(
+        r.params["inputs"],
+        serde_json::json!({"sha": "1234567", "note": "a=b", "jobs": 4})
+    );
+    let plain = req(&[
+        "tasty",
+        "agent",
+        "workflow-submit",
+        "--workspace",
+        "3",
+        file,
+    ]);
+    assert!(plain.params.get("inputs").is_none());
+    assert!(
+        Cli::try_parse_from([
+            "tasty",
+            "agent",
+            "workflow-submit",
+            "--workspace",
+            "3",
+            file,
+            "--input",
+            "novalue"
+        ])
+        .is_err()
+    );
+}

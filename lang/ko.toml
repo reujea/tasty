@@ -6521,6 +6521,12 @@ help = "워크플로 JSON 파일. `-` 이면 표준 입력에서 읽는다"
 [cli.help._root.agent.workflow-submit.arg.request_key]
 help = "제출에 실어 보낼 요청 키. 같은 키로 다시 보내면 두 번째 실행을 만들지 않고 첫 응답을 돌려주며, 실행이 키를 남겨 나중에 `workflow-list --request-key` 로 찾는다. 생략하면 이 호출의 새 키"
 
+[cli.help._root.agent.workflow-submit.arg.inputs]
+help = "워크플로 입력 하나를 `NAME=VALUE` 로 준다. 값은 문자열로 보낸다. 입력이 여럿이면 옵션을 반복한다. 워크플로는 `inputs` 에 입력을 선언하고 작업은 `from_input` binding 으로 읽는다"
+
+[cli.help._root.agent.workflow-submit.arg.json_inputs]
+help = "워크플로 입력 하나를 `NAME=JSON` 으로 준다. 문자열이 아닌 값(숫자, 불리언, 목록, 객체)에 쓴다. 입력이 여럿이면 옵션을 반복한다"
+
 [cli.help._root.agent.workflow-delete]
 about = "끝난 워크플로 실행을 통째로 지웁니다(task, job 기록, 실행 기록). 실행의 task 는 하나씩 지울 수 없습니다"
 

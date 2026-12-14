@@ -212,6 +212,7 @@ fn resolve_decide(store: &TaskStore, run: &str) -> binding::InputSnapshot {
         20,
         &lookup,
         &jobs,
+        &|| None,
     )
 }
 
@@ -287,4 +288,108 @@ fn an_optional_input_reading_under_a_missing_output_takes_its_default() {
     let input = snap.value.to_internal();
     assert_eq!(input["a_verdict"], json!("pass"));
     assert_eq!(input["b_verdict"], json!("none"));
+}
+
+/// 입력을 선언하고 `from_input` 으로 읽는 workflow.
+fn with_inputs() -> Value {
+    json!({"contract_version": 2,
+        "inputs": {"sha": {"type": "string"},
+                   "repo": {"type": "string", "default": "origin"},
+                   "jobs": {"type": "int64", "optional": true}},
+        "jobs": [{"id": "check", "graph": {"tasks": [{
+            "id": "decide", "command": custom(),
+            "input_schema": {"type": "object", "fields": {
+                "sha": {"type": "string"}, "repo": {"type": "string"},
+                "jobs": {"type": "int64", "optional": true}}},
+            "bindings": {"sha": {"from_input": "sha"}, "repo": {"from_input": "repo"},
+                         "jobs": {"from_input": "jobs"}},
+            "input_mapping": {"params": {"/sha": "/sha"}}}]}}]})
+}
+
+fn plan_with(store: &TaskStore, spec: Value, values: Option<Value>) -> crate::Result<WorkflowPlan> {
+    let mut spec: WorkflowSpec = serde_json::from_value(spec).expect("spec");
+    spec.input_values = values;
+    store.plan_workflow(WS, spec, 1)
+}
+
+fn location(e: crate::AgentError) -> String {
+    match e {
+        crate::AgentError::TypeContract(f) => f.location.unwrap_or_default(),
+        other => panic!("{other}"),
+    }
+}
+
+/// 제출 때 준 값이 task 입력까지 간다. 기본값이 채워지고 빠져도 되는 입력은 비어 있다. 해석이
+/// 실행의 값을 읽지 않고 고정 값을 쓰면 `sha` 가 달라져 잡힌다.
+#[test]
+fn a_workflow_input_reaches_the_task_that_binds_it() {
+    let mut mem = MemoryStore::open_in_memory().unwrap();
+    let seq = AtomicU64::new(0);
+    let mut store = TaskStore::new(&mut mem, "_host", &seq);
+    let plan = plan_with(&store, with_inputs(), Some(json!({"sha": "1234567"}))).expect("plan");
+    assert_eq!(plan.inputs, json!({"sha": "1234567", "repo": "origin"}));
+    store.submit_workflow(&plan).expect("submit");
+    store
+        .judge_workflow_run(WS, &plan.run_id, 2)
+        .expect("judge");
+    let run = plan.run_id.clone();
+    let decide = store.get(WS, &"decide".to_string()).unwrap().unwrap();
+    let lookup = |id: &TaskId| store.get(WS, id).ok().flatten();
+    let snapshot = resolve_inputs_with_jobs(
+        &decide,
+        decide.contract.as_ref().unwrap(),
+        None,
+        20,
+        &lookup,
+        &|_| None,
+        &|| store.workflow_run_inputs(WS, &run),
+    );
+    assert!(snapshot.failure.is_none(), "{:?}", snapshot.failure);
+    assert_eq!(
+        snapshot.value.to_internal(),
+        json!({"sha": "1234567", "repo": "origin"})
+    );
+    let (_, _, view) = store.workflow_run_view(WS, &run, 3).unwrap().unwrap();
+    assert_eq!(view.inputs, json!({"sha": "1234567", "repo": "origin"}));
+}
+
+/// 값이 선언과 어긋나면 제출을 거절한다: 빠진 필수 입력, 타입이 다른 값, 선언하지 않은 이름,
+/// 선언 없는 workflow 에 준 값, 선언하지 않은 입력을 읽는 binding.
+#[test]
+fn input_values_and_bindings_that_do_not_match_the_declaration_are_refused() {
+    let mut mem = MemoryStore::open_in_memory().unwrap();
+    let seq = AtomicU64::new(0);
+    let store = TaskStore::new(&mut mem, "_host", &seq);
+    for values in [
+        None,
+        Some(json!({"sha": 7})),
+        Some(json!({"sha": "a", "extra": 1})),
+    ] {
+        let e = plan_with(&store, with_inputs(), values.clone()).unwrap_err();
+        assert!(location(e).starts_with("/inputs"), "{values:?}");
+    }
+    let no_decl = json!({"contract_version": 2, "jobs": [{"id": "a", "graph": {"tasks": [
+        {"id": "t", "command": custom()}]}}]});
+    let e = plan_with(&store, no_decl, Some(json!({"sha": "a"}))).unwrap_err();
+    assert_eq!(location(e), "/inputs");
+    let mut unknown = with_inputs();
+    unknown["jobs"][0]["graph"]["tasks"][0]["bindings"]["sha"] = json!({"from_input": "branch"});
+    let e = plan_with(&store, unknown, Some(json!({"sha": "a"}))).unwrap_err();
+    assert!(location(e).ends_with("/bindings/sha/from_input"));
+}
+
+/// workflow 밖의 task 는 `from_input` 을 쓸 수 없다.
+#[test]
+fn a_task_outside_a_workflow_cannot_read_a_workflow_input() {
+    let mut mem = MemoryStore::open_in_memory().unwrap();
+    let seq = AtomicU64::new(0);
+    let store = TaskStore::new(&mut mem, "_host", &seq);
+    let graph = json!({"contract_version": 2, "tasks": [{
+        "id": "t", "command": custom(),
+        "input_schema": {"type": "object", "fields": {"sha": {"type": "string"}}},
+        "bindings": {"sha": {"from_input": "sha"}},
+        "input_mapping": {"params": {"/sha": "/sha"}}}]});
+    let spec = serde_json::from_value(graph).expect("graph spec");
+    let e = store.plan_graph(WS, spec, 1).unwrap_err();
+    assert!(location(e).ends_with("/bindings/sha/from_input"));
 }

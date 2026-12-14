@@ -37,6 +37,9 @@ pub struct RunHead {
     pub durability: GraphDurability,
     /// 제출 요청의 멱등 키. 응답을 잃은 호출자가 실행을 찾는 데 쓴다.
     pub request_key: Option<String>,
+    /// 제출 때 검증한 workflow 입력 값(기본값 적용). 입력 선언이 없으면 싣지 않는다.
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    pub inputs: serde_json::Value,
     pub state: RunState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_at: Option<u64>,

@@ -202,6 +202,15 @@ pub enum AgentCommands {
         /// a new key for this call.
         #[arg(long)]
         request_key: Option<String>,
+        /// A workflow input as `NAME=VALUE`; the value is sent as a string.
+        /// Repeat for more inputs. The workflow declares its inputs under
+        /// `inputs` and tasks read them with a `from_input` binding.
+        #[arg(long = "input", value_name = "NAME=VALUE", value_parser = parse_text_input)]
+        inputs: Vec<(String, String)>,
+        /// A workflow input as `NAME=JSON`, for values that are not strings
+        /// (numbers, booleans, lists, objects). Repeat for more inputs.
+        #[arg(long = "input-json", value_name = "NAME=JSON", value_parser = parse_json_input)]
+        json_inputs: Vec<(String, serde_json::Value)>,
     },
     /// Delete a finished workflow run as a whole: its tasks, job records and
     /// run record. Tasks of a run cannot be deleted one by one.
@@ -766,4 +775,22 @@ pub enum ReportCommands {
     },
     /// Print how to write report notes.
     Usage,
+}
+
+fn split_input(arg: &str) -> Result<(&str, &str), String> {
+    match arg.split_once('=') {
+        Some((name, value)) if !name.is_empty() => Ok((name, value)),
+        _ => Err("expected NAME=VALUE".to_string()),
+    }
+}
+
+fn parse_text_input(arg: &str) -> Result<(String, String), String> {
+    split_input(arg).map(|(n, v)| (n.to_string(), v.to_string()))
+}
+
+fn parse_json_input(arg: &str) -> Result<(String, serde_json::Value), String> {
+    let (name, value) = split_input(arg)?;
+    serde_json::from_str(value)
+        .map(|v| (name.to_string(), v))
+        .map_err(|e| format!("the value of {name} is not JSON: {e}"))
 }

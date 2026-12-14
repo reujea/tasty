@@ -431,6 +431,8 @@ mod tests {
                                 | ErrorKind::MissingSubcommand
                                 | ErrorKind::ArgumentConflict
                                 | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+                                // 값의 형식(`NAME=VALUE` 등)이 틀린 것은 값을 받았다는 뜻이다.
+                                | ErrorKind::ValueValidation
                         ),
                         "{argv:?} ({}): {:?} {err}",
                         info.usage(),

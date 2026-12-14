@@ -81,6 +81,7 @@ impl TaskStore<'_> {
                 created_at: plan.created_at,
                 durability: plan.durability,
                 request_key: plan.request_key.clone(),
+                inputs: plan.inputs.clone(),
                 state: RunState::Open,
                 finished_at: None,
                 jobs: plan
@@ -209,6 +210,16 @@ impl TaskStore<'_> {
             report.run_finished = true;
         }
         Ok(report)
+    }
+
+    /// 실행의 workflow 입력 값 전체(object). 입력 선언이 없거나 실행이 없으면 없다. `from_input`
+    /// 해석이 쓴다.
+    pub fn workflow_run_inputs(&self, ws: WorkspaceId, run_id: &str) -> Option<serde_json::Value> {
+        record::read_head(&*self.mem, ws, run_id)
+            .ok()
+            .flatten()
+            .map(|h| h.inputs)
+            .filter(|v| !v.is_null())
     }
 
     /// 같은 실행의 job 결과 문서. job 이 종결되지 않았거나 레코드가 없으면 없다. `from_job` 해석이 쓴다.

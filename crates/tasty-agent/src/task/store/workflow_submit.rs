@@ -3,12 +3,13 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use serde_json::json;
+use serde_json::{Value, json};
 use tasty_memory::{ListOpts, Scope};
 use tasty_utils::id::WorkspaceId;
 
 use super::super::binding::{JobDocTypes, schema_at, source_schema_of};
 use super::super::contract::{self, FailureStage, TaskFailure};
+use super::super::types::{TypeDefs, TypeSchema};
 use super::super::workflow::run::{
     self, JOB_KEY_PREFIX, JobSpec, MAX_RESULT_NAMES, MAX_SKELETON_BYTES, RUN_KEY_PREFIX,
     RUN_RECORD_FORMAT, ResultSource, StartWhen, WorkflowSpec,
@@ -27,6 +28,8 @@ pub struct WorkflowPlan {
     pub durability: GraphDurability,
     pub request_key: Option<String>,
     pub created_at: u64,
+    /// 검증한 workflow 입력 값(기본값 적용). 입력 선언이 없으면 null 이다.
+    pub inputs: Value,
     /// 제출 순서의 job.
     pub jobs: Vec<JobPlan>,
     /// 제출 응답에 싣는 경고(실패가 아니다).
@@ -111,6 +114,7 @@ impl TaskStore<'_> {
             crate::component_key(JOB_KEY_PREFIX, "job record", &format!("{run_id}.{}", j.id))?;
         }
 
+        let (inputs_type, inputs) = workflow_inputs(&spec)?;
         let existing = self.list(workspace_id)?;
         let mut taken: HashSet<TaskId> = HashSet::new();
         let mut doc_types = JobDocTypes::new();
@@ -134,6 +138,7 @@ impl TaskStore<'_> {
                     run_id: &run_id,
                     job_id: &job.id,
                     jobs: &needed,
+                    inputs: &inputs_type,
                 }),
             };
             let graph = self
@@ -167,6 +172,7 @@ impl TaskStore<'_> {
             durability: spec.durability,
             request_key: spec.request_key,
             created_at: now_ms,
+            inputs,
             jobs: planned.into_iter().flatten().collect(),
             warnings,
         };
@@ -178,6 +184,7 @@ impl TaskStore<'_> {
             "created_at": plan.created_at,
             "durability": plan.durability,
             "request_key": plan.request_key,
+            "inputs": plan.inputs,
             "state": "open",
             "finished_at": u64::MAX,
             "jobs": plan.jobs.iter().map(|j| json!({
@@ -221,6 +228,29 @@ impl TaskStore<'_> {
             }
         }
     }
+}
+
+/// workflow 입력의 타입(object)과 이 실행의 값. 값은 선언한 타입으로 검증하고 기본값을 채운다.
+/// 선언이 없으면 값도 받지 않는다.
+fn workflow_inputs(spec: &WorkflowSpec) -> Result<(TypeSchema, Value)> {
+    let defs = TypeDefs::new(spec.types.clone());
+    let schema = TypeSchema::from_json(&json!({"type": "object", "fields": spec.inputs}))
+        .and_then(|s| defs.check_schema_at(&s, "").map(|()| s))
+        .map_err(|e| workflow_error(format!("inputs: {e}"), format!("/inputs{}", e.path)))?;
+    let given = spec.input_values.clone().unwrap_or_else(|| json!({}));
+    if spec.inputs.is_empty() {
+        return match given.as_object() {
+            Some(m) if m.is_empty() => Ok((schema, Value::Null)),
+            _ => Err(workflow_error(
+                "the workflow declares no inputs but input values were given",
+                "/inputs",
+            )),
+        };
+    }
+    let value = defs
+        .validate(&schema, &given)
+        .map_err(|e| workflow_error(format!("input values: {e}"), format!("/inputs{}", e.path)))?;
+    Ok((schema, value))
 }
 
 /// job 층 규칙: id 형식·중복, `needs` 존재·중복·자기 참조, `result` 이름 수·형식, 골격 크기.

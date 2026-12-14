@@ -600,12 +600,13 @@ pub fn check_task<'a>(
     check_task_in(task, at, lookup, None)
 }
 
-/// [`check_task`] 에 job 결과 문서 타입 문맥을 더한 검사. workflow job 의 task 만 `from_job` 을 쓴다.
+/// [`check_task`] 에 workflow 실행의 타입 문맥을 더한 검사. workflow job 의 task 만 `from_job` 과
+/// `from_input` 을 쓴다.
 pub fn check_task_in<'a>(
     task: &Task,
     at: &str,
     lookup: impl Fn(&TaskId) -> Option<&'a Task>,
-    jobs: Option<&super::binding::JobDocTypes>,
+    run: Option<super::binding::RunTypes<'_>>,
 ) -> Result<(), TaskFailure> {
     let Some(contract) = &task.contract else {
         return Ok(());
@@ -624,7 +625,7 @@ pub fn check_task_in<'a>(
         let relative = f.location.take().unwrap_or_default();
         locate(f, &relative)
     })?;
-    super::binding::check_inputs(&task.id, contract, &task.command, at, &lookup, jobs)?;
+    super::binding::check_inputs(&task.id, contract, &task.command, at, &lookup, run)?;
 
     let data_sources: Vec<&TaskId> = contract
         .bindings

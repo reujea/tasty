@@ -43,6 +43,7 @@ impl HostExecutor {
                     now,
                     &lookup,
                     &jobs,
+                    &|| run.and_then(|r| store.workflow_run_inputs(ws, r)),
                 )
             };
             // 저장소가 크기 상한으로 snapshot 을 입력 실패로 바꿀 수 있어 저장한 것을 쓴다.
