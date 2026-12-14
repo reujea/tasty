@@ -6512,9 +6512,6 @@ help = "形式: `table` | `json` | `dot`. デフォルト: `table` (親 ID 表).
 about = "保存されるワークフロー実行を提出します。実行は複数の job からなり、job 1 つは task グラフ 1 つで、必要な job がすべて終わり開始条件が真になると開きます"
 long = "保存されるワークフロー実行を提出します。実行は複数の job からなり、job 1 つは task グラフ 1 つで、必要な job がすべて終わり開始条件が真になると開きます。\n\n実行全体を先に検証し、1 回のアトミックな書き込みで保存します。検証に失敗すると何も保存しません。前の job がない job は保存直後に開きます。`workspace_id` のない run・agent コマンドには `task-graph-submit` と同じく `--workspace` を入れます。"
 
-[cli.help._root.agent.workflow-submit.arg.conductor]
-help = "Conductor のイシュー作業を v2 ワークフローに変換して送信する"
-
 [cli.help._root.agent.workflow-submit.arg.workspace_id]
 help = "ワークスペース id（フォーカス非依存 — 必須）"
 

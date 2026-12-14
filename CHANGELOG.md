@@ -34,6 +34,10 @@
 
 - **(BREAK) 플러그인 설정 선언 검사**: 한 플러그인에서 여러 항목이 같은 `storage_key`를 사용하거나 숫자 항목의 기본값·최솟값·최댓값이 유한하지 않으면 매니페스트를 거절한다.
 
+### Removed
+
+- **(BREAK) 내장 이슈 workflow 제거**: `tasty agent workflow-submit --conductor`, `tasty-workflow native`·`conductor` 하위 명령, runner task `workflow.review`·`workflow.integrate`, `workflow-pool.json`의 `integration` 설정을 없앴다. 구현·리뷰·병합 순서는 `workflow-submit`에 내는 정의로 직접 작성한다. `integration` 키가 남은 `workflow-pool.json`은 읽지 못하므로 그 키를 지운다. `workflow.place`와 노드 배치, 별도 CLI의 `run`·`nodes`·`status`·`cancel`은 그대로다.
+
 ### Fixed
 
 - Linux에서 HTML 페이지가 로딩 중일 때 원격 콘텐츠나 스크립트를 허용해도 재로딩 안내가 일찍 사라지지 않는다.

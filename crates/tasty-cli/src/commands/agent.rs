@@ -191,9 +191,6 @@ pub enum AgentCommands {
     /// run is stored. Run and agent commands without a `workspace_id` get
     /// `--workspace`, as in `task-graph-submit`.
     WorkflowSubmit {
-        /// Compile a conductor issue lane to a v2 workflow before submission.
-        #[arg(long)]
-        conductor: bool,
         /// Workspace id (focus-independent — required).
         #[arg(long = "workspace", visible_alias = "workspace-id")]
         workspace_id: u32,

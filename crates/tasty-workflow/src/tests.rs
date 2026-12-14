@@ -88,7 +88,7 @@ fn handoff_survives_producer_loss_and_rejects_wrong_sha() -> Result<()> {
 }
 
 #[test]
-fn conductor_checks_review_and_target_in_one_transaction() -> Result<()> {
+fn merge_checks_review_and_target_in_one_transaction() -> Result<()> {
     let d = tempfile::tempdir()?;
     let repo = Repo(d.path());
     let base = init(d.path());
@@ -102,7 +102,7 @@ fn conductor_checks_review_and_target_in_one_transaction() -> Result<()> {
     );
     let changed = repo.head()?;
     let plan: Plan = serde_json::from_value(
-        json!({"key":"lane","base":base,"repo":d.path(),"nodes":{},"jobs":[
+        json!({"key":"batch","base":base,"repo":d.path(),"nodes":{},"jobs":[
             {"id":"issue","recipe":"fix","publish":"issue"},
             {"id":"review","recipe":"check","needs":["issue"],"source":"issue"},
             {"id":"merge","needs":["review"],"merge":{"target":"integration","reviews":["review"]}}

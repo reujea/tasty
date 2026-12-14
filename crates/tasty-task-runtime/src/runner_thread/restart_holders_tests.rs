@@ -355,7 +355,7 @@ fn a_journalled_workflow_poll_keeps_its_permit_only_for_the_current_attempt() {
         let handle = tasty_agent::runner::DispatchHandle::PolledDispatch {
             workspace_id: 1,
             poll_method: tasty_workflow::native::POLL.into(),
-            poll_params: json!({"attempt":[1,"workflow",ticket],"integration":{}}),
+            poll_params: json!({"attempt":[1,"workflow",ticket],"placement":{}}),
             state_field: "state".into(),
             terminal_states: vec!["succeeded".into()],
             failure_states: vec!["failed".into()],

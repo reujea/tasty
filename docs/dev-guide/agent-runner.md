@@ -1,6 +1,6 @@
 # Agent task runner
 
-[여러 머신에서 실행하는 workflow와 Conductor](distributed-workflow.md)
+[여러 머신에서 실행하는 workflow](distributed-workflow.md)
 
 ## 원칙과 현재 동작
 

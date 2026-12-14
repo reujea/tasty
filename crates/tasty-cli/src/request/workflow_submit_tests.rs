@@ -71,28 +71,3 @@ fn workflow_delete_and_list_by_request_key_map_to_ipc() {
     assert_eq!(r.method, "agent.workflow_list");
     assert_eq!(r.params["request_key"], "k");
 }
-
-#[test]
-fn conductor_enters_the_normal_workflow_submission_path() {
-    let dir = tempfile::tempdir().unwrap();
-    let plan = dir.path().join("lane.json");
-    let spec = serde_json::json!({"name":"pair","base":"b".repeat(40),"target":"integration",
-        "issues":[{"id":"42","implement":"work","claude":"a","codex":"b","fixes":["again"]}]});
-    std::fs::write(&plan, spec.to_string()).unwrap();
-    let r = req(&[
-        "tasty",
-        "agent",
-        "workflow-submit",
-        "--conductor",
-        "--workspace",
-        "3",
-        "--request-key",
-        "batch",
-        plan.to_str().unwrap(),
-    ]);
-    assert_eq!(r.method, "agent.workflow_submit");
-    assert_eq!(r.idempotency_key.as_deref(), Some("batch"));
-    let jobs = &r.params["workflow"]["jobs"];
-    assert_eq!(jobs[0]["graph"]["tasks"].as_array().unwrap().len(), 8);
-    assert_eq!(jobs[1]["start_when"], "all_finished");
-}

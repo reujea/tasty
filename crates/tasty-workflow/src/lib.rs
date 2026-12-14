@@ -1,9 +1,6 @@
 //! Placement and handoff shared by the Tasty host and command line.
-mod conductor;
 #[cfg(test)]
 mod fixture;
-mod integration;
-pub mod lane;
 mod manager;
 pub mod native;
 mod transfer;
@@ -308,9 +305,6 @@ fn capacity(budget: Budget, used: Amount, amount: Amount) -> Option<Reply> {
 pub use manager::{run, status};
 pub fn nodes(path: &Path, output: impl std::io::Write) -> Result<()> {
     manager::nodes(load(path)?, output)
-}
-pub fn conductor_plan(path: &Path) -> Result<Value> {
-    Ok(serde_json::to_value(conductor::compile(load(path)?)?)?)
 }
 pub fn stdio(config: &Path, msg: Value) -> Result<Value> {
     Ok(serde_json::to_value(worker::handle(
