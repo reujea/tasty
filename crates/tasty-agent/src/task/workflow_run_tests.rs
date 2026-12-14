@@ -535,10 +535,10 @@ fn tasks_outside_a_run_cannot_reference_its_tasks() {
     );
 }
 
-/// 지운 task 를 가리키던 참조가 실행 밖 task 에 남아 있으면, 실행 task 가 그 id 를 쓸 수 없다.
-/// 쓰면 남은 참조(`depends_on`·fallback·inline fallback)가 새 task 에 다시 붙는다.
+/// 지운 task 를 가리키던 참조(`depends_on`·fallback·inline fallback)가 실행 밖 task 에 남아 있어도
+/// 실행 task 는 같은 이름을 쓸 수 있다. 저장 id 가 달라 남은 참조가 새 task 에 붙지 않는다.
 #[test]
-fn a_run_task_cannot_take_an_id_a_stored_task_still_refers_to() {
+fn a_run_task_does_not_collide_with_an_id_a_stored_task_still_refers_to() {
     let (_td, mut mem, seq) = fresh();
     let mut store = TaskStore::new(&mut mem, "_host", &seq);
     let graph: TaskGraphSpec = serde_json::from_value(json!({"contract_version": 2, "tasks": [
@@ -553,14 +553,13 @@ fn a_run_task_cannot_take_an_id_a_stored_task_still_refers_to() {
     // inline fallback 은 v1 생성으로만 받는다.
     let inline = json!({"kind": "fallback",
         "inline": {"name": "late", "command": custom(), "depends_on_override": ["ghost"]}});
-    let inl = store
+    store
         .create(TaskCreateOpts {
             on_failure: serde_json::from_value(inline).unwrap(),
             metadata: json!({}),
             ..opts_with("x")
         })
-        .unwrap()
-        .id;
+        .unwrap();
     let force = TaskDeleteOpts {
         cascade: false,
         force: true,
@@ -572,16 +571,12 @@ fn a_run_task_cannot_take_an_id_a_stored_task_still_refers_to() {
         wf(json!({"contract_version": 2, "jobs": [
             {"id": "j", "graph": {"tasks": [{"id": id, "command": custom()}]}}]}))
     };
-    for (id, by) in [("gone", "holder"), ("fb", "main"), ("ghost", inl.as_str())] {
-        let f = failure(store.plan_workflow(1, single(id), 0).unwrap_err());
-        assert!(
-            f.message.contains(&format!(
-                "still referenced by task {by} outside workflow run"
-            )),
-            "{id}: {}",
-            f.message
-        );
-        assert_eq!(f.location.as_deref(), Some("/jobs/0/graph/tasks/0/id"));
+    // 실행의 task 는 실행 id 를 앞에 붙여 저장하므로 남은 참조의 id 와 겹치지 않는다. 그래서 남은
+    // 참조가 새 task 에 다시 붙지 않는다.
+    for id in ["gone", "fb", "ghost"] {
+        let plan = store.plan_workflow(1, single(id), 0).expect("plan");
+        let stored: Vec<&str> = plan.tasks().map(|t| t.id.as_str()).collect();
+        assert_eq!(stored, [format!("{}.{id}", plan.run_id)]);
     }
     // 아무도 가리키지 않는 id 는 받는다.
     store

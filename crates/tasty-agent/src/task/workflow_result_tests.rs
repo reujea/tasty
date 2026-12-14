@@ -27,8 +27,20 @@ fn submit(store: &mut TaskStore, v: Value) -> String {
     plan.run_id
 }
 
+/// 정의가 적은 task id 의 저장 id. 실행에 속한 task 는 id 앞에 실행 id 가 붙는다.
+fn sid(store: &TaskStore, short: &str) -> TaskId {
+    let suffix = format!(".{short}");
+    store
+        .list(WS)
+        .unwrap()
+        .into_iter()
+        .map(|t| t.id)
+        .find(|id| id == short || id.ends_with(&suffix))
+        .unwrap_or_else(|| short.to_string())
+}
+
 fn run_to(store: &mut TaskStore, id: &str, output: Option<Value>) {
-    let id = id.to_string();
+    let id = sid(store, id);
     store.set_state(WS, &id, TaskState::Running, 3).unwrap();
     let Some(output) = output else {
         store
@@ -201,7 +213,7 @@ fn merge_reading_both(issue_output_schema: Value) -> Value {
 }
 
 fn resolve_decide(store: &TaskStore, run: &str) -> binding::InputSnapshot {
-    let decide = store.get(WS, &"decide".to_string()).unwrap().unwrap();
+    let decide = store.get(WS, &sid(store, "decide")).unwrap().unwrap();
     assert_eq!(decide.state, TaskState::Ready);
     let lookup = |id: &TaskId| store.get(WS, id).ok().flatten();
     let jobs = |job: &str| store.workflow_job_result(WS, run, job);
@@ -333,7 +345,7 @@ fn a_workflow_input_reaches_the_task_that_binds_it() {
         .judge_workflow_run(WS, &plan.run_id, 2)
         .expect("judge");
     let run = plan.run_id.clone();
-    let decide = store.get(WS, &"decide".to_string()).unwrap().unwrap();
+    let decide = store.get(WS, &sid(&store, "decide")).unwrap().unwrap();
     let lookup = |id: &TaskId| store.get(WS, id).ok().flatten();
     let snapshot = resolve_inputs_with_jobs(
         &decide,
@@ -414,13 +426,13 @@ fn a_declared_task_runs_inside_a_job_and_alone() {
     spec.input_values = Some(json!({"commit": "abc"}));
     let plan = store.plan_workflow(WS, spec, 1).expect("plan");
     let ids: Vec<&str> = plan.tasks().map(|t| t.id.as_str()).collect();
-    assert_eq!(ids, ["first"]);
+    assert_eq!(ids, [format!("{}.first", plan.run_id)]);
 
     let mut alone = WorkflowSpec::from_json_for(&definition, Some("check")).expect("alone");
     alone.input_values = Some(json!({"sha": "abc"}));
     let plan = store.plan_workflow(WS, alone, 1).expect("plan alone");
     let ids: Vec<&str> = plan.tasks().map(|t| t.id.as_str()).collect();
-    assert_eq!(ids, ["check"]);
+    assert_eq!(ids, [format!("{}.check", plan.run_id)]);
     assert_eq!(plan.inputs, json!({"sha": "abc"}));
     assert_eq!(plan.jobs[0].id, "task");
 

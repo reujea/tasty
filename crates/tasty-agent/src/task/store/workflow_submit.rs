@@ -110,6 +110,8 @@ impl TaskStore<'_> {
             )
         })?;
         let run_id = self.unused_run_id(workspace_id, now_ms)?;
+        let mut spec = spec;
+        run::scope_task_ids(&run_id, &mut spec.jobs);
         for j in &spec.jobs {
             crate::component_key(JOB_KEY_PREFIX, "job record", &format!("{run_id}.{}", j.id))?;
         }

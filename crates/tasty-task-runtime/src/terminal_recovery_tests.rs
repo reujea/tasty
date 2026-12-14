@@ -497,7 +497,7 @@ fn a_notice_left_by_a_refused_judgment_is_consumed_by_the_next_tick() {
     let run = open_single_job_run(&f);
     ctx.with_store(|mem| {
         TaskStore::new(mem, HOST_OWNER, f.scope.agent_seq())
-            .set_state(1, &"w_a".to_string(), TaskState::Succeeded, 4)
+            .set_state(1, &format!("{run}.w_a"), TaskState::Succeeded, 4)
             .unwrap()
     });
     let pending =
@@ -535,7 +535,7 @@ fn open_single_job_run(f: &Fixture) -> String {
         store.submit_workflow(&plan).unwrap();
         store.judge_workflow_run(1, &plan.run_id, now_ms()).unwrap();
         store
-            .set_state(1, &"w_a".to_string(), TaskState::Running, 3)
+            .set_state(1, &format!("{}.w_a", plan.run_id), TaskState::Running, 3)
             .unwrap();
         plan.run_id
     })
@@ -548,7 +548,7 @@ fn deleting_a_settling_run_task_is_refused_as_workflow_owned() {
     let f = fixture();
     let ctx = f.service.runner_context(&f.scope);
     let run = open_single_job_run(&f);
-    let id = "w_a".to_string();
+    let id = format!("{run}.w_a");
     ctx.with_store(|mem| {
         TaskStore::new(mem, HOST_OWNER, f.scope.agent_seq())
             .cancel(1, &id, 4)

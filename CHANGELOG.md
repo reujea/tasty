@@ -35,6 +35,8 @@
 - Windows 첫 실행 셸 설정에서 기본 위치에 설치된 Git Bash의 경로를 보여 준다. 입력란에는 저장한 경로가 그대로 남는다.
 - HTML과 Markdown 페이지의 로딩·빈 화면·오류 안내에서 아이콘과 제목 위치를 맞추고 페이지 안쪽의 중복 테두리를 없앴다.
 - `tasty surface html-script-allow`와 `html-remote-allow` 도움말에서 HTTP(S) 페이지에 `--url`만 쓰는 방법을 안내한다.
+- **(BREAK) workflow 실행의 task id 앞에 실행 id 가 붙는다.** `agent.workflow_submit` 으로 접수한 실행의 task 는 정의가 적은 id 대신 `<실행 id>.<id>`(예: `w-1797230996847-000000.check`)로 저장된다. 정의 안에서는 지금처럼 짧은 id 로 서로 참조한다. 같은 정의를 다시 실행해도 `task id … already exists in this workspace` 로 거절되지 않는다. 제출 응답의 `task_ids`, `workflow_get`, `task_get`·`task_cancel` 등은 저장 id 를 쓴다. `task_graph_submit` 과 `task_create` 의 id 는 그대로다.
+
 - 중국어 간체 탭 메뉴에서 오른쪽 이동을 다른 방향과 같은 형식인 “右移”로 표시한다.
 
 - **(BREAK) 플러그인 설정 선언 검사**: 한 플러그인에서 여러 항목이 같은 `storage_key`를 사용하거나 숫자 항목의 기본값·최솟값·최댓값이 유한하지 않으면 매니페스트를 거절한다.

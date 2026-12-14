@@ -184,7 +184,7 @@ fn a_job_result_carries_the_session_as_an_ordinary_output() {
         let plan = store.plan_workflow(1, spec, 1).expect("plan");
         store.submit_workflow(&plan).expect("submit");
         store.judge_workflow_run(1, &plan.run_id, 2).expect("open");
-        let id = "work".to_string();
+        let id = format!("{}.work", plan.run_id);
         store
             .set_state(1, &id, TaskState::Running, 3)
             .expect("running");

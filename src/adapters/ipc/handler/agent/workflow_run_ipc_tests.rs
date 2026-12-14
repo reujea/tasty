@@ -80,7 +80,10 @@ fn a_submitted_run_answers_with_its_job_layer_and_is_found_by_its_request_key() 
     let run_id = submitted["run_id"].as_str().expect("run id").to_string();
     assert_eq!(submitted["id"], json!(format!("w:{run_id}")));
     assert_eq!(submitted["request_key"], json!("batch-key"));
-    assert_eq!(submitted["jobs"][1]["task_ids"], json!(["decide"]));
+    assert_eq!(
+        submitted["jobs"][1]["task_ids"],
+        json!([format!("{run_id}.decide")])
+    );
 
     let got = ok(call(
         &mut core,
@@ -124,13 +127,13 @@ fn run_tasks_and_unfinished_runs_are_refused_with_the_workflow_code() {
     let deleted = call(
         &mut core,
         "agent.task_delete",
-        json!({"workspace_id": 1, "id": "decide", "force": true}),
+        json!({"workspace_id": 1, "id": format!("{run_id}.decide"), "force": true}),
     );
     assert_eq!(refusal(deleted), (-32023, json!("workflow_owned")));
     let cancelled = call(
         &mut core,
         "agent.task_cancel",
-        json!({"workspace_id": 1, "id": "decide"}),
+        json!({"workspace_id": 1, "id": format!("{run_id}.decide")}),
     );
     assert_eq!(refusal(cancelled), (-32023, json!("job_not_open")));
     let run = call(
@@ -251,7 +254,7 @@ fn task_reads_carry_the_run_and_job_state_and_the_run_counts_jobs() {
     let got = ok(call(
         &mut core,
         "agent.task_get",
-        json!({"workspace_id": 1, "id": "decide"}),
+        json!({"workspace_id": 1, "id": format!("{run_id}.decide")}),
     ));
     assert_eq!(
         got["workflow_run"],
@@ -366,10 +369,13 @@ fn an_unreadable_job_record_or_run_head_leaves_task_list_and_purge_working() {
             .unwrap_or_else(|| panic!("{id} missing from {listed}"))
     };
     assert_eq!(
-        row("review")["workflow_run"],
+        row(&format!("{run_id}.review"))["workflow_run"],
         json!({"run_id": run_id, "job_id": "issue", "job_state": null})
     );
-    assert_eq!(row("decide")["workflow_run"]["job_state"], json!("pending"));
+    assert_eq!(
+        row(&format!("{run_id}.decide"))["workflow_run"]["job_state"],
+        json!("pending")
+    );
     assert!(row(&plain).get("workflow_run").is_none());
 
     let purged = ok(call(
@@ -379,7 +385,11 @@ fn an_unreadable_job_record_or_run_head_leaves_task_list_and_purge_working() {
                "states": ["waiting", "ready", "succeeded", "failed", "cancelled", "skipped"]}),
     ));
     assert_eq!(purged["deleted"], json!([plain]), "{purged}");
-    assert_eq!(purged["retained"], json!(["decide", "review"]), "{purged}");
+    assert_eq!(
+        purged["retained"],
+        json!([format!("{run_id}.decide"), format!("{run_id}.review")]),
+        "{purged}"
+    );
     assert_eq!(purged["runs"], json!([]), "{purged}");
 }
 
@@ -499,7 +509,9 @@ fn the_list_and_the_report_cover_a_run_a_keyed_group_and_a_connected_group() {
         "agent.workflow_submit",
         json!({"workspace_id": 1, "workflow": workflow()}),
     ));
-    let run = format!("w:{}", submitted["run_id"].as_str().expect("run id"));
+    let run_id = submitted["run_id"].as_str().expect("run id");
+    let run = format!("w:{run_id}");
+    let (decide, review) = (format!("{run_id}.decide"), format!("{run_id}.review"));
     let ping = json!({"kind": "custom", "ipc_method": "system.ping"});
     ok(call(
         &mut core,
@@ -549,7 +561,7 @@ fn the_list_and_the_report_cover_a_run_a_keyed_group_and_a_connected_group() {
         vec![
             row(&connected, "connected", "solo", &[&solo_id]),
             row("m:nightly", "keyed", "nightly", &["keyed_t"]),
-            row(&run, "run", "batch", &["decide", "review"]),
+            row(&run, "run", "batch", &[&decide, &review]),
         ],
         "{listed}"
     );
@@ -578,7 +590,10 @@ fn the_list_and_the_report_cover_a_run_a_keyed_group_and_a_connected_group() {
         .iter()
         .map(|t| (t["task_id"].as_str().unwrap(), t["job"].as_str().unwrap()))
         .collect();
-    assert_eq!(by_job, vec![("decide", "merge"), ("review", "issue")]);
+    assert_eq!(
+        by_job,
+        vec![(decide.as_str(), "merge"), (review.as_str(), "issue")]
+    );
 
     for (id, kind) in [("m:nightly", "keyed"), (connected.as_str(), "connected")] {
         let other = report(&mut core, id);

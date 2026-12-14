@@ -36,8 +36,20 @@ fn submit(store: &mut TaskStore, spec: WorkflowSpec) -> String {
     plan.run_id
 }
 
+/// 정의가 적은 task id 의 저장 id. 실행에 속한 task 는 id 앞에 실행 id 가 붙는다.
+fn sid(store: &TaskStore, short: &str) -> TaskId {
+    let suffix = format!(".{short}");
+    store
+        .list(WS)
+        .unwrap()
+        .into_iter()
+        .map(|t| t.id)
+        .find(|id| id == short || id.ends_with(&suffix))
+        .unwrap_or_else(|| short.to_string())
+}
+
 fn state(store: &TaskStore, id: &str) -> TaskState {
-    store.get(WS, &id.to_string()).unwrap().expect("task").state
+    store.get(WS, &sid(store, id)).unwrap().expect("task").state
 }
 
 fn job(store: &TaskStore, run: &str, job: &str) -> record::JobRecord {
@@ -47,7 +59,7 @@ fn job(store: &TaskStore, run: &str, job: &str) -> record::JobRecord {
 }
 
 fn run_to(store: &mut TaskStore, id: &str, end: TaskState) {
-    let id = id.to_string();
+    let id = sid(store, id);
     store.set_state(WS, &id, TaskState::Running, 2).unwrap();
     if end == TaskState::Succeeded {
         store
@@ -125,7 +137,10 @@ fn all_succeeded_does_not_start_merge_when_an_issue_job_fails_and_records_why() 
         (blocking[0].job.as_str(), blocking[0].state),
         ("issue_b", JobState::Failed)
     );
-    let decide = store.get(WS, &"merge_decide".to_string()).unwrap().unwrap();
+    let decide = store
+        .get(WS, &sid(&store, "merge_decide"))
+        .unwrap()
+        .unwrap();
     assert_eq!(decide.state, TaskState::Skipped);
     assert_eq!(decide.skip, Some(SkipReason::JobNotStarted));
     let head = record::read_head(store.memory(), WS, &run)
@@ -160,7 +175,7 @@ fn a_job_with_an_unknown_task_stays_open_even_beside_an_unrecovered_failure() {
     store.judge_workflow_run(WS, &run, 10).unwrap();
     run_to(&mut store, "a_review", TaskState::Succeeded);
     run_to(&mut store, "b_review", failed());
-    let id = "b_check".to_string();
+    let id = sid(&store, "b_check");
     store.set_state(WS, &id, TaskState::Running, 2).unwrap();
     store
         .set_state(WS, &id, TaskState::Unknown { reason: None }, 3)
@@ -194,7 +209,7 @@ fn the_successor_opens_once_across_a_restart_after_the_results_were_stored() {
         assert_eq!(reports.len(), 1);
         assert_eq!(reports[0].1.as_ref().unwrap().opened, vec!["merge"]);
         store
-            .set_state(WS, &"merge_decide".to_string(), TaskState::Running, 31)
+            .set_state(WS, &sid(&store, "merge_decide"), TaskState::Running, 31)
             .unwrap();
         // 판정은 확정했지만 알림 ack 전에 다시 멈춘다.
         job(&store, &run, "merge").opened_at
@@ -293,7 +308,7 @@ fn a_job_that_ends_as_it_opens_settles_its_successors_in_the_same_judgment() {
     .unwrap();
     let run = submit(&mut store, spec);
     // 두 번째 job 의 task 가 열리기 전에 이미 끝나 있다(옛 기록을 흉내 낸다).
-    let mut s = store.get(WS, &"s".to_string()).unwrap().unwrap();
+    let mut s = store.get(WS, &sid(&store, "s")).unwrap().unwrap();
     s.state = TaskState::Cancelled;
     store.put(&s).unwrap();
     store.judge_workflow_run(WS, &run, 10).unwrap();
@@ -316,7 +331,7 @@ fn a_cancelled_task_ends_its_job_and_lets_an_all_finished_successor_open() {
     store.judge_workflow_run(WS, &run, 10).unwrap();
     run_to(&mut store, "a_review", TaskState::Succeeded);
     run_to(&mut store, "b_check", TaskState::Succeeded);
-    store.cancel(WS, &"b_review".to_string(), 12).unwrap();
+    store.cancel(WS, &sid(&store, "b_review"), 12).unwrap();
 
     let report = store.judge_workflow_run(WS, &run, 20).unwrap();
     assert_eq!(report.opened, vec!["merge"]);
@@ -356,7 +371,7 @@ fn the_run_view_marks_jobs_awaiting_judgment_and_writes_nothing() {
         .iter()
         .map(|w| (w.task.as_str(), w.state.as_str()))
         .collect();
-    assert_eq!(waiting, vec![("b_check", "ready")]);
+    assert_eq!(waiting, vec![(sid(&store, "b_check").as_str(), "ready")]);
     // 실행 집계는 job 상태 수다(상태 여섯을 모두 싣는다).
     assert_eq!(view.job_state_counts.len(), 6);
     assert_eq!(view.job_state_counts["active"], 2);
@@ -365,10 +380,16 @@ fn the_run_view_marks_jobs_awaiting_judgment_and_writes_nothing() {
     let all = store.list(WS).unwrap();
     let runs = store.run_memberships(WS, &all).unwrap();
     assert_eq!(runs.len(), 4);
-    assert_eq!(runs["merge_decide"].job_id, "merge");
-    assert_eq!(runs["merge_decide"].job_state, Some(JobState::Pending));
-    assert_eq!(runs["b_check"].job_state, Some(JobState::Active));
-    assert_eq!(runs["b_check"].run_id, run);
+    assert_eq!(runs[&sid(&store, "merge_decide")].job_id, "merge");
+    assert_eq!(
+        runs[&sid(&store, "merge_decide")].job_state,
+        Some(JobState::Pending)
+    );
+    assert_eq!(
+        runs[&sid(&store, "b_check")].job_state,
+        Some(JobState::Active)
+    );
+    assert_eq!(runs[&sid(&store, "b_check")].run_id, run);
     assert!(
         store
             .workflow_run_view(WS, "w-1-000999", 11)
@@ -438,7 +459,12 @@ fn a_broken_run_head_does_not_block_the_other_runs() {
         .flat_map(|s| s.root_task_ids.iter().map(String::as_str))
         .collect();
     for id in ["one_t", "two_t", "plain"] {
-        assert!(roots.contains(&id), "{id} missing from {roots:?}");
+        assert!(
+            roots
+                .iter()
+                .any(|r| *r == id || r.ends_with(&format!(".{id}"))),
+            "{id} missing from {roots:?}"
+        );
     }
     assert!(store.workflow_run_view(WS, &run_two, 6).unwrap().is_some());
     // 묶음 목록: 실행 둘이 한 번씩 나오고(이름이 없어 실행 id), 그 task 는 연결성 그룹에 없다.
@@ -453,14 +479,15 @@ fn a_broken_run_head_does_not_block_the_other_runs() {
             )
         })
         .collect();
+    let (one_t, two_t) = (format!("{run_one}.one_t"), format!("{run_two}.two_t"));
     // 그래프 제출은 그래프 id 를 묶음 키로 넣으므로 일반 그룹은 keyed 다.
     let graph_id = groups[0].id.trim_start_matches("m:").to_string();
     assert_eq!(
         seen,
         vec![
             ("keyed", vec!["plain"], graph_id),
-            ("run", vec!["one_t"], run_one.clone()),
-            ("run", vec!["two_t"], run_two.clone()),
+            ("run", vec![one_t.as_str()], run_one.clone()),
+            ("run", vec![two_t.as_str()], run_two.clone()),
         ]
     );
     assert_eq!(

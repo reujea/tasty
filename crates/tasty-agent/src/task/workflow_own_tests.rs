@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use tasty_memory::{ListOpts, MemoryStore, Scope};
 
 use super::workflow::record::{self, RunState};
-use super::workflow::run::{JobState, META_RUN, WorkflowSpec};
+use super::workflow::run::{JobState, META_RUN, WorkflowSpec, scoped_task_id};
 use super::*;
 use crate::{AgentError, WorkflowRefusal};
 
@@ -29,16 +29,23 @@ fn spec() -> WorkflowSpec {
     .expect("spec")
 }
 
+thread_local! {
+    /// [`submit`] 이 접수한 실행의 id. [`id`] 가 그 실행의 저장 task id 를 만드는 데 쓴다.
+    static RUN: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
 fn submit(store: &mut TaskStore) -> String {
     let plan = store.plan_workflow(WS, spec(), 1).expect("plan");
     store.submit_workflow(&plan).expect("submit");
     let run = plan.run_id;
     store.judge_workflow_run(WS, &run, 2).expect("judge");
+    RUN.with(|r| r.replace(run.clone()));
     run
 }
 
+/// [`submit`] 한 실행에서 정의가 `s` 로 적은 task 의 저장 id.
 fn id(s: &str) -> TaskId {
-    s.to_string()
+    RUN.with(|r| scoped_task_id(&r.borrow(), s))
 }
 
 fn state(store: &TaskStore, s: &str) -> TaskState {
@@ -371,7 +378,16 @@ fn an_unreadable_run_record_keeps_its_run_and_the_rest_is_swept() {
         store.submit_workflow(&plan).unwrap();
         let healthy = plan.run_id;
         store.judge_workflow_run(WS, &healthy, 8).unwrap();
-        run_to(&mut store, "solo", TaskState::Succeeded);
+        // `run_to` 는 [`submit`] 한 실행의 id 를 쓰므로 이 실행의 task 는 직접 끝낸다.
+        let solo = scoped_task_id(&healthy, "solo");
+        store.set_state(WS, &solo, TaskState::Running, 3).unwrap();
+        let done = TaskResult {
+            exit_code: None,
+            output: Some(json!({"n": 1})),
+            error: None,
+        };
+        store.set_result(WS, &solo, done).unwrap();
+        store.set_state(WS, &solo, TaskState::Succeeded, 4).unwrap();
         store.judge_workflow_run(WS, &healthy, 9).unwrap();
         let plain = plain_task(&mut store, "plain", Vec::new());
         store.cancel(WS, &plain, 9).unwrap();
@@ -393,7 +409,7 @@ fn an_unreadable_run_record_keeps_its_run_and_the_rest_is_swept() {
     }
     let mut store = TaskStore::new(&mut mem, "_host", &seq);
 
-    let mut want_deleted = vec![id("solo"), plain.clone()];
+    let mut want_deleted = vec![scoped_task_id(&healthy, "solo"), plain.clone()];
     want_deleted.sort();
     let purge = TaskPurgeFilter {
         states: None,
@@ -414,7 +430,12 @@ fn an_unreadable_run_record_keeps_its_run_and_the_rest_is_swept() {
     }
     let plan = store.plan_sweep(WS, &gc, &HashSet::new()).unwrap();
     store.apply_sweep_plan(WS, &plan).unwrap();
-    assert!(store.get(WS, &id("solo")).unwrap().is_none());
+    assert!(
+        store
+            .get(WS, &scoped_task_id(&healthy, "solo"))
+            .unwrap()
+            .is_none()
+    );
     assert!(store.get(WS, &plain).unwrap().is_none());
     assert!(store.get(WS, &id("review")).unwrap().is_some());
     assert!(

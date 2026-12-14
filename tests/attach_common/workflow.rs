@@ -34,29 +34,36 @@ fn competing_runs_cannot_both_take_the_last_cpu() {
     assert_eq!(list["total"], 1, "{list}");
     let budget = server.call("agent.budget_list", json!({}));
     assert_eq!(budget["used"]["cpu_millis"], 1000, "{budget}");
-    assert!(submit("queued", "queue")["id"].is_string());
+    // 실행의 task 는 `<실행 id>.<정의의 id>` 로 저장된다.
+    let stored = |submitted: &Value, id: &str| {
+        format!("{}.{id}", submitted["run_id"].as_str().expect("run id"))
+    };
+    let waiting = submit("queued", "queue");
+    assert!(waiting["id"].is_string());
+    let waiting = stored(&waiting, "queued");
     let queued = server.call("agent.budget_list", json!({}));
     assert!(
         queued["entries"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|row| row["task_id"] == "queued" && row["state"] == "waiting"),
+            .any(|row| row["task_id"] == waiting.as_str() && row["state"] == "waiting"),
         "{queued}"
     );
+    server.call("agent.task_cancel", json!({"workspace_id":ws,"id":waiting}));
     server.call(
         "agent.task_cancel",
-        json!({"workspace_id":ws,"id":"queued"}),
+        json!({"workspace_id":ws,"id":stored(&first, "first")}),
     );
-    server.call("agent.task_cancel", json!({"workspace_id":ws,"id":"first"}));
     assert!(tasty_utils::test_wait::holds_by_every(
         Instant::now() + Duration::from_secs(15),
         Duration::from_millis(100),
         |_| { server.call("agent.budget_list", json!({}))["used"]["cpu_millis"] == 0 }
     ));
-    assert!(submit("second", "try")["id"].is_string());
+    let second = submit("second", "try");
+    assert!(second["id"].is_string());
     server.call(
         "agent.task_cancel",
-        json!({"workspace_id":ws,"id":"second"}),
+        json!({"workspace_id":ws,"id":stored(&second, "second")}),
     );
 }

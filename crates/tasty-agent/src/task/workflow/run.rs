@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::super::binding::{JobDocTypes, SourceRead};
+use super::super::binding::{InputBinding, JobDocTypes, SourceRead};
 use super::super::store::{GraphDurability, GraphTaskSpec};
 use super::super::types::{FieldSchema, TypeKind, TypeSchema};
 use super::super::{OnFailure, Task, TaskCommand, TaskId, referenced_task_ids};
@@ -398,4 +398,82 @@ pub fn needed_doc_types(all: &JobDocTypes, needs: &[String]) -> JobDocTypes {
         .iter()
         .filter_map(|n| all.get(n).map(|t| (n.clone(), t.clone())))
         .collect()
+}
+
+/// 실행에 속한 task 의 저장 id. 정의가 적은 id 앞에 실행 id 를 붙인다.
+pub fn scoped_task_id(run_id: &str, id: &str) -> TaskId {
+    format!("{run_id}.{id}")
+}
+
+/// 정의가 적은 task id 를 실행마다 다른 저장 id 로 바꾼다. 같은 정의를 다시 실행해도 저장된 task 와
+/// id 가 겹치지 않는다. 정의 안의 참조(`depends_on`·binding·세션·reduce 입력·fallback·전이 대상·
+/// `result`)도 함께 바꾼다. 이 실행이 선언하지 않은 id 는 그대로 둬서 뒤의 검증이 그 이름으로
+/// 거절하게 한다.
+pub fn scope_task_ids(run_id: &str, jobs: &mut [JobSpec]) {
+    let declared: BTreeSet<TaskId> = jobs
+        .iter()
+        .flat_map(|j| j.graph.tasks.iter().map(|t| t.id.clone()))
+        .collect();
+    let rename = |id: &mut TaskId| {
+        if declared.contains(id) {
+            *id = scoped_task_id(run_id, id);
+        }
+    };
+    for job in jobs {
+        for task in &mut job.graph.tasks {
+            rename(&mut task.id);
+            task.depends_on.iter_mut().for_each(rename);
+            scope_command(&mut task.command, &rename);
+            scope_on_failure(&mut task.on_failure, &rename);
+            for binding in task.bindings.values_mut() {
+                match binding {
+                    InputBinding::FromTask { source, .. } => rename(&mut source.from_task),
+                    InputBinding::OneOf { sources, .. } => {
+                        sources.iter_mut().for_each(|s| rename(&mut s.from_task));
+                    }
+                    InputBinding::Literal(_)
+                    | InputBinding::FromJob { .. }
+                    | InputBinding::FromInput { .. } => {}
+                }
+            }
+            if let Some(transitions) = &mut task.transitions {
+                for case in &mut transitions.cases {
+                    case.to.iter_mut().for_each(rename);
+                }
+                transitions.otherwise.iter_mut().flatten().for_each(rename);
+            }
+        }
+        for source in job.result.values_mut() {
+            rename(&mut source.from_task);
+        }
+    }
+}
+
+fn scope_command(command: &mut TaskCommand, rename: &impl Fn(&mut TaskId)) {
+    match command {
+        TaskCommand::Reduce { inputs, .. } => inputs.iter_mut().for_each(rename),
+        TaskCommand::Agent {
+            session: super::super::AgentSession::FromTask { task },
+            ..
+        } => rename(task),
+        _ => {}
+    }
+}
+
+fn scope_on_failure(on_failure: &mut OnFailure, rename: &impl Fn(&mut TaskId)) {
+    let mut cur = on_failure;
+    while let OnFailure::Fallback { task, inline } = cur {
+        if let Some(task) = task {
+            rename(task);
+        }
+        let Some(spec) = inline else {
+            break;
+        };
+        spec.depends_on_override
+            .iter_mut()
+            .flatten()
+            .for_each(rename);
+        scope_command(&mut spec.command, rename);
+        cur = &mut spec.on_failure;
+    }
 }
