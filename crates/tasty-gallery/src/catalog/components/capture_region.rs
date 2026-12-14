@@ -159,7 +159,7 @@ fn sample(ui: &mut egui::Ui, theme: &Theme, preview: Preview) {
     match preview {
         Preview::Gray => {
             // Sample image pixel value from FLAT_MID in capture-region.jsx.
-            painter.rect_filled(picture, 0., egui::Color32::from_gray(118));
+            painter.rect_filled(picture, 0., inks.light.with_alpha(118).to_egui());
         }
         Preview::Checker => {
             let id = egui::Id::new("capture-checker");
