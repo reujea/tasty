@@ -15,6 +15,8 @@
 
 ## 내부 동작
 
+이미지 플러그인 0.2.26부터 도구 모음과 캔버스 바탕을 분리한다. 도구 모음 배경은 플러그인이 그리고 캔버스 아래에는 호스트가 그 창의 포커스와 원격 점유에 맞는 바탕을 깐다. 캔버스를 불투명하게 그리는 이전 버전에서는 호스트 바탕이 보이지 않는다.
+
 - **surface_kind `image` (egui-mesh)** — plugin(`ImageDoc`)이 픽셀·편집 상태·zoom/pan 을 소유하고, 원본 이미지 + 편집 오버레이 + floating selection 을 텍스처로 올려 viewer/paint chrome(control bar·paint bar·8 handles·zoom)과 함께 그린다. host `EguiMeshSurface` stand-in 은 파일·display_name·영속화만. 파일 로드 또는 빈 캔버스(그림판 모드 진입).
 - **파일 핸들러** — `detector "image"`(확장자 규칙) + `handler` `open_surface{surface_kind:"image"}`. 이미지 파일 열기 시 이 surface.
 - **큰 그림은 타일로 나눠 올린다** — egui 는 한 변이 `max_texture_side`(plugin `Context` 의 입력값, host 가 따로 주지 않아 egui 기본 2048)를 넘는 텍스처를 받으면 debug 빌드에서 패닉한다(`debug_assert`). 원본·그리기 층·floating selection 은 `tiled::TiledTexture` 가 한 변이 그 값 이하인 타일로 나눠 올리고, 각 타일을 그림 사각형의 해당 부분에 그린다. 확대가 핵심이라 줄여 올리지 않는다 — 원본 픽셀을 그대로 쓴다. 이웃 타일과 맞닿는 변에는 1px 테두리를 더 담고 uv 에서 뺀다. 그래서 선형 보간이 경계에서도 실제 이웃 픽셀을 섞어 확대해도 이음매가 생기지 않는다. 그리기 층은 획마다 전체 타일을 다시 올린다(그림 크기만큼의 업로드는 타일 전과 같다).

@@ -270,15 +270,15 @@ OS별 구현은 다음과 같다.
     - 세대가 빈 구간에서 정책 변경으로 중단됐다는 오류(`WebKitErrorDomain` 102)만 Cancel한 수만큼 흡수한다. Tasty는 main frame 탐색 정책을 보류 결정의 Cancel로만 바꾸고 응답 정책 delegate가 없으므로, 이 구간의 102는 Tasty가 Cancel한 결정에서 나온다. 다른 오류(정책 단계의 진짜 실패)는 흡수하지 않는다.
     - 흡수한 신호는 chrome과 게이트를 건드리지 않는다. provisional 시작이 수를 비운다. 그 뒤 오는 앞 결정의 실패는 세대 판정이 무시한다.
     - 시험: `load_generation::only_policy_interruptions_are_absorbed_for_cancelled_decisions`, 그리고 순서 시험 `a_late_failure_of_a_cancelled_decision_does_not_cancel_the_next_one`. 순서 시험은 호스트 요청 B보다 같은 종류의 페이지 탐색 A의 결정이 먼저 오고, B의 결정이 A를 Cancel하는 순서를 쓴다. A의 102 실패는 흡수되어 B가 자기 스캔으로 Allow된다. B의 진짜 실패는 A의 실패보다 먼저 오든 나중에 오든 흡수되지 않고 B의 로드를 끝낸다.
-    - 남은 경계: Cancel한 결정에 WebKit이 실패를 보내지 않으면 남은 수는 다음 provisional 시작까지 102 오류만 흡수한다. 이 경로는 실 기기에서 측정하지 않았다. native 생성자·gate의 ARM 교차 컴파일은 확인했지만 전체 GUI 앱 빌드·링크는 확인하지 않았다.
+    - 남은 경계: Cancel한 결정에 WebKit이 실패를 보내지 않으면 남은 수는 다음 provisional 시작까지 102 오류만 흡수한다. 이 경로는 실 기기에서 측정하지 않았다. macOS ARM에서 전체 GUI 앱을 빌드하고 실행했다.
   - macOS 27.0.1 실 기기에서 debug 빌드로 실제 실행해 측정했다. 스크립트와 스크립트가 있는 iframe을 가진 `file://` 문서는 main frame과 서브프레임 모두 JS가 꺼진 채 그려졌고, 사용자가 본 뒤 배너가 `blocked`로 떴다. 허용하면 재로드 뒤 두 frame 모두 JS가 돌았다. 다른 문서로 이동하면 그 문서의 JS가 꺼졌고, 허용했던 문서로 돌아와도 허용이 풀려 다시 꺼졌다.
   - 허용 판단이 붙은 webview에서는 전역 `javaScriptEnabled`(deprecated)를 켜 둔다. 전역 값이 꺼져 있으면 navigation별 `allowsContentJavaScript`를 켜도 스크립트가 실행되지 않기 때문이다. 문서의 JS는 navigation별 값으로만 정한다.
   - 그래서 전역 "Sandbox scripts" 변경은 화면 문서에 바로 적용되지 않고 다음 navigation부터 적용된다(미측정).
 - Windows bfcache:
   - 소스 근거: Chromium의 `BackForwardCacheImpl::PopulateReasonsForMainDocument`는 main 문서의 마지막 commit URL이 HTTP/HTTPS가 아니면 `kSchemeNotHTTPOrHTTPS` 사유로 저장하지 않는다([back_forward_cache_impl.cc](https://github.com/chromium/chromium/blob/a92605a10f26b2edff954ec56a531f06716a807a/content/browser/back_forward_cache/back_forward_cache_impl.cc#L1079-L1084), Chromium main 기준). 런타임 155가 쓰는 Chromium 분기와 Edge 쪽 변경은 대조하지 않았다.
   - 관측: 위 하네스에서 `file://` 문서의 `Reload`·`GoBack`·`GoForward`, 페이지의 `history.back()`·`location.reload()`, `SetCancel` 뒤 다시 시작한 `GoBack`은 매번 문서 요청(`WebResourceRequested` DOCUMENT 문맥)을 거쳐 바뀐 파일을 다시 실행했다. `pageshow`·`pagehide`의 `persisted`는 false였다.
-  - 보장하지 않는 것: 런타임이 file 문서를 요청 없이 복원하지 않는다는 API 보장은 없다. 그런 경로가 생기면 위 문서 요청 확인이 요청 없는 commit으로 보고 그 탐색을 멈춘 뒤 재로드한다. 그래서 허용은 실제로 읽은 지문에만 붙는다. macOS의 bfcache 복원에 navigation별 설정이 적용되는지는 측정하지 않았다.
-- 두 OS에서 bfcache를 끌 수 있는지는 구현할 때 확인한다. 응답 단계 없이 commit된 문서는 지문이 없어 허용할 수 없다.
+  - 보장하지 않는 것: 런타임이 file 문서를 요청 없이 복원하지 않는다는 API 보장은 없다. 그런 경로가 생기면 위 문서 요청 확인이 요청 없는 commit으로 보고 그 탐색을 멈춘 뒤 재로드한다. 그래서 허용은 실제로 읽은 지문에만 붙는다.
+- macOS WKWebView에서 원격 CSS를 허용한 뒤 다른 문서로 이동했다가 뒤로 가기와 앞으로 가기를 반복했다. 수정 전에는 두 번 모두 차단으로 표시됐지만 허용했던 색이 남았다. 서버에 추가 요청은 없었다. 로컬 HTML의 캐시 복원 시 같은 방문 항목을 다시 불러오도록 바꾼 뒤에는 두 번 모두 차단 상태의 색으로 돌아왔고 추가 원격 요청도 없었다. 이 측정은 문서가 사용한 스타일을 확인한 것으로 캐시에서 스크립트가 재개되는 시점까지 보장하지 않는다.
 - 두 OS에서도 허용 기록은 새 main frame 문서가 commit될 때 갱신한다. commit 없이 끝난 로드에서는 화면 문서의 허용 상태로 JS를 되돌린다. 이 시점에 대응하는 이벤트는 구현에서 정하며 측정하지 않았다.
   - 두 OS는 로드 시작과 응답 결정을 navigation 시작 콜백에서 함께 한다. 새 로드가 앞 로드를 취소하면 앞 로드의 종료 신호가 새 로드의 시작 뒤에 올 수 있다. 이 신호가 새 로드의 대기 값을 지우면 새 문서가 지문 없이 기록된다.
   - Windows는 `NavigationStarting`의 `NavigationId`를 로드 세대로 기록하고, `NavigationCompleted`는 자기 `NavigationId`가 현재 세대일 때만 복원한다. 앞 로드의 늦은 종료는 무시한다(순서 자체는 미측정).
