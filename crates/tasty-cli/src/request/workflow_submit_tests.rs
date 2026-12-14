@@ -126,3 +126,42 @@ fn workflow_submit_sends_inputs_as_strings_and_json_values() {
         .is_err()
     );
 }
+
+/// 선언한 task 의 명령에도 workspace 가 채워지고, `--task` 는 요청의 `task` 로 간다.
+#[test]
+fn workflow_submit_fills_declared_tasks_and_names_the_task_to_run_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("run.json");
+    std::fs::write(
+        &path,
+        r#"{"contract_version":2,
+            "tasks":{"check":{"command":{"kind":"run","command":["true"]}}},
+            "jobs":[{"id":"a","graph":{"tasks":[{"id":"c","use":"check"}]}}]}"#,
+    )
+    .unwrap();
+    let file = path.to_str().unwrap();
+    let r = req(&[
+        "tasty",
+        "agent",
+        "workflow-submit",
+        "--workspace",
+        "3",
+        file,
+        "--task",
+        "check",
+    ]);
+    assert_eq!(
+        r.params["workflow"]["tasks"]["check"]["command"]["workspace_id"],
+        3
+    );
+    assert_eq!(r.params["task"], "check");
+    let all = req(&[
+        "tasty",
+        "agent",
+        "workflow-submit",
+        "--workspace",
+        "3",
+        file,
+    ]);
+    assert!(all.params.get("task").is_none());
+}

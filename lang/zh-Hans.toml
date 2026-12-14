@@ -6748,6 +6748,9 @@ help = "以 `NAME=VALUE` 形式给出一个工作流输入，值按字符串发�
 [cli.help._root.agent.workflow-submit.arg.json_inputs]
 help = "以 `NAME=JSON` 形式给出一个工作流输入，用于非字符串的值（数字、布尔值、列表、对象）。有多个输入时重复该选项"
 
+[cli.help._root.agent.workflow-submit.arg.task]
+help = "只运行工作流在 `tasks` 中声明的这一个任务。它的输入字段由 `--input` 和 `--input-json` 填写，工作流的 job 不会运行"
+
 [cli.help._root.agent.workflow-delete]
 about = "整体删除一个已结束的工作流运行：其任务、job 记录和运行记录。属于该工作流运行的任务不能逐个删除"
 

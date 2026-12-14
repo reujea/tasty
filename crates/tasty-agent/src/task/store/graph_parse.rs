@@ -54,6 +54,19 @@ impl WorkflowSpec {
     /// workflow JSON 을 읽는다. 형식 오류는 `InvalidArgument`, 각 job 그래프의 `command`·`on_failure`
     /// 안 모르는 키는 그래프 제출과 같은 규칙으로 위치(`/jobs/<i>/graph/tasks/...`)를 실어 거절한다.
     pub fn from_json(value: &Value) -> Result<Self> {
+        Self::from_json_for(value, None)
+    }
+
+    /// [`Self::from_json`] 에 단독 실행을 더한 읽기. `task` 를 주면 정의가 선언한 그 task 하나만
+    /// 실행하는 정의로 바꿔 읽는다. 선언(`tasks`)과 참조(`use`)는 여기서 풀린다.
+    pub fn from_json_for(value: &Value, task: Option<&str>) -> Result<Self> {
+        use super::super::workflow::declared;
+        let at = |(message, location): declared::Located| located(location, message, None);
+        let alone = task
+            .map(|name| declared::standalone(value, name))
+            .transpose()
+            .map_err(at)?;
+        let value = &declared::expand(alone.as_ref().unwrap_or(value)).map_err(at)?;
         let spec: Self = serde_json::from_value(value.clone())
             .map_err(|e| AgentError::InvalidArgument(format!("invalid 'workflow': {e}")))?;
         let jobs = value

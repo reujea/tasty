@@ -113,8 +113,16 @@ pub(super) fn agent_command_to_method_params(
             file,
             inputs,
             json_inputs,
+            task,
             ..
-        } => build_workflow_submit_params(*workspace_id, file, inputs, json_inputs),
+        } => {
+            let (method, mut p) =
+                build_workflow_submit_params(*workspace_id, file, inputs, json_inputs);
+            if let Some(task) = task {
+                p["task"] = serde_json::Value::from(task.as_str());
+            }
+            (method, p)
+        }
         WorkflowDelete {
             workspace_id,
             run_id,
@@ -620,6 +628,20 @@ fn build_workflow_submit_params(
         std::process::exit(1);
     });
     let mut warnings = Vec::new();
+    // 선언한 task 의 명령에도 같은 workspace 를 채운다. 선언은 이름 → task 라 목록으로 바꿔 넘긴다.
+    if let Some(declared) = workflow.get_mut("tasks").and_then(|t| t.as_object_mut()) {
+        let names: Vec<String> = declared.keys().cloned().collect();
+        let mut graph = serde_json::json!({
+            "tasks": names.iter().map(|n| declared[n].clone()).collect::<Vec<_>>()
+        });
+        inject_graph_workspace_id(&mut graph, workspace_id, &mut warnings);
+        for (name, task) in names
+            .iter()
+            .zip(graph["tasks"].as_array().into_iter().flatten())
+        {
+            declared.insert(name.clone(), task.clone());
+        }
+    }
     if let Some(jobs) = workflow.get_mut("jobs").and_then(|j| j.as_array_mut()) {
         for job in jobs {
             if let Some(graph) = job.get_mut("graph") {

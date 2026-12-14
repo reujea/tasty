@@ -6527,6 +6527,9 @@ help = "ワークフロー入力を `NAME=VALUE` で渡す。値は文字列と�
 [cli.help._root.agent.workflow-submit.arg.json_inputs]
 help = "ワークフロー入力を `NAME=JSON` で渡す。文字列以外の値（数値、真偽値、リスト、オブジェクト）に使う。入力が複数あるときはオプションを繰り返す"
 
+[cli.help._root.agent.workflow-submit.arg.task]
+help = "ワークフローが `tasks` に宣言したこのタスクだけを実行する。入力フィールドは `--input` と `--input-json` で埋め、ワークフローの job は実行しない"
+
 [cli.help._root.agent.workflow-delete]
 about = "終わったワークフロー実行をまとめて削除します（task、job 記録、実行記録）。実行の task は 1 つずつ削除できません"
 

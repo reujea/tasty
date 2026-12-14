@@ -211,6 +211,11 @@ pub enum AgentCommands {
         /// (numbers, booleans, lists, objects). Repeat for more inputs.
         #[arg(long = "input-json", value_name = "NAME=JSON", value_parser = parse_json_input)]
         json_inputs: Vec<(String, serde_json::Value)>,
+        /// Run only this task, one the workflow declares under `tasks`. Its
+        /// input fields are filled from `--input` and `--input-json`; the jobs
+        /// of the workflow do not run.
+        #[arg(long, value_name = "NAME")]
+        task: Option<String>,
     },
     /// Delete a finished workflow run as a whole: its tasks, job records and
     /// run record. Tasks of a run cannot be deleted one by one.

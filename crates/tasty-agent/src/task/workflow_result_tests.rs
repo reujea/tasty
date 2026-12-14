@@ -393,3 +393,40 @@ fn a_task_outside_a_workflow_cannot_read_a_workflow_input() {
     let e = store.plan_graph(WS, spec, 1).unwrap_err();
     assert!(location(e).ends_with("/bindings/sha/from_input"));
 }
+
+/// 선언과 참조로 적은 정의가 참조를 푼 정의와 같은 task 를 만들고, 선언 하나만 골라 입력을 직접
+/// 채워 실행할 수 있다. 단독 실행은 원래 정의의 job 을 만들지 않는다.
+#[test]
+fn a_declared_task_runs_inside_a_job_and_alone() {
+    let definition = json!({"contract_version": 2,
+        "inputs": {"commit": {"type": "string"}},
+        "tasks": {"check": {
+            "command": custom(),
+            "input_schema": {"type": "object", "fields": {"sha": {"type": "string"}}},
+            "input_mapping": {"params": {"/sha": "/sha"}}}},
+        "jobs": [{"id": "main", "graph": {"tasks": [
+            {"id": "first", "use": "check", "bindings": {"sha": {"from_input": "commit"}}}]}}]});
+    let mut mem = MemoryStore::open_in_memory().unwrap();
+    let seq = AtomicU64::new(0);
+    let store = TaskStore::new(&mut mem, "_host", &seq);
+
+    let mut spec = WorkflowSpec::from_json(&definition).expect("definition");
+    spec.input_values = Some(json!({"commit": "abc"}));
+    let plan = store.plan_workflow(WS, spec, 1).expect("plan");
+    let ids: Vec<&str> = plan.tasks().map(|t| t.id.as_str()).collect();
+    assert_eq!(ids, ["first"]);
+
+    let mut alone = WorkflowSpec::from_json_for(&definition, Some("check")).expect("alone");
+    alone.input_values = Some(json!({"sha": "abc"}));
+    let plan = store.plan_workflow(WS, alone, 1).expect("plan alone");
+    let ids: Vec<&str> = plan.tasks().map(|t| t.id.as_str()).collect();
+    assert_eq!(ids, ["check"]);
+    assert_eq!(plan.inputs, json!({"sha": "abc"}));
+    assert_eq!(plan.jobs[0].id, "task");
+
+    // 단독 실행의 입력은 그 task 의 입력 형식이다. 원래 workflow 의 입력 이름은 받지 않는다.
+    let mut wrong = WorkflowSpec::from_json_for(&definition, Some("check")).expect("alone");
+    wrong.input_values = Some(json!({"commit": "abc"}));
+    assert!(store.plan_workflow(WS, wrong, 1).is_err());
+    assert!(WorkflowSpec::from_json_for(&definition, Some("nope")).is_err());
+}

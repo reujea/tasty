@@ -6527,6 +6527,9 @@ help = "워크플로 입력 하나를 `NAME=VALUE` 로 준다. 값은 문자열�
 [cli.help._root.agent.workflow-submit.arg.json_inputs]
 help = "워크플로 입력 하나를 `NAME=JSON` 으로 준다. 문자열이 아닌 값(숫자, 불리언, 목록, 객체)에 쓴다. 입력이 여럿이면 옵션을 반복한다"
 
+[cli.help._root.agent.workflow-submit.arg.task]
+help = "워크플로가 `tasks` 에 선언한 이 작업 하나만 실행한다. 그 작업의 입력 필드를 `--input` 과 `--input-json` 으로 채우고, 워크플로의 job 은 실행하지 않는다"
+
 [cli.help._root.agent.workflow-delete]
 about = "끝난 워크플로 실행을 통째로 지웁니다(task, job 기록, 실행 기록). 실행의 task 는 하나씩 지울 수 없습니다"
 

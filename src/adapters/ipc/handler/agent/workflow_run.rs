@@ -30,7 +30,12 @@ pub fn handle_workflow_submit(
     let Some(raw) = params.get("workflow") else {
         return JsonRpcResponse::invalid_params(id, "Missing required 'workflow'");
     };
-    let mut spec = match WorkflowSpec::from_json(raw) {
+    let task = match params.get("task") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(name)) => Some(name.as_str()),
+        Some(_) => return JsonRpcResponse::invalid_params(id, "'task' must be a task name"),
+    };
+    let mut spec = match WorkflowSpec::from_json_for(raw, task) {
         Ok(spec) => spec,
         Err(e) => return agent_err_to_response(id, e),
     };
