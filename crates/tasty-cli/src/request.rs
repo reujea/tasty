@@ -206,6 +206,20 @@ fn relative_file_base(file: Option<&str>) -> Option<String> {
     Some(base.to_string_lossy().into_owned())
 }
 
+fn creation_base(
+    kind: &str,
+    file: Option<&str>,
+    path: Option<&str>,
+    url: Option<&str>,
+) -> Option<String> {
+    let local_arg = match kind {
+        "explorer" => path,
+        "html" => url.filter(|u| !u.contains("://")),
+        _ => None,
+    };
+    relative_file_base(file).or_else(|| relative_file_base(local_arg))
+}
+
 /// JSON 을 받는 인자(`flag`)의 값을 파싱한다. 실패 문구는 인자 이름과 파서의 원인을 담는다.
 fn parse_json_arg(flag: &str, raw: &str) -> Result<serde_json::Value, String> {
     serde_json::from_str(raw)
@@ -263,7 +277,7 @@ pub fn command_to_request(command: &Commands) -> JsonRpcRequest {
                     "meta": meta_value,
                     "cwd": resolved_cwd,
                     "file": file,
-                    "file_base": relative_file_base(file.as_deref()),
+                    "file_base": creation_base(r#type,file.as_deref(),path.as_deref(),url.as_deref()),
                     "path": path,
                     "url": url,
                 }),
@@ -525,7 +539,7 @@ fn new_command_to_method_params(command: &NewCommands) -> (&'static str, serde_j
                 "cwd": resolved_cwd,
                 "type": r#type,
                 "file": file,
-                "file_base": relative_file_base(file.as_deref()),
+                "file_base": creation_base(r#type,file.as_deref(),path.as_deref(),url.as_deref()),
                 "path": path,
                 "url": url,
                 "category": category,
@@ -553,7 +567,7 @@ fn new_command_to_method_params(command: &NewCommands) -> (&'static str, serde_j
                     "type": r#type,
                     "cwd": resolved_cwd,
                     "file": file,
-                    "file_base": relative_file_base(file.as_deref()),
+                    "file_base": creation_base(r#type,file.as_deref(),path.as_deref(),url.as_deref()),
                     "path": path,
                     "url": url,
                 }),
@@ -1064,6 +1078,29 @@ mod tests {
             .unwrap_or_else(|e| panic!("{args:?}: {e}"))
             .command
             .expect("subcommand")
+    }
+
+    #[test]
+    fn relative_explorer_and_html_arguments_carry_the_cli_folder() {
+        for (kind, flag) in [("explorer", "--path"), ("html", "--url")] {
+            for prefix in [
+                &["tasty", "new", "tab", "--pane", "1"][..],
+                &["tasty", "new", "workspace"],
+                &["tasty", "split", "--level", "pane"],
+            ] {
+                let args = parsed(&[prefix, &["--type", kind, flag, "sub/file"]].concat());
+                let params = command_to_request(&args).params;
+                assert_eq!(params[&flag[2..]], "sub/file");
+                assert!(
+                    params["file_base"]
+                        .as_str()
+                        .is_some_and(|p| std::path::Path::new(p).is_absolute())
+                );
+            }
+        }
+        for url in ["https://example.org", "file:///tmp/a.html"] {
+            assert!(creation_base("html", None, None, Some(url)).is_none());
+        }
     }
 
     /// 절대 경로는 기준을 싣지 않고, 상대 경로는 호출자 폴더를 함께 싣되 file은 바꾸지 않는다.

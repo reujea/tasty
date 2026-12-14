@@ -2,7 +2,7 @@
 use crate::app::command::{ConvertSurfaceTarget, DomainIntent};
 use serde::{Deserialize, Serialize};
 
-/// CLI가 상대 `file`과 함께 보내는 호출자 폴더의 키.
+/// CLI가 상대 파일·폴더와 함께 보내는 호출자 폴더의 키.
 const FILE_BASE_KEY: &str = "file_base";
 
 /// 상대 `file`을 호출자 폴더 기준 절대 경로로 바꾸고 기준 키를 지운다. `local`이 거짓이면 file은
@@ -15,25 +15,36 @@ pub(super) fn resolve_relative_file(params: &mut serde_json::Value, local: bool)
     if !local {
         return;
     }
-    let Some(file) = object.get("file").and_then(|file| file.as_str()) else {
-        return;
+    let base = base
+        .as_ref()
+        .and_then(|v| v.as_str())
+        .map(std::path::Path::new);
+    let extra = match object.get("type").and_then(|v| v.as_str()) {
+        Some("explorer") => Some("path"),
+        Some("html") => Some("url"),
+        _ => None,
     };
-    if file.is_empty() || std::path::Path::new(file).is_absolute() {
-        return;
-    }
-    let resolved = match base.as_ref().and_then(|v| v.as_str()) {
-        Some(dir) => {
-            tasty_utils::path_resolve::resolve_path_against(file, std::path::Path::new(dir))
+    for key in std::iter::once("file").chain(extra) {
+        let Some(file) = object.get(key).and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if file.is_empty()
+            || std::path::Path::new(file).is_absolute()
+            || key == "url"
+                && (file.contains("://") || file.starts_with("about:") || file.starts_with("data:"))
+        {
+            continue;
         }
-        None => tasty_utils::path_resolve::resolve_path(file),
-    };
-    let Ok(path) = resolved else {
-        return;
-    };
-    object.insert(
-        "file".into(),
-        serde_json::Value::from(path.to_string_lossy().into_owned()),
-    );
+        let resolved = match base {
+            Some(dir) => tasty_utils::path_resolve::resolve_path_against(file, dir),
+            None => tasty_utils::path_resolve::resolve_path(file),
+        };
+        if let Ok(path) = resolved
+            && let Some(path) = path.to_str()
+        {
+            object.insert(key.into(), serde_json::Value::from(path));
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -431,6 +442,28 @@ mod tests {
 
     fn base() -> std::path::PathBuf {
         std::path::PathBuf::from(if cfg!(windows) { r"C:\work" } else { "/work" })
+    }
+
+    #[test]
+    fn creation_resolves_kind_specific_local_paths_without_rewriting_mirrors_or_urls() {
+        for (kind, key) in [("explorer", "path"), ("html", "url")] {
+            let mut local = json!({"type":kind,key:"docs/file","file_base":base()});
+            let mut mirror = local.clone();
+            resolve_relative_file(&mut local, true);
+            resolve_relative_file(&mut mirror, false);
+            assert_eq!(local[key], json!(base().join("docs").join("file")));
+            assert_eq!(mirror, json!({"type":kind,key:"docs/file"}));
+        }
+        for url in [
+            "https://example.org/a",
+            "file:///a",
+            "about:blank",
+            "data:text/plain,a",
+        ] {
+            let mut params = json!({"type":"html","url":url,"file_base":base()});
+            resolve_relative_file(&mut params, true);
+            assert_eq!(params, json!({"type":"html","url":url}));
+        }
     }
 
     #[test]

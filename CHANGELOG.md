@@ -55,6 +55,8 @@
 
 ### Changed
 
+- CLI로 Explorer나 HTML을 열 때 상대 `--path`와 파일 경로 `--url`을 명령을 실행한 폴더에서 찾는다.
+
 - **(BREAK)** 단축키의 `option` 수식키를 `extra`로 변경했다. 기존 `option+k` 같은 조합은 `extra+k`로 다시 지정한다. macOS에서는 단축키 설정에서 Alt를 Cmd와 Option 중 어느 키로 쓸지 선택할 수 있다. 링크 클릭은 별도로 Cmd를 선택할 수 있다.
 
 - (BREAK) **원격 연결·조회·생성은 저장한 tasty-attach 프로필을 사용한다.** CLI는 `--profile`, IPC는 `profile`로 대상을 지정한다. 직접 포트로 연결하는 `attach.into_gui`는 debug 빌드에서만 사용할 수 있다. 프로필을 추가할 때 기존 이름을 덮어쓰지 않는다.
