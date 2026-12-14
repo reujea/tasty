@@ -6577,8 +6577,11 @@ help = "ワークフロー入力を `NAME=VALUE` で渡す。値は文字列と�
 [cli.help._root.agent.workflow-submit.arg.json_inputs]
 help = "ワークフロー入力を `NAME=JSON` で渡す。文字列以外の値（数値、真偽値、リスト、オブジェクト）に使う。入力が複数あるときはオプションを繰り返す"
 
+[cli.help._root.agent.workflow-submit.arg.file_inputs]
+help = "ワークフロー入力を `NAME=PATH` で渡す。ファイルの内容を文字列として送る。ファイルはコマンド実行時に読み込み、UTF-8 でなければならない。入力が複数あるときはオプションを繰り返す"
+
 [cli.help._root.agent.workflow-submit.arg.task]
-help = "ワークフローが `tasks` に宣言したこのタスクだけを実行する。入力フィールドは `--input` と `--input-json` で埋め、ワークフローの job は実行しない"
+help = "ワークフローが `tasks` に宣言したこのタスクだけを実行する。入力フィールドは `--input`、`--input-file`、`--input-json` で埋め、ワークフローの job は実行しない"
 
 [cli.help._root.agent.workflow-run]
 about = "保存したワークフロー定義を実行します。`workflow-def-save` が保存したファイルで `workflow-submit` を行うのと同じです"
@@ -6597,6 +6600,9 @@ help = "ワークフロー入力を `NAME=VALUE` で渡す。値は文字列と�
 
 [cli.help._root.agent.workflow-run.arg.json_inputs]
 help = "ワークフロー入力を `NAME=JSON` で渡す。文字列以外の値に使う。入力が複数あるときはオプションを繰り返す"
+
+[cli.help._root.agent.workflow-run.arg.file_inputs]
+help = "ワークフロー入力を `NAME=PATH` で渡す。ファイルの内容を文字列として送る。ファイルはコマンド実行時に読み込み、UTF-8 でなければならない。入力が複数あるときはオプションを繰り返す"
 
 [cli.help._root.agent.workflow-run.arg.task]
 help = "定義が `tasks` に宣言したこのタスクだけを実行する"

@@ -113,20 +113,28 @@ pub(super) fn agent_command_to_method_params(
             file,
             inputs,
             json_inputs,
+            file_inputs,
             task,
             ..
-        } => workflow_submit(*workspace_id, file, inputs, json_inputs, task.as_deref()),
+        } => workflow_submit(
+            *workspace_id,
+            file,
+            &text_inputs(inputs, file_inputs),
+            json_inputs,
+            task.as_deref(),
+        ),
         WorkflowRun {
             workspace_id,
             definition,
             inputs,
             json_inputs,
+            file_inputs,
             task,
             ..
         } => workflow_submit(
             *workspace_id,
             &stored_definition(definition),
-            inputs,
+            &text_inputs(inputs, file_inputs),
             json_inputs,
             task.as_deref(),
         ),
@@ -618,6 +626,26 @@ fn workflow_submit(
         p["task"] = serde_json::Value::from(task);
     }
     (method, p)
+}
+
+/// `--input` 값 뒤에 `--input-file` 이 가리킨 파일의 글을 문자열 입력으로 잇는다. 파일은 지금 읽고,
+/// 읽지 못하거나 UTF-8 이 아니면 알리고 끝낸다. 같은 이름을 둘 다 주면 파일의 글이 남는다.
+fn text_inputs(inputs: &[(String, String)], files: &[(String, String)]) -> Vec<(String, String)> {
+    let mut all = inputs.to_vec();
+    for (name, path) in files {
+        let text = std::fs::read_to_string(path).unwrap_or_else(|e| {
+            crate::out::errln!(
+                "{}",
+                tasty_i18n::t_args(
+                    "cli.agent.flag_file_read_failed",
+                    &[path, "--input-file", &e.to_string()]
+                )
+            );
+            std::process::exit(1);
+        });
+        all.push((name.clone(), text));
+    }
+    all
 }
 
 /// JSON 파일(`-` 는 표준 입력)을 읽는다. 읽지 못하거나 JSON 이 아니면 알리고 끝낸다.

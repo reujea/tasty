@@ -6798,8 +6798,11 @@ help = "以 `NAME=VALUE` 形式给出一个工作流输入，值按字符串发�
 [cli.help._root.agent.workflow-submit.arg.json_inputs]
 help = "以 `NAME=JSON` 形式给出一个工作流输入，用于非字符串的值（数字、布尔值、列表、对象）。有多个输入时重复该选项"
 
+[cli.help._root.agent.workflow-submit.arg.file_inputs]
+help = "以 `NAME=PATH` 形式给出一个工作流输入，文件的内容按字符串发送。文件在命令运行时读取，必须是 UTF-8。有多个输入时重复该选项"
+
 [cli.help._root.agent.workflow-submit.arg.task]
-help = "只运行工作流在 `tasks` 中声明的这一个任务。它的输入字段由 `--input` 和 `--input-json` 填写，工作流的 job 不会运行"
+help = "只运行工作流在 `tasks` 中声明的这一个任务。它的输入字段由 `--input`、`--input-file` 和 `--input-json` 填写，工作流的 job 不会运行"
 
 [cli.help._root.agent.workflow-run]
 about = "运行已保存的工作流定义。相当于用 `workflow-def-save` 保存的文件执行 `workflow-submit`"
@@ -6818,6 +6821,9 @@ help = "以 `NAME=VALUE` 形式给出一个工作流输入，值按字符串发�
 
 [cli.help._root.agent.workflow-run.arg.json_inputs]
 help = "以 `NAME=JSON` 形式给出一个工作流输入，用于非字符串的值。有多个输入时重复该选项"
+
+[cli.help._root.agent.workflow-run.arg.file_inputs]
+help = "以 `NAME=PATH` 形式给出一个工作流输入，文件的内容按字符串发送。文件在命令运行时读取，必须是 UTF-8。有多个输入时重复该选项"
 
 [cli.help._root.agent.workflow-run.arg.task]
 help = "只运行定义在 `tasks` 中声明的这一个任务"

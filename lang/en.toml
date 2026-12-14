@@ -6665,8 +6665,11 @@ help = "A workflow input as `NAME=VALUE`; the value is sent as a string. Repeat 
 [cli.help._root.agent.workflow-submit.arg.json_inputs]
 help = "A workflow input as `NAME=JSON`, for values that are not strings (numbers, booleans, lists, objects). Repeat for more inputs"
 
+[cli.help._root.agent.workflow-submit.arg.file_inputs]
+help = "A workflow input as `NAME=PATH`; the text of the file is sent as a string. The file is read when the command runs and must be UTF-8. Repeat for more inputs"
+
 [cli.help._root.agent.workflow-submit.arg.task]
-help = "Run only this task, one the workflow declares under `tasks`. Its input fields are filled from `--input` and `--input-json`; the jobs of the workflow do not run"
+help = "Run only this task, one the workflow declares under `tasks`. Its input fields are filled from `--input`, `--input-file` and `--input-json`; the jobs of the workflow do not run"
 
 [cli.help._root.agent.workflow-run]
 about = "Run a saved workflow definition. Works like `workflow-submit` with the file that `workflow-def-save` stored"
@@ -6685,6 +6688,9 @@ help = "A workflow input as `NAME=VALUE`; the value is sent as a string. Repeat 
 
 [cli.help._root.agent.workflow-run.arg.json_inputs]
 help = "A workflow input as `NAME=JSON`, for values that are not strings. Repeat for more inputs"
+
+[cli.help._root.agent.workflow-run.arg.file_inputs]
+help = "A workflow input as `NAME=PATH`; the text of the file is sent as a string. The file is read when the command runs and must be UTF-8. Repeat for more inputs"
 
 [cli.help._root.agent.workflow-run.arg.task]
 help = "Run only this task, one the definition declares under `tasks`"

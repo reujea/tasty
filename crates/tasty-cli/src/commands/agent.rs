@@ -211,9 +211,14 @@ pub enum AgentCommands {
         /// (numbers, booleans, lists, objects). Repeat for more inputs.
         #[arg(long = "input-json", value_name = "NAME=JSON", value_parser = parse_json_input)]
         json_inputs: Vec<(String, serde_json::Value)>,
+        /// A workflow input as `NAME=PATH`; the text of the file is sent as a
+        /// string. The file is read when the command runs and must be UTF-8.
+        /// Repeat for more inputs.
+        #[arg(long = "input-file", value_name = "NAME=PATH", value_parser = parse_text_input)]
+        file_inputs: Vec<(String, String)>,
         /// Run only this task, one the workflow declares under `tasks`. Its
-        /// input fields are filled from `--input` and `--input-json`; the jobs
-        /// of the workflow do not run.
+        /// input fields are filled from `--input`, `--input-file` and
+        /// `--input-json`; the jobs of the workflow do not run.
         #[arg(long, value_name = "NAME")]
         task: Option<String>,
     },
@@ -237,6 +242,11 @@ pub enum AgentCommands {
         /// Repeat for more inputs.
         #[arg(long = "input-json", value_name = "NAME=JSON", value_parser = parse_json_input)]
         json_inputs: Vec<(String, serde_json::Value)>,
+        /// A workflow input as `NAME=PATH`; the text of the file is sent as a
+        /// string. The file is read when the command runs and must be UTF-8.
+        /// Repeat for more inputs.
+        #[arg(long = "input-file", value_name = "NAME=PATH", value_parser = parse_text_input)]
+        file_inputs: Vec<(String, String)>,
         /// Run only this task, one the definition declares under `tasks`.
         #[arg(long, value_name = "NAME")]
         task: Option<String>,

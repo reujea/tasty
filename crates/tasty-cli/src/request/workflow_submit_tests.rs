@@ -127,6 +127,37 @@ fn workflow_submit_sends_inputs_as_strings_and_json_values() {
     );
 }
 
+/// `--input-file` 은 파일의 글을 그대로 문자열 입력으로 싣는다. JSON 처럼 보이는 글도 문자열로 남는다.
+#[test]
+fn workflow_submit_sends_the_text_of_a_file_as_a_string_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("run.json");
+    std::fs::write(
+        &path,
+        r#"{"contract_version":2,"jobs":[{"id":"a","graph":{"tasks":[
+            {"id":"r","command":{"kind":"run","command":["true"]}}]}}]}"#,
+    )
+    .unwrap();
+    let brief = dir.path().join("brief.md");
+    std::fs::write(&brief, "# 할 일\n{\"a\": 1}\n").unwrap();
+    let r = req(&[
+        "tasty",
+        "agent",
+        "workflow-submit",
+        "--workspace",
+        "3",
+        path.to_str().unwrap(),
+        "--input",
+        "sha=abc",
+        "--input-file",
+        &format!("brief={}", brief.display()),
+    ]);
+    assert_eq!(
+        r.params["inputs"],
+        serde_json::json!({"sha": "abc", "brief": "# 할 일\n{\"a\": 1}\n"})
+    );
+}
+
 /// 선언한 task 의 명령에도 workspace 가 채워지고, `--task` 는 요청의 `task` 로 간다.
 #[test]
 fn workflow_submit_fills_declared_tasks_and_names_the_task_to_run_alone() {
