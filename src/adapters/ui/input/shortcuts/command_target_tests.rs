@@ -759,7 +759,7 @@ fn two_categories() -> (
     (state, session)
 }
 
-/// 설정에서 `want` 전환으로 판정되는 modifier 조합(ctrl, shift, alt, option).
+/// 설정에서 `want` 전환으로 판정되는 modifier 조합(ctrl, shift, alt, extra).
 fn switch_held(
     kb: &crate::settings::KeybindingSettings,
     want: crate::adapters::ui::switch_overlay::SwitchTarget,
@@ -777,7 +777,7 @@ fn received_switch(
     want: crate::adapters::ui::switch_overlay::SwitchTarget,
     key: &str,
 ) -> usize {
-    let [ctrl, shift, alt, option] = switch_held(kb, want);
+    let [ctrl, shift, alt, extra] = switch_held(kb, want);
     use winit::keyboard::ModifiersState as Mods;
     let mut mods = Mods::empty();
     mods.set(Mods::CONTROL, ctrl);
@@ -785,7 +785,7 @@ fn received_switch(
     mods.set(
         Mods::ALT,
         if cfg!(target_os = "macos") {
-            option
+            extra
         } else {
             alt
         },
@@ -795,7 +795,7 @@ fn received_switch(
         if cfg!(target_os = "macos") {
             alt
         } else {
-            option
+            extra
         },
     );
     let (mut state, session) = two_categories();

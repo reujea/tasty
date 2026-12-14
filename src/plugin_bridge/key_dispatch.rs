@@ -385,10 +385,10 @@ mod tests {
         );
     }
 
-    /// 물리 Ctrl+Alt+Z 의 저장 토큰(`tasty_key_match::token_axes`: macOS 는 `option`, 다른 OS 는 `alt`).
+    /// 물리 Ctrl+Alt+Z 의 저장 토큰(`tasty_key_match::token_axes`: macOS 는 `extra`, 다른 OS 는 `alt`).
     fn ctrl_alt_z_binding() -> &'static str {
         if cfg!(target_os = "macos") {
-            "ctrl+option+z"
+            "ctrl+extra+z"
         } else {
             "ctrl+alt+z"
         }

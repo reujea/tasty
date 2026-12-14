@@ -26,7 +26,7 @@ fn notice_line(notice: &BundleNotice) -> String {
             &[&names.len().to_string(), &names.join(", ")],
         ),
         BundleNotice::OsReserved { os, combos } => {
-            // 예약 목록은 option 조합뿐이고 Windows·Linux 의 option 표기는 표시 설정과 무관하다.
+            // 예약 목록은 extra 조합뿐이고 Windows·Linux 의 extra 표기는 표시 설정과 무관하다.
             let general = tasty_settings::GeneralSettings::default();
             let shown: Vec<String> = combos
                 .iter()
@@ -241,7 +241,7 @@ mod tests {
         let line = |os| {
             notice_line(&BundleNotice::OsReserved {
                 os,
-                combos: vec!["option+l".into()],
+                combos: vec!["extra+l".into()],
             })
         };
         let (win, linux) = (line(ReservedOs::Windows), line(ReservedOs::Linux));

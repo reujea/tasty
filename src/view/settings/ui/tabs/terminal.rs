@@ -5,6 +5,33 @@ use crate::adapters::ui::icons;
 use crate::i18n::t;
 use crate::settings::Settings;
 use tasty_settings::ShellPathStatus;
+#[cfg(target_os = "macos")]
+pub(crate) fn draw_alt_key(ui: &mut egui::Ui, settings: &mut Settings) {
+    let th = crate::theme::theme();
+    vspace(ui, th.spacing_sm);
+    let row = SettingsRow::new(t("settings.keybindings.alt_key_label"))
+        .caption(t("settings.keybindings.alt_key_desc"));
+    let col = settings_label_column(ui, &th, [&row]);
+    row.show(ui, &th, col, |ui| {
+        choice_select(
+            ui,
+            &th,
+            "mac_alt_key",
+            &mut settings.general.mac_alt_key,
+            &[
+                Choice {
+                    value: "command",
+                    label: t("settings.keybindings.alt_key_cmd"),
+                },
+                Choice {
+                    value: "option",
+                    label: t("settings.keybindings.alt_key_option"),
+                },
+            ],
+            th.field_width_md,
+        );
+    });
+}
 use tasty_ui_widgets::{SettingsRow, settings_label_column, vspace};
 
 pub fn draw_terminal_tab(ui: &mut egui::Ui, settings: &mut Settings) {
@@ -118,7 +145,16 @@ pub fn draw_terminal_tab(ui: &mut egui::Ui, settings: &mut Settings) {
                 },
                 Choice {
                     value: "alt",
-                    label: t("settings.terminal.link_modifier_alt"),
+                    label: t(if cfg!(target_os = "macos") {
+                        "settings.terminal.link_modifier_option"
+                    } else {
+                        "settings.terminal.link_modifier_alt"
+                    }),
+                },
+                #[cfg(target_os = "macos")]
+                Choice {
+                    value: "super",
+                    label: t("settings.terminal.link_modifier_cmd"),
                 },
                 Choice {
                     value: "none",
@@ -512,11 +548,19 @@ mod tests {
             ),
             (
                 t("settings.terminal.link_modifier_ctrl"),
-                "settings.terminal.link_modifier_alt",
+                if cfg!(target_os = "macos") {
+                    "settings.terminal.link_modifier_option"
+                } else {
+                    "settings.terminal.link_modifier_alt"
+                },
                 "alt",
             ),
             (
-                t("settings.terminal.link_modifier_alt"),
+                t(if cfg!(target_os = "macos") {
+                    "settings.terminal.link_modifier_option"
+                } else {
+                    "settings.terminal.link_modifier_alt"
+                }),
                 "settings.terminal.link_modifier_none",
                 "none",
             ),

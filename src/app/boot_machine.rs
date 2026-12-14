@@ -159,6 +159,7 @@ impl App {
         boot_t0: Instant,
         window_hidden: bool,
     ) {
+        tasty_settings::keybindings::apply_mac_alt_key(&settings.general);
         let settings_origin = settings.origin;
         let (db_init_error, invalid_theme_name) = self.init_boot_db_and_theme(&mut settings);
 

@@ -47,5 +47,7 @@ pub use plugin::draw_plugin_tab;
 pub use remote_attach::draw_remote_attach_tab;
 pub use remote_transfer::draw_remote_transfer_tab;
 pub use task_pipeline::draw_task_pipeline_tab;
+#[cfg(target_os = "macos")]
+pub(super) use terminal::draw_alt_key;
 pub use terminal::{draw_terminal_mouse_capture_tab, draw_terminal_tab, draw_terminal_tui_tab};
 pub use terminal_input::draw_terminal_input_tab;

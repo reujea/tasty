@@ -431,6 +431,8 @@ reverse_screen_label = "Reverse-screen flash (DECSCNM):"
 bell_sound_label = "Bell sound:"
 link_modifier_label = "Link click modifier:"
 link_modifier_ctrl = "Ctrl"
+link_modifier_cmd = "Cmd"
+link_modifier_option = "Option"
 link_modifier_alt = "Alt"
 link_modifier_none = "Disable left-click opening"
 allow_clipboard_read_label = "Allow clipboard read (OSC 52):"
@@ -606,6 +608,10 @@ coalesce_interval_label = "Coalesce interval (ms):"
 bell_notification = "Show bell notifications"
 
 [settings.keybindings]
+alt_key_label = "Alt key mapping:"
+alt_key_desc = "Saved shortcuts stay the same. `alt` uses the selected key and `extra` uses the other."
+alt_key_cmd = "Cmd"
+alt_key_option = "Option"
 toggle_child_graph_label = "Toggle child graph:"
 heading = "Keybindings"
 new_workspace_label = "New workspace:"
@@ -815,6 +821,7 @@ ie_preview_intro_one = "{} — {} of {} binding differs; {} selected. Apply show
 ie_show_all = "Show all {}"
 
 [settings.keybindings.subtab]
+alt_key = "Alt key"
 general = "General"
 workspace = "Workspace"
 pane = "Pane"
@@ -4376,10 +4383,10 @@ about = "Inject a modifier hold (no flags = release). `--elapsed-ms` backdates t
 help = "Hold the ctrl axis"
 
 [cli.help._root.debug.modifier-hint.hold.arg.alt]
-help = "Hold the `alt` token — the physical key differs by platform: Command on macOS, Alt elsewhere"
+help = "Hold the `alt` modifier using the current key mapping"
 
-[cli.help._root.debug.modifier-hint.hold.arg.option]
-help = "Hold the `option` token — the physical key differs by platform: Option on macOS, Win on Windows, Super elsewhere"
+[cli.help._root.debug.modifier-hint.hold.arg.extra]
+help = "Hold the `extra` modifier using the current key mapping"
 
 [cli.help._root.debug.modifier-hint.hold.arg.shift]
 help = "Hold the shift axis"
@@ -7574,7 +7581,9 @@ tab_title_fallback = "Shell"
 recovery_unresolved = "Resource recovery is unresolved."
 
 [keys]
-os_key_name = "Write Win, Super and Option as `option`, and Cmd as `alt`."
+os_key_name = "Write Alt as `alt` and Win/Super as `extra`."
+os_key_name_macos_cmd_alt = "Write Cmd as `alt` and Option as `extra`."
+os_key_name_macos_option_alt = "Write Option as `alt` and Cmd as `extra`."
 
 [keys.os_reserved]
 windows = "Windows may use {} itself, so Tasty might not receive it."

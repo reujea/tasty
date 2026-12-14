@@ -44,7 +44,7 @@ L2 섹션은 좌측에 목록으로 뜨고 **필터 텍스트로 검색** 가능
 
 ### 고정 선택지 드롭다운
 
-General 의 닫기 동작(`close_behavior`: ask · minimize · quit), Terminal 의 링크 수식키(`link_click_modifier`: ctrl · alt · none)는 공용 Select 로 그린다. 트리거 높이는 `select-height`이고 폭은 닫기 동작이 `field-width-lg`, 링크 수식키가 `field-width-md`다. 고른 옵션은 위 문자열 그대로 저장한다.
+General 의 닫기 동작(`close_behavior`: ask · minimize · quit), Terminal 의 링크 수식키(`link_click_modifier`: ctrl · alt · macOS 전용 super · none)는 공용 Select 로 그린다. 트리거 높이는 `select-height`이고 폭은 닫기 동작이 `field-width-lg`, 링크 수식키가 `field-width-md`다. 고른 옵션은 위 문자열 그대로 저장한다.
 
 - 저장 값이 목록에 없으면(설정 파일 손편집 등) 목록 끝에 `<값> (unknown)` 행을 붙여 선택해 두고 값을 덮어쓰지 않는다. 이 행을 다시 골라도 값은 그대로이며, 목록의 옵션을 고르면 첫 옵션이라도 바로 그 값이 된다.
 - `close_behavior`·`link_click_modifier` 는 시작할 때 설정을 읽으면서 목록 밖 값을 기본값으로 정규화하므로, 이 두 설정에서 이 행은 정규화를 거치지 않은 값에서만 보인다.

@@ -12,7 +12,7 @@ const BINDING_ALT: ModifiersState = ModifiersState::SUPER;
 #[cfg(not(target_os = "macos"))]
 const BINDING_ALT: ModifiersState = ModifiersState::ALT;
 
-/// macOS 에서 바인딩 `option` 토큰에 대응하는 modifier(Option = winit `ALT`). 다른 OS 의 Win·Super 는 별도 시험이 본다.
+/// macOS 에서 바인딩 `extra` 토큰에 대응하는 modifier(Option = winit `ALT`). 다른 OS 의 Win·Super 는 별도 시험이 본다.
 #[cfg(target_os = "macos")]
 const BINDING_OPTION: ModifiersState = ModifiersState::ALT;
 
@@ -277,9 +277,9 @@ fn alt_binding_matches_alt_modifier_on_non_macos() {
 #[cfg(not(target_os = "macos"))]
 fn option_binding_matches_win_super_on_non_macos() {
     let key = k_char("t");
-    assert!(matches_binding("option+t", &key, ModifiersState::SUPER));
-    assert!(!matches_binding("option+t", &key, ModifiersState::ALT));
-    assert!(!matches_binding("option+t", &key, mods_none()));
+    assert!(matches_binding("extra+t", &key, ModifiersState::SUPER));
+    assert!(!matches_binding("extra+t", &key, ModifiersState::ALT));
+    assert!(!matches_binding("extra+t", &key, mods_none()));
     assert!(!matches_binding("t", &key, ModifiersState::SUPER));
 }
 
@@ -815,7 +815,7 @@ fn default_new_workspace_key_mods() -> (Key, ModifiersState) {
                 mods |= BINDING_ALT;
             }
             #[cfg(target_os = "macos")]
-            if p.option {
+            if p.extra {
                 mods |= BINDING_OPTION;
             }
             (k_char(p.key), mods)

@@ -159,7 +159,7 @@ thread_local! {
         ),
         Specimen::new(
             &[],
-            &[("clipboard-viewer/clear", Value::Custom("option+l".into()))],
+            &[("clipboard-viewer/clear", Value::Custom("extra+l".into()))],
             None,
         ),
     ]);
@@ -240,7 +240,7 @@ fn split_custom(keys: &str) -> Vec<&str> {
         .collect()
 }
 
-/// 시안의 Windows 견본처럼 Windows 예약 목록으로 경고 문구를 만든다. `option` 은 Windows 의 `Win` 으로 적는다.
+/// 시안의 Windows 견본처럼 Windows 예약 목록으로 경고 문구를 만든다. `extra` 은 Windows 의 `Win` 으로 적는다.
 fn windows_reserved_caption(keys: &[&str]) -> Option<String> {
     let key = keys
         .iter()
@@ -248,12 +248,12 @@ fn windows_reserved_caption(keys: &[&str]) -> Option<String> {
     Some(t_fmt("keys.os_reserved.windows", &windows_display(key)))
 }
 
-/// 슬롯·caption 의 사용자 표기. 갤러리는 시안의 Windows 견본을 따라 `option` 을 `Win` 으로 적는다
+/// 슬롯·caption 의 사용자 표기. 갤러리는 시안의 Windows 견본을 따라 `extra` 을 `Win` 으로 적는다
 /// (본체는 `KeybindingSettings::format_display` 가 OS 마다 고른다).
 fn windows_display(key: &str) -> String {
     let lower = key.to_ascii_lowercase();
-    if lower.starts_with("option+") || lower.contains("+option+") {
-        display_key(&lower.replace("option+", "win+"))
+    if lower.starts_with("extra+") || lower.contains("+extra+") {
+        display_key(&lower.replace("extra+", "win+"))
     } else {
         display_key(key)
     }

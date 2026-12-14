@@ -1,7 +1,7 @@
 //! 바인딩 문자열을 macOS NSMenuItem 의 key equivalent 와 수식키로 바꾼다.
 //!
 //! 수식키는 [키 매핑 정책](../../../docs/design/policies/key-mapping.md)의 macOS 매핑을 따른다:
-//! `ctrl` → Control, `shift` → Shift, `option` → Option, `alt` → Command(위치 기반 추상화).
+//! `ctrl` → Control, `shift` → Shift, `extra` → Option, `alt` → Command(위치 기반 추상화).
 //! 키 이름은 `tasty-key-match` 가 받는 이름 집합과 같고, 이름 키는 AppKit 기능 키 문자
 //! (`NSF1FunctionKey` 등)나 제어 문자로 바꾼다. 메뉴로 나타낼 수 없는 키는 빈 문자열이라
 //! 단축키 없는 메뉴 항목이 된다.
@@ -35,8 +35,16 @@ pub fn menu_key_equivalent(binding: &str) -> MenuKeyEquivalent {
         key,
         control: parsed.ctrl,
         shift: parsed.shift,
-        option: parsed.option,
-        command: parsed.alt,
+        option: if tasty_settings::keybindings::alt_uses_command(true) {
+            parsed.extra
+        } else {
+            parsed.alt
+        },
+        command: if tasty_settings::keybindings::alt_uses_command(true) {
+            parsed.alt
+        } else {
+            parsed.extra
+        },
     }
 }
 
@@ -101,7 +109,7 @@ mod tests {
             }
         );
         assert_eq!(
-            menu_key_equivalent("Ctrl+Option+Q"),
+            menu_key_equivalent("Ctrl+Extra+Q"),
             MenuKeyEquivalent {
                 key: "q".into(),
                 control: true,

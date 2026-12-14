@@ -34,9 +34,8 @@ impl NumericSwitch {
         mods: ModifiersState,
         categories: bool,
     ) -> Option<Self> {
-        let (alt, option) = tasty_key_match::token_axes(mods);
-        let modifier_axis =
-            switch_target_for(kb, mods.control_key(), mods.shift_key(), alt, option);
+        let (alt, extra) = tasty_key_match::token_axes(mods);
+        let modifier_axis = switch_target_for(kb, mods.control_key(), mods.shift_key(), alt, extra);
         let axes = [
             (
                 NumericAxis::Tab,

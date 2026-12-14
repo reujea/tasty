@@ -1,7 +1,7 @@
 //! 키 하나를 설정이 보낼 값으로 적는 규칙(KeyRecorder). 앱의 녹화와 갤러리의 녹화가 같은 winit 사건을
 //! [`record_any_key`] 에 넘긴다.
 //!
-//! 값은 눌린 수식키를 ctrl·alt·option·shift 순서로 적고 키 이름을 붙여 `+` 로 잇는다. alt·option 은 하단 수식키 열의
+//! 값은 눌린 수식키를 ctrl·alt·extra·shift 순서로 적고 키 이름을 붙여 `+` 로 잇는다. alt·extra 은 하단 수식키 열의
 //! 위치로 정한다([`token_axes_for`](crate::token_axes_for)). 키 이름은 물리 키로 정해(IME·Option 변환에 영향받지 않는다)
 //! 단축키 녹화와 같은 이름을 쓴다. 문장부호는 물리 키 이름(`minus`, `=`, `,`, `'` …)이다. 물리 키 이름이 없으면
 //! 논리 이름 키, 그다음 논리 문자 하나를 소문자로 쓴다(정본 `KeyRecorder.jsx` 의 문자 폴백).
@@ -169,18 +169,18 @@ fn is_modifier_only(key: &Key) -> bool {
     )
 }
 
-/// 눌린 수식키와 키 이름으로 키 하나의 값을 만든다. `macos` 는 창의 OS 다(macOS Command 가 alt, Option 이 option).
+/// 눌린 수식키와 키 이름으로 키 하나의 값을 만든다. `macos` 는 창의 OS 다(macOS Command 가 alt, Option 이 extra).
 fn any_key_value(mods: ModifiersState, macos: bool, key: &str) -> String {
-    let (alt, option) = crate::token_axes_for(mods, macos);
-    any_key_value_parts(mods.control_key(), alt, option, mods.shift_key(), key)
+    let (alt, extra) = crate::token_axes_for(mods, macos);
+    any_key_value_parts(mods.control_key(), alt, extra, mods.shift_key(), key)
 }
 
-fn any_key_value_parts(ctrl: bool, alt: bool, option: bool, shift: bool, key: &str) -> String {
+fn any_key_value_parts(ctrl: bool, alt: bool, extra: bool, shift: bool, key: &str) -> String {
     let mut parts = Vec::new();
     for (held, name) in [
         (ctrl, "ctrl"),
         (alt, "alt"),
-        (option, "option"),
+        (extra, "extra"),
         (shift, "shift"),
     ] {
         if held {
@@ -220,7 +220,7 @@ fn character_token(text: &str) -> Option<String> {
 }
 
 /// 녹화 중 받은 winit 키 사건 하나의 값. 뗌, 눌러 둔 키의 반복, 수식키만 누름, 이름 없는 키는 `None` 이고 녹화는 계속
-/// 기다린다. `mods` 는 그 사건 순간의 수식키 상태, `macos` 는 창의 OS 다(macOS Command 가 alt, Option 이 option).
+/// 기다린다. `mods` 는 그 사건 순간의 수식키 상태, `macos` 는 창의 OS 다(macOS Command 가 alt, Option 이 extra).
 /// 앱의 설정 화면과 갤러리 예제가 같은 사건을 이 함수에 넘긴다.
 pub fn record_any_key(
     physical: &PhysicalKey,
@@ -241,7 +241,7 @@ pub fn record_any_key(
 mod tests {
     use super::*;
 
-    /// 키 하나 녹화의 값 표. 수식키 순서, macOS 의 Command(alt)·Option(option), 다른 OS 의 Alt·Win/Super,
+    /// 키 하나 녹화의 값 표. 수식키 순서, macOS 의 Command(alt)·Option(extra), 다른 OS 의 Alt·Win/Super,
     /// 물리 키 이름으로 적는 문장부호(Quote 포함), 수식키 없는 키와 Escape·Tab·Enter, 물리 키 이름이 없는 키의 논리
     /// 문자 폴백(Num Lock 이 켜진 키패드 1). 각 행은 실제 사건처럼 물리·논리 키를 함께 [`record_any_key`] 에 넘긴다.
     /// 값은 바인딩 파서로 다시 읽어 같은 수식키 축과 같은 키가 되는지 확인한다(M6b 의 왕복 시험을 대신하지 않는다).
@@ -303,7 +303,7 @@ mod tests {
                 false,
                 KeyCode::KeyK,
                 ch("k"),
-                "option+k",
+                "extra+k",
                 "k",
             ),
             // macOS Cmd+C 는 alt+c 다.
@@ -320,7 +320,7 @@ mod tests {
                 true,
                 KeyCode::Slash,
                 ch("÷"),
-                "option+/",
+                "extra+/",
                 "/",
             ),
             (
@@ -336,7 +336,7 @@ mod tests {
                 false,
                 KeyCode::KeyK,
                 ch("k"),
-                "ctrl+alt+option+shift+k",
+                "ctrl+alt+extra+shift+k",
                 "k",
             ),
             (
@@ -344,7 +344,7 @@ mod tests {
                 true,
                 KeyCode::Escape,
                 named(NamedKey::Escape),
-                "ctrl+alt+option+shift+escape",
+                "ctrl+alt+extra+shift+escape",
                 "escape",
             ),
             (none, false, KeyCode::Minus, ch("-"), "minus", "minus"),
@@ -386,16 +386,16 @@ mod tests {
             );
             assert!(crate::binding_key_recognized(want), "{want}");
             let parsed = crate::parse_binding(want).unwrap();
-            let (alt, option) = crate::token_axes_for(mods, macos);
+            let (alt, extra) = crate::token_axes_for(mods, macos);
             assert_eq!(
                 (
                     parsed.ctrl,
                     parsed.alt,
-                    parsed.option,
+                    parsed.extra,
                     parsed.shift,
                     parsed.key
                 ),
-                (mods.control_key(), alt, option, mods.shift_key(), key),
+                (mods.control_key(), alt, extra, mods.shift_key(), key),
                 "{want}"
             );
         }

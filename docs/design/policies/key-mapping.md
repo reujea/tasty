@@ -29,20 +29,20 @@ macOS 의 **Cmd** 는 Windows/Linux 의 **Alt** 와 같은 물리적 위치다. 
 | `ctrl` | Ctrl | Ctrl | Control (⌃) |
 | `alt` | Alt | Alt | **Command (⌘)** |
 | `shift` | Shift | Shift | Shift |
-| `option` | Win | Super | Option (⌥) |
+| `extra` | Win | Super | Option (⌥) |
 
-macOS 에서만 `alt` 토큰이 Cmd(⌘)에 매핑된다(물리 위치가 Win/Linux 의 Alt 와 동일하므로). 같은 이유로 `option` 은 macOS 의 Option 과 Windows·Linux 의 Win·Super 를 가리킨다. 둘 다 Ctrl 과 Alt·Cmd 사이에 있다. 예: 프리셋 `new_tab = "alt+t"` 는 Win/Linux 에서 Alt+T, macOS 에서 ⌘+T 로 눌린다. 프리셋은 **하나의 바인딩 문자열 집합**을 쓰지만 OS별 매핑으로 각 OS 에서 자연스러운 조합으로 느껴진다.
+표는 기본 설정이다. macOS의 **설정 → 단축키 → Alt 키**에서 `general.mac_alt_key`를 `command`(기본값) 또는 `option`으로 선택한다. Option을 고르면 `alt`는 Option, `extra`는 Command다. 저장한 단축키 문자열은 그대로 두고 설정 적용 시점에 키 해석을 바꾼다.
 
 ### 캡처(설정 UI) / 매칭(런타임)
 
-- **캡처**: winit `ModifiersState` → 토큰. macOS `super_key() → "alt"` · `alt_key() → "option"`, 기타 `alt_key() → "alt"` · `super_key() → "option"`; `control_key() → "ctrl"`, `shift_key() → "shift"`. macOS 에서 ⌘+N 도, Windows 에서 Alt+N 도 동일하게 `"alt+n"` 저장. Windows 의 Win+K·Linux 의 Super+K·macOS 의 ⌥+K 는 모두 `"option+k"` 다.
-- **매칭**: winit `ModifiersState` 와 비교. `"ctrl" → control_key()`, `"alt" → macOS super_key() / 기타 alt_key()`, `"option" → macOS alt_key() / 기타 super_key()`, `"shift" → shift_key()`. 두 축의 대응은 `tasty_key_match::token_axes` 한 곳에서 정하고 녹화·단축키·전환 표시·보조키 도움말이 같이 쓴다.
-- **링크 클릭 수식키**: 설정 `general.link_click_modifier` 는 바인딩 토큰이 아니라 물리 키 이름이다. 값 `alt` 는 물리 Alt(macOS Option)다. 클릭 판정과 보조키 도움말이 함께 쓰는 것은 이 값을 토큰 조합(macOS `option`, 기타 `alt`)으로 옮기는 `tasty_key_match::link_click_combo`(OS를 인자로 받는 판 `link_click_combo_for`)다. 클릭 판정(`link_click_modifiers_held`)은 지금 키 상태를 `token_axes` 로 토큰 축으로 바꿔 그 조합과 대조하고, 도움말은 `ModifiersChanged` 에서 `token_axes` 로 만든 섹션 조합과 그 조합을 비교한다([터미널 링크](../../features/terminal-link/index.md#트리거-사용자-행동)).
+녹화와 실행은 `tasty_key_match::token_axes`에서 같은 대응표를 쓴다. 기본 설정에서 macOS ⌘+N과 Windows Alt+N은 모두 `alt+n`이다. macOS에서 Option을 고르면 ⌥+N을 `alt+n`으로 녹화한다.
+메뉴와 키캡은 해석한 물리 키의 표시 방식을 따른다.
+링크 클릭은 `general.link_click_modifier`에서 물리 키를 고른다. `ctrl`이 기본이고 `alt`는 macOS Option이다. macOS에서만 `super`로 Command를 고를 수 있다. 다른 OS에서는 저장값을 보존하고 Ctrl로 처리한다. `none`은 왼쪽 클릭 열기를 끈다. 클릭과 도움말은 `tasty_key_match::link_click_combo`를 공유한다.
 - **egui 경로**: egui-winit 은 Win·Super 를 macOS 에서만(`mac_cmd`) 담는다. 그래서 `GpuState::handle_egui_event` 가 `ModifiersChanged` 마다 `tasty_key_match::note_modifiers` 로 그 상태를 egui 문맥에 남기고, 창이 포커스를 잃으면 비운다. egui 입력으로 판정하는 단축키(`any_binding_pressed_egui`·`consume_binding_egui`)·워크스페이스 전환 키캡·explorer 드래그 반전은 `super_held` 로 그 값을 읽어 `token_axes_egui` 에 넘긴다.
 
 ### OS 키 이름 토큰
 
-저장 토큰은 `ctrl`·`alt`·`option`·`shift` 넷뿐이다. `cmd`·`command`·`super`·`win`·`meta` 같은 OS 키 이름은 받지 않고 `option`·`alt` 로 바꾸지도 않는다. winit 의 `super` 는 macOS 에서 Command(`alt` 위치), 다른 OS 에서 Win·Super(`option` 위치)라 같은 낱말이 OS 마다 다른 위치를 가리키고, `meta` 는 환경마다 Alt 나 Super 를 뜻한다. 이 낱말을 정규화하면 저장 문자열의 뜻이 저장한 OS 에 따라 달라져 설정 파일이 OS 독립이 아니게 된다. 이런 바인딩은 인식되지 않는 키로 남아 어떤 입력과도 맞지 않는다. plugin 단축키처럼 텍스트 값을 보이는 곳은 일반 해석 실패 문구 대신 "Win·Super·Option 은 `option`, Cmd 는 `alt` 로 적는다" 는 안내(`keys.os_key_name`)를 보인다. 판정은 `tasty_settings::keybindings::os_keys::uses_os_key_name` 이 `+` 로 나눈 조각에서 `cmd`·`super`·`win`·`meta` 를 찾는 것이다.
+수식키 토큰은 `ctrl`, `alt`, `extra`, `shift`다. 기존 `option`은 자동 변환하지 않는다. 예를 들어 `option+k`는 `extra+k`로 다시 지정한다.
 
 ### OS 가 가로채는 조합
 
@@ -85,7 +85,7 @@ Windows 의 Win+L·Win+D·Win+E 같은 셸 예약 조합과 GNOME·KDE 의 Super
   되돌리려면 프리셋을 재적용한다.
 - **modifier 없는 바인딩은 modifier-hint 오버레이에 뜨지 않는다** — 오버레이는 홀드 중인
   modifier 조합에 속한 바인딩만 나열하므로, 조합이 없는 바인딩은 속할 섹션이 없다.
-- **`option` 바인딩이 없으면 Win·Super 홀드는 modifier-hint 를 띄우지 않는다**(macOS 밖) — 타일링 WM·Super+드래그로
+- **`extra` 바인딩이 없으면 Win·Super 홀드는 modifier-hint 를 띄우지 않는다**(macOS 밖) — 타일링 WM·Super+드래그로
   이 키를 오래 누르는 사용이 흔하다. Alt·Ctrl·Shift 와 macOS Option 은 빈 조합도 보인다.
 
 ## 웹 화면의 키 처리 원칙
@@ -414,19 +414,19 @@ macOS 사용자를 위한 표시 커스터마이징: `GeneralSettings::{alt,opti
 
 설정의 3개 표시 방식 드롭다운과 modifier-hint의 키캡(`combo_keycap_parts`, `src/adapters/ui/modifier_hint_overlay.rs`)은 `tasty_icons::{CMD_KEY,OPTION_KEY,SHIFT_KEY}`와 `tasty_ui_widgets::{KbdKey,kbd_parts}`로 벡터 아이콘을 그린다. 이 경로는 글꼴의 해당 글리프를 필요로 하지 않는다.
 
-### 이식 시 `option` 처리
+### 이식 시 `extra` 처리
 
-`option` 은 모든 OS 에서 위 표의 키로 매칭되므로 그대로 옮겨 쓸 수 있다. macOS 에서 ⌥+K 로 녹화한 `option+k` 는 Windows 에서 Win+K, Linux 에서 Super+K 로 실행되고, 반대 방향도 같다. 수정자 조합 목록(`all_modifier_combos`)은 어느 OS 에서나 네 축의 15개다. 설정 가져오기는 `option` 바인딩을 대체 대상으로 보지 않는다.
+Windows의 Win+K와 Linux의 Super+K는 `extra+k`로 저장한다. macOS에서는 기본값일 때 ⌥+K, Alt 키 설정이 Option일 때 ⌘+K로 동작한다.
 
-네 기본 프리셋에는 `option` 바인딩이 없다. explorer 드래그 반전 수정자(`explorer_drag_flip_modifier`)의 기본값은 키 위치가 아니라 각 OS 파일 관리자의 복사 키를 따라 macOS `option`, 다른 OS `ctrl` 이다. macOS 에서 저장한 `option` 을 다른 OS 로 가져오면 Win·Super 를 누른 채 끄는 동작이 된다.
+네 기본 프리셋에는 `extra` 바인딩이 없다. explorer 드래그 반전 수정자(`explorer_drag_flip_modifier`)의 기본값은 키 위치가 아니라 각 OS 파일 관리자의 복사 키를 따라 macOS `extra`, 다른 OS `ctrl` 이다. macOS 에서 저장한 `extra` 을 다른 OS 로 가져오면 Win·Super 를 누른 채 끄는 동작이 된다.
 
-표시는 macOS 에서 `option_display_style`(Option·⌥)을 따르고, 다른 OS 에서는 같은 위치의 키 이름 `Win`(Windows)·`Super`(그 밖)를 쓴다(`KeybindingSettings::option_display_text`). 표시 방식 설정은 macOS 에만 노출된다.
+macOS의 Cmd와 Option은 각각 `alt_display_style`과 `option_display_style`을 따른다. 다른 OS에서는 Win 또는 Super로 표시한다.
 
 ## OS 메뉴 key equivalent
 
 tasty 가 직접 소유하는 OS 메뉴의 key equivalent 도 **`KeybindingSettings` 의 대응 binding 에서 가져온다 — 가져올 수 없으면 비운다.** 지금 key equivalent 를 배선한 메뉴는 macOS NSMenu 하나이고, Windows AcceleratorTable · Linux Wayland 메뉴도 등록하게 되면 같은 규칙을 따른다. 탐색기 우클릭 메뉴(`tasty_platform::native_menu`)는 이름 변경·휴지통 옆에 `explorer_rename`·`explorer_trash` 의 첫 binding 을 표시만 한다(`MenuShortcut`). macOS 는 key equivalent 로, Windows 는 라벨 뒤 탭 열, Linux GTK 는 오른쪽 accelerator 라벨로 그린다. 실행은 단축키 경로가 맡는다([Explorer 파일 작업](../../surfaces/explorer/file-operations.md)). selector 가 OS 표준(`cut:` / `performClose:` 등)이라는 사실이 단축키 하드코딩을 정당화하지 않는다(selector 와 key equivalent 는 독립 결정). binding 이 빈 vec 이면 key equivalent 도 비워 단축키 없는 메뉴 항목으로 둔다.
 
-macOS NSMenu 는 binding 의 첫 항목을 `tasty_platform::menu_key_equivalent` 로 바꾼다. 수식키는 위 표의 macOS 매핑(`alt` → Command)을 따른다. 문자 키는 소문자 그대로 두고 Shift 는 수식키로 나타낸다. 이름 키는 AppKit 문자로 바꾼다:
+macOS NSMenu 는 binding 의 첫 항목을 `tasty_platform::menu_key_equivalent` 로 바꾼다. 수식키는 위 표의 macOS 매핑(기본 `alt` → Command)을 따른다. 문자 키는 소문자 그대로 두고 Shift 는 수식키로 나타낸다. 이름 키는 AppKit 문자로 바꾼다:
 
 | 키 토큰 | key equivalent |
 |---|---|
@@ -539,7 +539,7 @@ Tasty는 합성 키를 사용자 입력으로 처리하지 않는다. 예를 들
 
 ### 더블탭 키 대응
 
-더블탭 표기는 `shift+shift`·`ctrl+ctrl`·`alt+alt` 세 가지다. 토큰은 위 표와 같은 키를 가리킨다. macOS의 `alt+alt`는 Command(⌘) 두 번이며 Option(⌥) 두 번이 아니다. Windows·Linux의 `alt+alt`는 Alt 두 번이다. `option+option` 표기는 없으므로 macOS Option, Windows Win, Linux Super 두 번은 어떤 더블탭으로도 감지하지 않는다.
+더블탭은 `shift+shift`·`ctrl+ctrl`·`alt+alt` 세 가지다. macOS에서 `alt+alt`는 Alt 키 설정에서 선택한 키를 두 번 누르면 된다. `extra+extra`는 지원하지 않는다.
 
 macOS에서 Option을 누르고 있는 동안의 Shift·Control·Command 탭은 더블탭으로 세지 않는다. 다른 더블탭 대상 수식키를 누른 채 탭할 때와 같이 조합 입력으로 본다. 두 탭 사이에 Option을 누르면 첫 탭을 버린다. Command 등을 누른 채 Option을 누르고 Option보다 먼저 떼면, 그 누름은 조합으로 보고 첫 탭으로 기록하지 않지만 누름 기록은 정리한다. 남기면 이후 다른 수식키 더블탭이 막힌다. 대응은 `DoubleTapDetector::classify`가 정하고 메인 창 실행과 설정 녹화가 같은 감지기를 쓴다.
 

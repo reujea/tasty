@@ -430,6 +430,8 @@ reverse_screen_label = "画面反転フラッシュ (DECSCNM):"
 bell_sound_label = "ベル音:"
 link_modifier_label = "リンククリック修飾キー:"
 link_modifier_ctrl = "Ctrl"
+link_modifier_cmd = "Cmd"
+link_modifier_option = "Option"
 link_modifier_alt = "Alt"
 link_modifier_none = "左クリックで開く：オフ"
 allow_clipboard_read_label = "クリップボード読み取りを許可 (OSC 52):"
@@ -605,6 +607,10 @@ coalesce_interval_label = "通知統合間隔 (ms):"
 bell_notification = "ベル通知を表示"
 
 [settings.keybindings]
+alt_key_label = "Alt キーの割り当て:"
+alt_key_desc = "保存済みのショートカットはそのままで、実際に押すキーだけが変わります。`alt` は選択したキー、`extra` はもう一方のキーを使います。"
+alt_key_cmd = "Cmd"
+alt_key_option = "Option"
 toggle_child_graph_label = "子グラフの切替:"
 heading = "キーバインド"
 new_workspace_label = "新しいワークスペース:"
@@ -808,6 +814,7 @@ ie_preview_intro = "{} — {}/{} 件のショートカットが異なり、{} �
 ie_show_all = "すべて表示 ({})"
 
 [settings.keybindings.subtab]
+alt_key = "Alt キー"
 general = "一般"
 workspace = "ワークスペース"
 pane = "ペイン"
@@ -4288,10 +4295,10 @@ about = "修飾キーを押した状態を指定します。フラグを省略�
 help = "Ctrl を押した状態に設定"
 
 [cli.help._root.debug.modifier-hint.hold.arg.alt]
-help = "`alt` を押した状態に設定します。実際のキーは macOS では Command、それ以外では Alt です。"
+help = "現在のキー設定で `alt` 修飾キーを押した状態にします。"
 
-[cli.help._root.debug.modifier-hint.hold.arg.option]
-help = "`option` を押した状態に設定します。実際のキーは macOS では Option、Windows では Win、それ以外では Super です。"
+[cli.help._root.debug.modifier-hint.hold.arg.extra]
+help = "現在のキー設定で `extra` 修飾キーを押した状態にします。"
 
 [cli.help._root.debug.modifier-hint.hold.arg.shift]
 help = "Shift を押した状態に設定"
@@ -7486,7 +7493,9 @@ tab_title_fallback = "シェル"
 recovery_unresolved = "実行リソースの復旧状態を確認できませんでした。"
 
 [keys]
-os_key_name = "Win・Super・Option は `option`、Cmd は `alt` と書いてください。"
+os_key_name = "Alt は `alt`、Win/Super は `extra` と入力します。"
+os_key_name_macos_cmd_alt = "Cmd は `alt`、Option は `extra` と入力します。"
+os_key_name_macos_option_alt = "Option は `alt`、Cmd は `extra` と入力します。"
 
 [keys.os_reserved]
 windows = "{} は Windows が使うことがあり、Tasty に届かない場合があります。"

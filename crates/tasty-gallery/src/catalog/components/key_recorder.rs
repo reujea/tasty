@@ -423,7 +423,7 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
             ),
             (
                 "keys",
-                "while recording every key is the record's: Escape, Tab and Enter do not close the window, move focus or press a button · held-key repeats are ignored · modifier alone keeps waiting · value = modifiers in the order ctrl, alt, option, shift, then the key, joined by +",
+                "while recording every key is the record's: Escape, Tab and Enter do not close the window, move focus or press a button · held-key repeats are ignored · modifier alone keeps waiting · value = modifiers in the order ctrl, alt, extra, shift, then the key, joined by +",
             ),
             (
                 "ends",
@@ -537,7 +537,7 @@ mod tests {
         ));
         assert_eq!(live_state(), ("alt+c".to_string(), false));
 
-        // 비-macOS 의 Win·Super 는 option 이다(그 순간의 상태로 적는다).
+        // 비-macOS 의 Win·Super 는 extra 이다(그 순간의 상태로 적는다).
         start_recording(7);
         assert!(press(
             KeyCode::KeyQ,
@@ -545,7 +545,7 @@ mod tests {
             ModifiersState::SUPER,
             false
         ));
-        assert_eq!(live_state(), ("option+q".to_string(), false));
+        assert_eq!(live_state(), ("extra+q".to_string(), false));
     }
 
     /// 녹화 중 수식키만 누름·반복은 값이 되지 않고 먹히며 녹화가 계속된다. 뗌은 egui 로 간다.

@@ -286,7 +286,7 @@ fn format_display_parts_empty() {
     assert!(KeybindingSettings::format_display_parts("", &GeneralSettings::default()).is_empty());
 }
 
-// ── format_display: macOS 표시 스타일 (alt/option/shift) ───────────────
+// ── format_display: macOS 표시 스타일 (alt/extra/shift) ───────────────
 
 #[test]
 fn format_display_mac_alt_cmd_style() {
@@ -317,7 +317,7 @@ fn format_display_mac_option_symbol_style() {
     };
     // 표시 방식 설정은 macOS 에만 적용된다. 다른 OS 는 같은 위치의 키 이름을 쓴다.
     assert_eq!(
-        KeybindingSettings::format_display("option+n", &general),
+        KeybindingSettings::format_display("extra+n", &general),
         format!("{}+N", option_word("⌥"))
     );
 }
@@ -336,7 +336,7 @@ fn option_word(mac: &str) -> String {
 #[test]
 fn format_display_names_the_option_position_key_of_this_os() {
     assert_eq!(
-        KeybindingSettings::format_display_parts("option+k", &GeneralSettings::default()),
+        KeybindingSettings::format_display_parts("extra+k", &GeneralSettings::default()),
         vec![option_word("Option"), "K".to_string()]
     );
 }
@@ -375,7 +375,7 @@ fn format_display_default_style_is_plain_text() {
     assert_eq!(general.option_display_style, "option");
     assert_eq!(general.shift_display_style, "shift");
     assert_eq!(
-        KeybindingSettings::format_display("alt+option+shift+n", &general),
+        KeybindingSettings::format_display("alt+extra+shift+n", &general),
         format!("Alt+{}+Shift+N", option_word("Option"))
     );
 }
@@ -1110,9 +1110,9 @@ fn defaulted_code_area_cancel_survives_an_explicit_global_escape() {
 fn drag_flip_options_put_the_default_first_and_list_single_modifiers() {
     let options = explorer_drag_flip_modifier_options(&default_explorer_drag_flip_modifier());
     let expected: &[&str] = if cfg!(target_os = "macos") {
-        &["option", "ctrl", "alt", "shift"]
+        &["extra", "ctrl", "alt", "shift"]
     } else {
-        &["ctrl", "alt", "option", "shift"]
+        &["ctrl", "alt", "extra", "shift"]
     };
     assert_eq!(options, expected);
 }

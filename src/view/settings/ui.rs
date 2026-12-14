@@ -426,6 +426,8 @@ impl SettingsUiState {
                     "explorer" => KeybindingsSubTab::Explorer,
                     "scripts" => KeybindingsSubTab::Scripts,
                     "preset" => KeybindingsSubTab::Preset,
+                    #[cfg(target_os = "macos")]
+                    "alt_key" => KeybindingsSubTab::AltKey,
                     "plugins" => KeybindingsSubTab::Plugins,
                     "import_export" | "import-export" => KeybindingsSubTab::ImportExport,
                     _ => return false,
@@ -1172,6 +1174,11 @@ fn build_l2_sections(ui_state: &mut SettingsUiState) -> Vec<L2Section> {
                     KeybindingsSubTab::Plugins,
                     t("settings.keybindings.subtab.plugins"),
                 ),
+                #[cfg(target_os = "macos")]
+                (
+                    KeybindingsSubTab::AltKey,
+                    t("settings.keybindings.subtab.alt_key"),
+                ),
                 (
                     KeybindingsSubTab::ImportExport,
                     t("settings.keybindings.subtab.import_export"),
@@ -1181,6 +1188,9 @@ fn build_l2_sections(ui_state: &mut SettingsUiState) -> Vec<L2Section> {
             .map(|(tab, label)| L2Section {
                 label: label.to_string(),
                 is_plugin: false,
+                #[cfg(target_os = "macos")]
+                separated: tab == KeybindingsSubTab::AltKey,
+                #[cfg(not(target_os = "macos"))]
                 separated: tab == KeybindingsSubTab::ImportExport,
                 selected: cur == tab,
                 select: L2Select::Keybindings(tab),

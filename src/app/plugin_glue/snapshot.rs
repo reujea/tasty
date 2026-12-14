@@ -72,12 +72,14 @@ impl App {
         match self.engines().windowed_and_parked().next() {
             Some(engine) => {
                 let general = &engine.runtime.settings.general;
-                tasty_ui_widgets::PluginKeycapStyle::from_setting_names(
+                let mut style = tasty_ui_widgets::PluginKeycapStyle::from_setting_names(
                     macos,
                     &general.alt_display_style,
                     &general.option_display_style,
                     &general.shift_display_style,
-                )
+                );
+                style.alt_uses_option = general.mac_alt_key == "option";
+                style
             }
             None => tasty_ui_widgets::PluginKeycapStyle {
                 macos,

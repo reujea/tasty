@@ -97,7 +97,7 @@ mod tests {
         assert!(KeybindingSettings::is_double_tap_spelling("Shift+Shift"));
         assert!(KeybindingSettings::is_double_tap_spelling("alt+alt"));
         assert!(!KeybindingSettings::is_double_tap_spelling("shift+s"));
-        assert!(!KeybindingSettings::is_double_tap_spelling("option+option"));
+        assert!(!KeybindingSettings::is_double_tap_spelling("extra+extra"));
     }
 
     #[test]

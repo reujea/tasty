@@ -15,9 +15,10 @@ pub fn handle_query(
         return JsonRpcResponse::invalid_params(id, "Missing required 'action' parameter");
     };
     match engine.settings.keybindings.get_bindings(action) {
-        Some(bindings) => {
-            JsonRpcResponse::success(id, json!({ "action": action, "bindings": bindings }))
-        }
+        Some(bindings) => JsonRpcResponse::success(
+            id,
+            json!({ "action": action, "bindings": bindings,"mac_alt_key":engine.settings.general.mac_alt_key }),
+        ),
         None => JsonRpcResponse::error(id, -32602, format!("unknown keybinding action '{action}'")),
     }
 }
@@ -28,10 +29,20 @@ pub fn handle_query(
 pub(crate) fn changed_actions(
     prev: &crate::settings::KeybindingSettings,
     next: &crate::settings::KeybindingSettings,
+    mapping_changed: bool,
 ) -> Vec<&'static str> {
     crate::settings::KeybindingSettings::binding_fields()
         .map(|(id, _)| *id)
-        .filter(|id| prev.get_bindings(id) != next.get_bindings(id))
+        .filter(|id| {
+            prev.get_bindings(id) != next.get_bindings(id)
+                || mapping_changed
+                    && next.get_bindings(id).is_some_and(|keys| {
+                        keys.iter().any(|k| {
+                            tasty_settings::keybindings::parse::parse_binding(k)
+                                .is_some_and(|p| p.alt || p.extra)
+                        })
+                    })
+        })
         .collect()
 }
 
@@ -44,7 +55,12 @@ mod tests {
         let prev = crate::settings::KeybindingSettings::default();
         let mut next = prev.clone();
         next.find = vec!["ctrl+shift+g".to_string()];
-        assert_eq!(changed_actions(&prev, &next), vec!["find"]);
-        assert!(changed_actions(&prev, &prev).is_empty());
+        assert_eq!(changed_actions(&prev, &next, false), vec!["find"]);
+        assert!(changed_actions(&prev, &prev, false).is_empty());
+        assert!(!changed_actions(&next, &next, true).contains(&"find"));
+        for key in ["alt+f", "extra+f"] {
+            next.find = vec![key.into()];
+            assert!(changed_actions(&next, &next, true).contains(&"find"));
+        }
     }
 }

@@ -240,7 +240,7 @@ pub(super) fn handle_debug_modhint_hold(
     state.modifier_hint.update_hold(
         axis("ctrl"),
         axis("alt"),
-        axis("option"),
+        axis("extra"),
         axis("shift"),
         std::time::Instant::now(),
     );

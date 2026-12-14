@@ -1,5 +1,5 @@
 //! 누른 수식키를 포함하는 조합별 단축키와 역할 안내를 만든다. UI 상태는 바꾸지 않는다.
-//! ctrl/alt/option/shift 네 축을 사용한다. alt는 macOS에서 Command, option은 macOS에서 Option, 다른 OS에서 Win·Super에 대응한다.
+//! ctrl/alt/extra/shift 네 축을 사용한다. alt는 macOS에서 Command, option은 macOS에서 Option, 다른 OS에서 Win·Super에 대응한다.
 //! 조합 크기순으로, 같은 크기는 Ctrl→Alt→Option→Shift 순으로 정렬한다.
 //!
 //! 설정 필드와 script_bindings, 전달받은 PluginBindingInput을 읽는다.
@@ -94,7 +94,7 @@ pub struct PluginBindingInput {
 
 /// held의 수식키를 모두 포함하는 조합을 반환한다. 설정의 액션·스크립트·전환 역할과
 /// 전달된 플러그인 입력을 포함하며 빈 섹션도 유지한다.
-/// 예외로 macOS 밖에서 option(Win·Super)을 누른 동안 채워진 섹션이 하나도 없으면 빈 목록을 돌려준다
+/// 예외로 macOS 밖에서 extra(Win·Super)을 누른 동안 채워진 섹션이 하나도 없으면 빈 목록을 돌려준다
 /// ([`silent_option_hold`]).
 pub fn build_hint_sections(
     held: Combo,
@@ -210,7 +210,7 @@ fn build_hint_sections_for(
     let link_combo =
         tasty_key_match::link_click_combo_for(LinkModifier::parse(link_click_modifier), macos);
     for sec in &mut sections {
-        if sec.combo.shift && !sec.combo.ctrl && !sec.combo.alt && !sec.combo.option {
+        if sec.combo.shift && !sec.combo.ctrl && !sec.combo.alt && !sec.combo.extra {
             sec.roles.push(HintRole::MouseCaptureBypass);
         }
         if Some(sec.combo) == tab_combo {
@@ -233,12 +233,12 @@ fn build_hint_sections_for(
     sections
 }
 
-/// macOS 밖에서 Win·Super(option)를 누른 동안 option 이 든 바인딩·역할이 하나도 없으면 도움말을 띄우지 않는다.
+/// macOS 밖에서 Win·Super(extra)를 누른 동안 extra 이 든 바인딩·역할이 하나도 없으면 도움말을 띄우지 않는다.
 /// 타일링 WM 조작이나 Super+드래그 창 이동처럼 이 키를 오래 누르는 사용이 흔하다.
-/// held 에 option 이 있으면 모든 섹션이 option 조합이므로, 모두 비었다는 것은 option 바인딩이 없다는 뜻이다.
+/// held 에 extra 이 있으면 모든 섹션이 extra 조합이므로, 모두 비었다는 것은 extra 바인딩이 없다는 뜻이다.
 /// macOS 의 Option 과 Alt·Ctrl·Shift 는 빈 조합도 보인다.
 fn silent_option_hold(held: Combo, sections: &[HintSection], macos: bool) -> bool {
-    !macos && held.option && sections.iter().all(HintSection::is_empty)
+    !macos && held.extra && sections.iter().all(HintSection::is_empty)
 }
 
 #[cfg(test)]
@@ -319,7 +319,7 @@ mod tests {
         assert_eq!(names.first().map(String::as_str), Some("ctrl+shift"));
     }
 
-    /// option 축은 모든 OS 에 있다(macOS Option · Windows Win · Linux Super).
+    /// extra 축은 모든 OS 에 있다(macOS Option · Windows Win · Linux Super).
     #[test]
     fn combos_for_alt_are_sorted_by_size_then_priority() {
         let combos = combos_containing_all(alt());
@@ -328,12 +328,12 @@ mod tests {
             [
                 "alt",
                 "ctrl+alt",
-                "alt+option",
+                "alt+extra",
                 "alt+shift",
-                "ctrl+alt+option",
+                "ctrl+alt+extra",
                 "ctrl+alt+shift",
-                "alt+option+shift",
-                "ctrl+alt+option+shift",
+                "alt+extra+shift",
+                "ctrl+alt+extra+shift",
             ]
         );
     }
@@ -347,13 +347,13 @@ mod tests {
 
     #[test]
     fn option_held_alone_lists_every_option_combo() {
-        let option = Combo {
-            option: true,
+        let extra = Combo {
+            extra: true,
             ..Default::default()
         };
-        let combos = combos_containing_all(option);
+        let combos = combos_containing_all(extra);
         assert_eq!(combos.len(), 8);
-        assert_eq!(combos.first().map(Combo::name), Some("option".to_string()));
+        assert_eq!(combos.first().map(Combo::name), Some("extra".to_string()));
     }
 
     #[test]
@@ -451,7 +451,7 @@ mod tests {
         let sections = build_hint_sections(shift(), &kb(), "ctrl", false, &[]);
         for sec in &sections {
             let shift_alone =
-                sec.combo.shift && !sec.combo.ctrl && !sec.combo.alt && !sec.combo.option;
+                sec.combo.shift && !sec.combo.ctrl && !sec.combo.alt && !sec.combo.extra;
             if shift_alone {
                 assert!(
                     sec.roles.contains(&HintRole::MouseCaptureBypass),
@@ -479,8 +479,8 @@ mod tests {
     /// macOS에서 링크 클릭 alt는 물리 Option이므로 안내는 Command(토큰 alt) 줄이 아니라 Option 줄에 붙는다.
     #[test]
     fn macos_alt_link_role_sits_on_the_option_row() {
-        let on_option = build_hint_sections_for(option(), &kb(), "alt", false, &[], true);
-        assert_eq!(sections_with_link_role(&on_option), ["option"]);
+        let on_option = build_hint_sections_for(extra(), &kb(), "alt", false, &[], true);
+        assert_eq!(sections_with_link_role(&on_option), ["extra"]);
         let on_alt = build_hint_sections_for(alt(), &kb(), "alt", false, &[], true);
         assert_eq!(sections_with_link_role(&on_alt), Vec::<String>::new());
     }
@@ -500,7 +500,7 @@ mod tests {
     #[test]
     fn entry_point_puts_alt_link_role_on_this_os_row() {
         let (held, row) = if cfg!(target_os = "macos") {
-            (option(), "option")
+            (extra(), "extra")
         } else {
             (alt(), "alt")
         };
@@ -599,9 +599,9 @@ mod tests {
         assert!(alt_sec.is_empty());
     }
 
-    fn option() -> Combo {
+    fn extra() -> Combo {
         Combo {
-            option: true,
+            extra: true,
             ..Combo::default()
         }
     }
@@ -618,11 +618,11 @@ mod tests {
         kb
     }
 
-    /// macOS 밖에서 option 바인딩이 없으면 Win·Super 를 눌러도 도움말이 없다. macOS Option 은 빈 조합도 보인다.
+    /// macOS 밖에서 extra 바인딩이 없으면 Win·Super 를 눌러도 도움말이 없다. macOS Option 은 빈 조합도 보인다.
     #[test]
     fn unbound_option_hold_is_silent_only_off_macos() {
         let kb = unbound_kb();
-        let raw: Vec<HintSection> = combos_containing_all(option())
+        let raw: Vec<HintSection> = combos_containing_all(extra())
             .into_iter()
             .map(|combo| HintSection {
                 combo,
@@ -630,39 +630,35 @@ mod tests {
                 roles: Vec::new(),
             })
             .collect();
-        assert!(silent_option_hold(option(), &raw, false));
-        assert!(!silent_option_hold(option(), &raw, true));
+        assert!(silent_option_hold(extra(), &raw, false));
+        assert!(!silent_option_hold(extra(), &raw, true));
         let ctrl_option = Combo {
             ctrl: true,
-            ..option()
+            ..extra()
         };
         assert!(silent_option_hold(ctrl_option, &raw, false));
         // Alt 는 비어 있어도 그대로 보인다.
         assert!(!silent_option_hold(alt(), &raw, false));
 
-        let sections = build_hint_sections(option(), &kb, "ctrl", false, &[]);
+        let sections = build_hint_sections(extra(), &kb, "ctrl", false, &[]);
         assert_eq!(sections.is_empty(), !cfg!(target_os = "macos"));
         assert!(!build_hint_sections(alt(), &kb, "ctrl", false, &[]).is_empty());
     }
 
-    /// option 바인딩이 하나라도 있으면 Win·Super 도 Alt 처럼 빈 조합까지 보인다.
+    /// extra 바인딩이 하나라도 있으면 Win·Super 도 Alt 처럼 빈 조합까지 보인다.
     #[test]
     fn bound_option_hold_lists_every_option_combo() {
         let mut kb = unbound_kb();
-        kb.new_tab = vec!["option+k".to_string()];
-        let sections = build_hint_sections(option(), &kb, "ctrl", false, &[]);
-        assert_eq!(sections.len(), combos_containing_all(option()).len());
-        assert!(
-            sections
-                .iter()
-                .any(|s| s.combo == option() && !s.is_empty())
-        );
-        assert!(!silent_option_hold(option(), &sections, false));
+        kb.new_tab = vec!["extra+k".to_string()];
+        let sections = build_hint_sections(extra(), &kb, "ctrl", false, &[]);
+        assert_eq!(sections.len(), combos_containing_all(extra()).len());
+        assert!(sections.iter().any(|s| s.combo == extra() && !s.is_empty()));
+        assert!(!silent_option_hold(extra(), &sections, false));
 
-        // 전환 역할만 option 이어도 바인딩이 있는 것으로 본다.
+        // 전환 역할만 extra 이어도 바인딩이 있는 것으로 본다.
         let mut kb = unbound_kb();
-        kb.workspace_switch_modifier = "option".into();
-        let sections = build_hint_sections(option(), &kb, "ctrl", false, &[]);
+        kb.workspace_switch_modifier = "extra".into();
+        let sections = build_hint_sections(extra(), &kb, "ctrl", false, &[]);
         assert!(!sections.is_empty());
     }
 

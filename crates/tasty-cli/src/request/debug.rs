@@ -277,7 +277,7 @@ pub(super) fn modifier_hint_debug_command_to_method_params(
         ModifierHintDebugCommands::Hold {
             ctrl,
             alt,
-            option,
+            extra,
             shift,
             elapsed_ms,
         } => (
@@ -285,7 +285,7 @@ pub(super) fn modifier_hint_debug_command_to_method_params(
             serde_json::json!({
                 "ctrl": ctrl,
                 "alt": alt,
-                "option": option,
+                "extra": extra,
                 "shift": shift,
                 "elapsed_ms": elapsed_ms,
             }),

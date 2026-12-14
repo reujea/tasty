@@ -383,10 +383,13 @@ impl crate::app::App {
 pub(super) fn announce_shortcut_change(
     mgr: &mut crate::plugin::PluginManager,
     prev: Option<&crate::settings::KeybindingSettings>,
+    mapping_changed: bool,
     next: &crate::settings::KeybindingSettings,
 ) {
     let changed = prev
-        .map(|prev| crate::adapters::ipc::handler::keybinding::changed_actions(prev, next))
+        .map(|prev| {
+            crate::adapters::ipc::handler::keybinding::changed_actions(prev, next, mapping_changed)
+        })
         .unwrap_or_default();
     if !changed.is_empty() {
         mgr.emit_host_event(

@@ -93,7 +93,7 @@ pub fn capture_winit_key_combo(
     combo_decision(modifiers, key_name, is_typing_key)
 }
 
-/// 눌린 수식키와 키 이름으로 녹화 결과를 정한다. alt·option 은 키 위치로 정한다
+/// 눌린 수식키와 키 이름으로 녹화 결과를 정한다. alt·extra 은 키 위치로 정한다
 /// (macOS Command·Option, 다른 OS Alt·Win/Super).
 fn combo_decision(
     modifiers: winit::keyboard::ModifiersState,
@@ -104,12 +104,12 @@ fn combo_decision(
     if modifiers.control_key() {
         parts.push("ctrl");
     }
-    let (alt, option) = tasty_key_match::token_axes(modifiers);
+    let (alt, extra) = tasty_key_match::token_axes(modifiers);
     if alt {
         parts.push("alt");
     }
-    if option {
-        parts.push("option");
+    if extra {
+        parts.push("extra");
     }
     if modifiers.shift_key() {
         parts.push("shift");
@@ -188,8 +188,8 @@ fn bare_key_decision(
 }
 
 /// 키 하나를 설정이 보낼 값으로 녹화한다(KeyRecorder). 단축키 녹화와 달리 수식키 없는 키, Escape·Tab·Enter 도
-/// 키로 받는다. 값은 수식키를 ctrl·alt·option·shift 순서로 적고 키를 붙인다. alt·option 은 `macos` 로 고른
-/// 창의 OS 위치로 정한다(macOS Command 가 alt, Option 이 option). 키 이름과 값 규칙은 갤러리의 녹화와 함께
+/// 키로 받는다. 값은 수식키를 ctrl·alt·extra·shift 순서로 적고 키를 붙인다. alt·extra 은 `macos` 로 고른
+/// 창의 OS 위치로 정한다(macOS Command 가 alt, Option 이 extra). 키 이름과 값 규칙은 갤러리의 녹화와 함께
 /// `tasty_key_match::record_any_key`(값 표 시험 `capture_any_key_token_table`)에 있다.
 /// 뗌·눌러 둔 키의 반복·수식키만 누름·이름 없는 키는 `None` 이고 녹화는 계속 기다린다.
 #[expect(
@@ -279,8 +279,8 @@ mod tests {
         assert_eq!(named_key_to_name(&Key::Named(NamedKey::F25)), None);
     }
 
-    /// 비-macOS 에서 Win·Super+K 는 `option+k` 로 녹화되고, 녹화한 문자열이 같은 입력에 맞는다.
-    /// macOS 는 Option 이 `option`, Command 가 `alt` 그대로다.
+    /// 비-macOS 에서 Win·Super+K 는 `extra+k` 로 녹화되고, 녹화한 문자열이 같은 입력에 맞는다.
+    /// macOS 는 Option 이 `extra`, Command 가 `alt` 그대로다.
     #[test]
     fn the_option_position_key_records_as_option() {
         let (option_key, alt_key) = if cfg!(target_os = "macos") {
@@ -289,14 +289,14 @@ mod tests {
             (ModifiersState::SUPER, ModifiersState::ALT)
         };
         let recorded = combo_decision(option_key, "k", true);
-        assert_eq!(recorded, KeyCapture::Combo("option+k".into()));
+        assert_eq!(recorded, KeyCapture::Combo("extra+k".into()));
         assert_eq!(
             combo_decision(alt_key, "k", true),
             KeyCapture::Combo("alt+k".into())
         );
         assert_eq!(
             combo_decision(option_key | ModifiersState::CONTROL, "k", true),
-            KeyCapture::Combo("ctrl+option+k".into())
+            KeyCapture::Combo("ctrl+extra+k".into())
         );
         let KeyCapture::Combo(binding) = recorded else {
             unreachable!()

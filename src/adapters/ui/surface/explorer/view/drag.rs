@@ -470,11 +470,11 @@ fn held(mods: egui::Modifiers, super_held: bool, flip: Option<Combo>) -> bool {
     let Some(flip) = flip else {
         return false;
     };
-    let (alt, option) = tasty_key_match::token_axes_egui(&mods, super_held);
+    let (alt, extra) = tasty_key_match::token_axes_egui(&mods, super_held);
     let now = Combo {
         ctrl: mods.ctrl,
         alt,
-        option,
+        extra,
         shift: mods.shift,
     };
     now.contains_all(flip)

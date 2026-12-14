@@ -317,10 +317,10 @@ fn default_category_switch_modifier() -> String {
 }
 
 /// 누락된 드래그 반전 modifier의 기본값. 키 위치가 아니라 각 OS 파일 관리자의 복사 키를 따른다
-/// (macOS Option, 그 밖의 OS Ctrl). 저장된 `option` 은 다른 OS 에서 Win·Super 드래그로 동작한다.
+/// (macOS Option, 그 밖의 OS Ctrl). 저장된 `extra` 은 다른 OS 에서 Win·Super 드래그로 동작한다.
 pub(crate) fn default_explorer_drag_flip_modifier() -> String {
     if cfg!(target_os = "macos") {
-        "option".to_string()
+        "extra".to_string()
     } else {
         "ctrl".to_string()
     }
@@ -389,7 +389,7 @@ fn default_fullscreen_stage_exit() -> Vec<String> {
 
 impl KeybindingSettings {
     /// 슬롯별 완전한 단축키를 쓰는 개별 지정 모드의 저장값.
-    /// ctrl/alt/option/shift 조합으로 파싱되지 않아 규칙 기반 모드와 구분된다.
+    /// ctrl/alt/extra/shift 조합으로 파싱되지 않아 규칙 기반 모드와 구분된다.
     pub const INDIVIDUAL_SWITCH_MODIFIER: &'static str = "individual";
 }
 
@@ -414,3 +414,15 @@ mod tests;
 #[cfg(test)]
 #[path = "keybindings/explorer_list_tests.rs"]
 mod explorer_list_tests;
+
+/// 적용한 설정만 반영한다. 설정 창의 편집 중인 값은 입력에 영향을 주지 않는다.
+static ALT_USES_OPTION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn apply_mac_alt_key(settings: &crate::GeneralSettings) {
+    ALT_USES_OPTION.store(
+        settings.mac_alt_key == "option",
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+pub fn alt_uses_command(macos: bool) -> bool {
+    macos && !ALT_USES_OPTION.load(std::sync::atomic::Ordering::Relaxed)
+}

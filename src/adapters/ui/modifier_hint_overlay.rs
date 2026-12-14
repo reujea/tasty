@@ -34,11 +34,11 @@ impl ModifierHintRuntime {
         &mut self,
         ctrl: bool,
         alt: bool,
-        option: bool,
+        extra: bool,
         shift: bool,
         at: Instant,
     ) -> bool {
-        let any = ctrl || alt || option || shift;
+        let any = ctrl || alt || extra || shift;
         if !any {
             let changed = self.hold_since.is_some() || self.held.is_some() || self.dismissed;
             self.hold_since = None;
@@ -49,7 +49,7 @@ impl ModifierHintRuntime {
         let new = Combo {
             ctrl,
             alt,
-            option,
+            extra,
             shift,
         };
         let changed = self.held != Some(new);
@@ -151,7 +151,7 @@ pub fn debug_state_json(
     let visible =
         settings.modifier_hint.enabled && !dismissed && alpha.is_some() && !sections.is_empty();
     json!({
-        "held": { "ctrl": held.ctrl, "alt": held.alt, "option": held.option, "shift": held.shift },
+        "held": { "ctrl": held.ctrl, "alt": held.alt, "extra": held.extra, "shift": held.shift },
         "hold_elapsed_ms": elapsed_ms,
         "dismissed": dismissed,
         "reveal_delay_ms": delay,
@@ -187,7 +187,7 @@ pub fn hold_reveal_alpha(
 /// Shift 단독은 타이핑 중 오표시를 줄이기 위해 1200ms, 나머지는 500ms를 기다린다.
 /// 현재 조합으로 매번 다시 계산하며 Theme의 시간 값을 ms로 변환한다.
 fn reveal_delay_ms(held: Combo, theme: &Theme) -> f32 {
-    if held.shift && !held.ctrl && !held.alt && !held.option {
+    if held.shift && !held.ctrl && !held.alt && !held.extra {
         theme.motion_hold_reveal_shift().to_millis_f32()
     } else {
         theme.modhint_hold_delay().to_millis_f32()
@@ -733,14 +733,15 @@ fn combo_keycaps(c: Combo, general: &tasty_settings::GeneralSettings) -> String 
     if c.ctrl {
         parts.push("Ctrl");
     }
-    if c.alt {
+    let (command_or_alt, option_or_super) = physical_axes(c, general);
+    if command_or_alt {
         parts.push(match general.alt_display_style.as_str() {
             "cmd" => "Cmd",
             "symbol" => "⌘",
             _ => "Alt",
         });
     }
-    if c.option {
+    if option_or_super {
         parts.push(tasty_settings::KeybindingSettings::option_display_text(
             general,
         ));
@@ -754,6 +755,14 @@ fn combo_keycaps(c: Combo, general: &tasty_settings::GeneralSettings) -> String 
     parts.join("+")
 }
 
+fn physical_axes(c: Combo, general: &tasty_settings::GeneralSettings) -> (bool, bool) {
+    if cfg!(target_os = "macos") && general.mac_alt_key == "option" {
+        (c.extra, c.alt)
+    } else {
+        (c.alt, c.extra)
+    }
+}
+
 /// 화면용 키캡. symbol 스타일은 글꼴에 없는 기호가 생기지 않도록 벡터 아이콘으로 그린다.
 fn combo_keycap_parts(
     c: Combo,
@@ -764,14 +773,15 @@ fn combo_keycap_parts(
     if c.ctrl {
         parts.push(KbdKey::Text("Ctrl"));
     }
-    if c.alt {
+    let (command_or_alt, option_or_super) = physical_axes(c, general);
+    if command_or_alt {
         match general.alt_display_style.as_str() {
             "cmd" => parts.push(KbdKey::Text("Cmd")),
             "symbol" => parts.push(KbdKey::Icon(icons::CMD_KEY)),
             _ => parts.push(KbdKey::Text("Alt")),
         }
     }
-    if c.option {
+    if option_or_super {
         // 표시 방식(Option·⌥)은 macOS 설정이다. 다른 OS 는 같은 위치의 키 이름(Win·Super)을 쓴다.
         if cfg!(target_os = "macos") && general.option_display_style == "symbol" {
             parts.push(KbdKey::Icon(icons::OPTION_KEY));

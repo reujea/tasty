@@ -7,9 +7,9 @@ pub struct ParsedBinding<'a> {
     pub ctrl: bool,
     pub shift: bool,
     pub alt: bool,
-    /// 하단 수정자 열의 가운데 키. macOS 는 Option, Windows·Linux 는 같은 위치의 Win·Super 다
+    /// macOS에서는 alt로 선택하지 않은 키, Windows·Linux에서는 Win·Super다.
     /// (`crates/tasty-key-match/src/lib.rs` 의 매칭 규칙).
-    pub option: bool,
+    pub extra: bool,
     /// 키 토큰 (문자 `"+"`, `"-"`, `"a"` 또는 네임 `"plus"`, `"f1"`, `"tab"` 등).
     /// 공백/모디파이어 키워드는 거부되어 여기 오지 않는다.
     pub key: &'a str,
@@ -21,7 +21,7 @@ impl ParsedBinding<'_> {
         Combo {
             ctrl: self.ctrl,
             alt: self.alt,
-            option: self.option,
+            extra: self.extra,
             shift: self.shift,
         }
     }
@@ -37,7 +37,7 @@ pub fn parse_binding(binding: &str) -> Option<ParsedBinding<'_>> {
     let mut ctrl = false;
     let mut shift = false;
     let mut alt = false;
-    let mut option = false;
+    let mut extra = false;
     let mut rest = binding;
 
     loop {
@@ -51,9 +51,9 @@ pub fn parse_binding(binding: &str) -> Option<ParsedBinding<'_>> {
         } else if !alt && lower.starts_with("alt+") {
             alt = true;
             rest = &rest[4..];
-        } else if !option && lower.starts_with("option+") {
-            option = true;
-            rest = &rest[7..];
+        } else if !extra && lower.starts_with("extra+") {
+            extra = true;
+            rest = &rest[6..];
         } else {
             break;
         }
@@ -65,7 +65,7 @@ pub fn parse_binding(binding: &str) -> Option<ParsedBinding<'_>> {
         return None;
     }
     let rest_lower = rest.to_ascii_lowercase();
-    if matches!(rest_lower.as_str(), "ctrl" | "shift" | "alt" | "option") {
+    if matches!(rest_lower.as_str(), "ctrl" | "shift" | "alt" | "extra") {
         return None;
     }
 
@@ -73,7 +73,7 @@ pub fn parse_binding(binding: &str) -> Option<ParsedBinding<'_>> {
         ctrl,
         shift,
         alt,
-        option,
+        extra,
         key: rest,
     })
 }
@@ -85,26 +85,26 @@ pub fn bindings_equivalent(a: &str, b: &str) -> bool {
             pa.ctrl == pb.ctrl
                 && pa.shift == pb.shift
                 && pa.alt == pb.alt
-                && pa.option == pb.option
+                && pa.extra == pb.extra
                 && pa.key.eq_ignore_ascii_case(pb.key)
         }
         _ => a.eq_ignore_ascii_case(b),
     }
 }
 
-/// 네 modifier 상태. option 축은 모든 OS 에 있다(macOS Option · Windows Win · Linux Super).
+/// 네 modifier 상태. extra 축은 모든 OS 에 있다(macOS Option · Windows Win · Linux Super).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Combo {
     pub ctrl: bool,
     pub alt: bool,
-    pub option: bool,
+    pub extra: bool,
     pub shift: bool,
 }
 
 impl Combo {
     /// 눌린 축 개수(조합 크기).
     pub fn size(&self) -> usize {
-        [self.ctrl, self.alt, self.option, self.shift]
+        [self.ctrl, self.alt, self.extra, self.shift]
             .into_iter()
             .filter(|&b| b)
             .count()
@@ -117,7 +117,7 @@ impl Combo {
     pub fn contains_all(&self, other: Combo) -> bool {
         (!other.ctrl || self.ctrl)
             && (!other.alt || self.alt)
-            && (!other.option || self.option)
+            && (!other.extra || self.extra)
             && (!other.shift || self.shift)
     }
 
@@ -132,7 +132,7 @@ impl Combo {
         for (present, prio) in [
             (self.ctrl, 0u8),
             (self.alt, 1),
-            (self.option, 2),
+            (self.extra, 2),
             (self.shift, 3),
         ] {
             if present {
@@ -152,7 +152,7 @@ impl Combo {
                 "ctrl" => c.ctrl = true,
                 "shift" => c.shift = true,
                 "alt" => c.alt = true,
-                "option" => c.option = true,
+                "extra" => c.extra = true,
                 _ => return None,
             }
         }
@@ -169,8 +169,8 @@ impl Combo {
         if self.alt {
             parts.push("alt");
         }
-        if self.option {
-            parts.push("option");
+        if self.extra {
+            parts.push("extra");
         }
         if self.shift {
             parts.push("shift");
@@ -184,12 +184,12 @@ fn all_axis_combos() -> Vec<Combo> {
     let mut out = Vec::new();
     for ctrl in [false, true] {
         for alt in [false, true] {
-            for option in [false, true] {
+            for extra in [false, true] {
                 for shift in [false, true] {
                     let c = Combo {
                         ctrl,
                         alt,
-                        option,
+                        extra,
                         shift,
                     };
                     if c.size() > 0 {
@@ -240,7 +240,7 @@ mod tests {
         let a = parse_binding("ctrl+shift+a").unwrap();
         let b = parse_binding("shift+ctrl+a").unwrap();
         assert_eq!(a, b);
-        assert!(a.ctrl && a.shift && !a.alt && !a.option);
+        assert!(a.ctrl && a.shift && !a.alt && !a.extra);
         assert_eq!(a.key, "a");
     }
 
@@ -255,29 +255,29 @@ mod tests {
     fn rejects_empty_and_modifier_only() {
         assert!(parse_binding("").is_none());
         assert!(parse_binding("ctrl+").is_none());
-        for m in ["ctrl", "shift", "alt", "option"] {
+        for m in ["ctrl", "shift", "alt", "extra"] {
             assert!(parse_binding(m).is_none(), "{m}");
         }
     }
 
     #[test]
     fn option_axis_survives_parsing_on_every_platform() {
-        // 파싱은 플랫폼 무관하다. option 은 비-macOS 에서 Win·Super 로 매칭된다.
-        let p = parse_binding("alt+option+t").unwrap();
-        assert!(p.alt && p.option);
+        // 파싱은 플랫폼 무관하다. extra 은 비-macOS 에서 Win·Super 로 매칭된다.
+        let p = parse_binding("alt+extra+t").unwrap();
+        assert!(p.alt && p.extra);
         assert_eq!(p.key, "t");
-        assert!(Combo::parse_modifiers("option+shift").unwrap().option);
+        assert!(Combo::parse_modifiers("extra+shift").unwrap().extra);
     }
 
     #[test]
     fn parsed_combo_drops_the_key_token() {
-        let p = parse_binding("ctrl+option+1").unwrap();
+        let p = parse_binding("ctrl+extra+1").unwrap();
         assert_eq!(
             p.combo(),
             Combo {
                 ctrl: true,
                 alt: false,
-                option: true,
+                extra: true,
                 shift: false,
             }
         );

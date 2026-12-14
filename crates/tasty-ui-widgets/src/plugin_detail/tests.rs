@@ -523,7 +523,7 @@ fn other_platforms_keep_word_keycaps_in_manifest_order() {
 fn macos_sorts_modifiers_in_apple_order() {
     let style = PluginKeycapStyle::from_setting_names(true, "alt", "option", "shift");
     assert_eq!(
-        caps("Shift + ALT + k + ctrl + option", &style),
+        caps("Shift + ALT + k + ctrl + extra", &style),
         [
             text("Ctrl"),
             text("Option"),
@@ -555,7 +555,7 @@ fn macos_modifiers_follow_the_display_style_and_ctrl_stays_a_word() {
         ]
     );
     assert_eq!(
-        caps("option + alt + k", &symbols),
+        caps("extra + alt + k", &symbols),
         [
             PluginKeycap::Icon(tasty_icons::OPTION_KEY),
             PluginKeycap::Icon(tasty_icons::CMD_KEY),

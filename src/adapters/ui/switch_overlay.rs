@@ -40,12 +40,12 @@ pub fn switch_target_for(
     ctrl: bool,
     shift: bool,
     alt: bool,
-    option: bool,
+    extra: bool,
 ) -> Option<SwitchTarget> {
     let held = Combo {
         ctrl,
         alt,
-        option,
+        extra,
         shift,
     };
     if Combo::parse_modifiers(&kb.tab_switch_modifier) == Some(held) {
@@ -67,8 +67,8 @@ pub fn workspace_switch_held(
     super_held: bool,
     kb: &KeybindingSettings,
 ) -> bool {
-    let (alt, option) = tasty_key_match::token_axes_egui(&mods, super_held);
-    switch_target_for(kb, mods.ctrl, mods.shift, alt, option) == Some(SwitchTarget::Workspace)
+    let (alt, extra) = tasty_key_match::token_axes_egui(&mods, super_held);
+    switch_target_for(kb, mods.ctrl, mods.shift, alt, extra) == Some(SwitchTarget::Workspace)
 }
 
 /// 같은 정규화로 카테고리 전환 조합을 확인한다. 카테고리 기능 사용 여부는 호출부에서 확인한다.
@@ -78,8 +78,8 @@ pub fn category_switch_held(
     super_held: bool,
     kb: &KeybindingSettings,
 ) -> bool {
-    let (alt, option) = tasty_key_match::token_axes_egui(&mods, super_held);
-    switch_target_for(kb, mods.ctrl, mods.shift, alt, option) == Some(SwitchTarget::Category)
+    let (alt, extra) = tasty_key_match::token_axes_egui(&mods, super_held);
+    switch_target_for(kb, mods.ctrl, mods.shift, alt, extra) == Some(SwitchTarget::Category)
 }
 
 /// 탭 슬롯 `index` 에 표시할 키캡 문자. 설정된 `tab_switch_slot_keys[index]` 를 그대로
@@ -150,10 +150,10 @@ mod tests {
     /// macOS 전용: `"alt"` 토큰의 물리 키인 Command(⌘=`mac_cmd`)와 Option(egui `alt`)을
     /// 구분해 세팅한다. `mods()` 는 `mac_cmd` 를 못 세팅하므로 별도 헬퍼.
     #[cfg(target_os = "macos")]
-    fn mods_mac(ctrl: bool, mac_cmd: bool, option: bool, shift: bool) -> egui::Modifiers {
+    fn mods_mac(ctrl: bool, mac_cmd: bool, extra: bool, shift: bool) -> egui::Modifiers {
         egui::Modifiers {
             ctrl,
-            alt: option,
+            alt: extra,
             shift,
             mac_cmd,
             ..Default::default()
@@ -171,11 +171,11 @@ mod tests {
         assert!(!workspace_switch_held(mods(true, true, false), false, &kb));
     }
 
-    /// 비-macOS 의 `option` 은 같은 위치의 Win·Super 다. egui 는 그 키를 몰라 `super_held` 로 받는다.
+    /// 비-macOS 의 `extra` 은 같은 위치의 Win·Super 다. egui 는 그 키를 몰라 `super_held` 로 받는다.
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn workspace_held_matches_option_as_super() {
-        let kb = kb_with("ctrl", "option");
+        let kb = kb_with("ctrl", "extra");
         assert!(workspace_switch_held(mods(false, false, false), true, &kb));
         assert!(!workspace_switch_held(
             mods(false, false, false),
@@ -300,13 +300,13 @@ mod tests {
             category_switch_modifier: individual,
             ..Default::default()
         };
-        for (ctrl, shift, alt, option) in [
+        for (ctrl, shift, alt, extra) in [
             (true, false, false, false),
             (false, false, true, false),
             (true, true, false, false),
             (false, true, false, false),
         ] {
-            assert_eq!(switch_target_for(&kb, ctrl, shift, alt, option), None);
+            assert_eq!(switch_target_for(&kb, ctrl, shift, alt, extra), None);
         }
     }
 

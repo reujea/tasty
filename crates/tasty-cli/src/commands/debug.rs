@@ -452,12 +452,12 @@ pub enum ModifierHintDebugCommands {
         /// Hold the ctrl axis.
         #[arg(long)]
         ctrl: bool,
-        /// Hold the `alt` token — the physical key differs by platform: Command on macOS, Alt elsewhere.
+        /// Hold the `alt` modifier using the current key mapping.
         #[arg(long)]
         alt: bool,
-        /// Hold the `option` token — the physical key differs by platform: Option on macOS, Win on Windows, Super elsewhere.
+        /// Hold the `extra` modifier using the current key mapping.
         #[arg(long)]
-        option: bool,
+        extra: bool,
         /// Hold the shift axis.
         #[arg(long)]
         shift: bool,

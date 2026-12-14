@@ -127,20 +127,20 @@ fn the_flip_modifier_is_matched_as_held_keys() {
     assert!(!held(mods, false, None));
 }
 
-/// 비-macOS 에서 `option` 반전은 Win·Super 를 누른 채 끌 때 켜진다. macOS 는 egui alt(Option)다.
+/// 비-macOS 에서 `extra` 반전은 Win·Super 를 누른 채 끌 때 켜진다. macOS 는 egui alt(Option)다.
 #[test]
 fn the_option_flip_follows_the_key_position() {
-    let option = Combo::parse_modifiers("option");
+    let extra = Combo::parse_modifiers("extra");
     if cfg!(target_os = "macos") {
         let alt = egui::Modifiers {
             alt: true,
             ..Default::default()
         };
-        assert!(held(alt, false, option));
-        assert!(!held(egui::Modifiers::default(), true, option));
+        assert!(held(alt, false, extra));
+        assert!(!held(egui::Modifiers::default(), true, extra));
     } else {
-        assert!(held(egui::Modifiers::default(), true, option));
-        assert!(!held(egui::Modifiers::default(), false, option));
+        assert!(held(egui::Modifiers::default(), true, extra));
+        assert!(!held(egui::Modifiers::default(), false, extra));
     }
 }
 

@@ -918,6 +918,12 @@ impl KeybindingSettings {
             _ => "Alt",
         };
         let option_text = Self::option_display_text(general);
+        let (alt_text, option_text) =
+            if cfg!(target_os = "macos") && general.mac_alt_key == "option" {
+                (option_text, alt_text)
+            } else {
+                (alt_text, option_text)
+            };
         let shift_text = match general.shift_display_style.as_str() {
             "symbol" => "⇧",
             _ => "Shift",
@@ -925,7 +931,7 @@ impl KeybindingSettings {
 
         let mut parts: Vec<String> = Vec::new();
         let mut rest = binding;
-        let (mut ctrl, mut shift, mut alt, mut option) = (false, false, false, false);
+        let (mut ctrl, mut shift, mut alt, mut extra) = (false, false, false, false);
         loop {
             let lower = rest.to_ascii_lowercase();
             if !ctrl && lower.starts_with("ctrl+") {
@@ -940,10 +946,10 @@ impl KeybindingSettings {
                 alt = true;
                 parts.push(alt_text.into());
                 rest = &rest[4..];
-            } else if !option && lower.starts_with("option+") {
-                option = true;
+            } else if !extra && lower.starts_with("extra+") {
+                extra = true;
                 parts.push(option_text.into());
-                rest = &rest[7..];
+                rest = &rest[6..];
             } else {
                 break;
             }
@@ -956,7 +962,7 @@ impl KeybindingSettings {
         parts
     }
 
-    /// `option` 토큰의 표시 문자열. macOS 는 표시 방식 설정(Option·⌥)을 따르고, 다른 OS 는 같은
+    /// `extra` 토큰의 표시 문자열. macOS 는 표시 방식 설정(Option·⌥)을 따르고, 다른 OS 는 같은
     /// 위치의 키 이름(Windows `Win`, 그 밖 `Super`)을 쓴다. 표시 방식 설정은 macOS 에만 노출된다.
     pub fn option_display_text(general: &GeneralSettings) -> &'static str {
         if cfg!(target_os = "macos") {

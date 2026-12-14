@@ -19,7 +19,7 @@ pub enum ReservedOs {
 }
 
 impl ReservedOs {
-    /// 이 빌드의 OS. macOS 는 `None` — option 이 Option 키라 OS 가 가로채는 조합 목록을 두지 않는다.
+    /// 이 빌드의 OS. macOS 는 `None` — extra 이 Option 키라 OS 가 가로채는 조합 목록을 두지 않는다.
     pub fn current() -> Option<Self> {
         if cfg!(target_os = "windows") {
             Some(Self::Windows)
@@ -35,16 +35,16 @@ impl ReservedOs {
 const WINDOWS_WIN_KEYS: [&str; 6] = ["l", "d", "e", "r", "i", "tab"];
 
 /// `binding` 이 `os` 가 먼저 받을 수 있는 조합이면 true.
-/// option 단독(Win·Super 만 누름)과, Windows 의 Win + [`WINDOWS_WIN_KEYS`] 하나가 해당한다.
+/// extra 단독(Win·Super 만 누름)과, Windows 의 Win + [`WINDOWS_WIN_KEYS`] 하나가 해당한다.
 pub fn is_os_reserved(binding: &str, os: ReservedOs) -> bool {
     let binding = binding.trim();
-    if binding.eq_ignore_ascii_case("option") {
+    if binding.eq_ignore_ascii_case("extra") {
         return true;
     }
     match os {
         ReservedOs::Linux => false,
         ReservedOs::Windows => parse_binding(binding).is_some_and(|p| {
-            p.option
+            p.extra
                 && !p.ctrl
                 && !p.alt
                 && !p.shift
@@ -56,7 +56,7 @@ pub fn is_os_reserved(binding: &str, os: ReservedOs) -> bool {
 }
 
 /// 저장 토큰 대신 적힌 OS 키 이름.
-const OS_KEY_NAMES: [&str; 4] = ["cmd", "super", "win", "meta"];
+const OS_KEY_NAMES: [&str; 5] = ["cmd", "super", "win", "meta", "option"];
 
 /// `binding` 의 `+` 로 나눈 조각 중 OS 키 이름(`cmd`·`super`·`win`·`meta`)이 있으면 true.
 pub fn uses_os_key_name(binding: &str) -> bool {
@@ -73,12 +73,12 @@ mod tests {
     #[test]
     fn win_with_one_listed_key_is_reserved_on_windows_only() {
         for b in [
-            "option+l",
-            "Option+D",
-            "option+e",
-            "option+r",
-            "option+i",
-            "option+tab",
+            "extra+l",
+            "Extra+D",
+            "extra+e",
+            "extra+r",
+            "extra+i",
+            "extra+tab",
         ] {
             assert!(is_os_reserved(b, ReservedOs::Windows), "{b}");
             assert!(!is_os_reserved(b, ReservedOs::Linux), "{b}");
@@ -88,9 +88,9 @@ mod tests {
     #[test]
     fn another_modifier_or_another_key_is_not_on_the_list() {
         for b in [
-            "ctrl+option+l",
-            "option+shift+d",
-            "option+k",
+            "ctrl+extra+l",
+            "extra+shift+d",
+            "extra+k",
             "ctrl+l",
             "alt+tab",
         ] {
@@ -100,16 +100,23 @@ mod tests {
 
     #[test]
     fn option_alone_is_reserved_on_both() {
-        assert!(is_os_reserved("option", ReservedOs::Windows));
-        assert!(is_os_reserved(" Option ", ReservedOs::Linux));
+        assert!(is_os_reserved("extra", ReservedOs::Windows));
+        assert!(is_os_reserved(" Extra ", ReservedOs::Linux));
     }
 
     #[test]
     fn os_key_names_are_found_in_any_part() {
-        for b in ["cmd+k", "Super+K", "ctrl+win+k", "meta+shift+1", "ctrl+cmd"] {
+        for b in [
+            "option+k",
+            "cmd+k",
+            "Super+K",
+            "ctrl+win+k",
+            "meta+shift+1",
+            "ctrl+cmd",
+        ] {
             assert!(uses_os_key_name(b), "{b}");
         }
-        for b in ["option+k", "ctrl+alt+k", "ctrl+m", "ctrl+plus", "ctrl++"] {
+        for b in ["extra+k", "ctrl+alt+k", "ctrl+m", "ctrl+plus", "ctrl++"] {
             assert!(!uses_os_key_name(b), "{b}");
         }
     }

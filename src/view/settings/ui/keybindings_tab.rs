@@ -77,6 +77,8 @@ pub enum KeybindingsSubTab {
     Scripts,
     Preset,
     Plugins,
+    #[cfg(target_os = "macos")]
+    AltKey,
     /// 구성 전량 내보내기 · 파일에서 가져오기(미리보기 후 적용).
     ImportExport,
 }
@@ -252,6 +254,10 @@ const ENTRY_PLACEMENT: &[(&str, KeybindingsSubTab, Option<&str>)] = &[
 /// 그 서브탭이 바인딩 엔트리 목록을 그리는가. Scripts/Preset/Plugins/ImportExport 는 자기
 /// 화면을 따로 그린다.
 fn draws_entries(sub_tab: KeybindingsSubTab) -> bool {
+    #[cfg(target_os = "macos")]
+    if sub_tab == KeybindingsSubTab::AltKey {
+        return false;
+    }
     !matches!(
         sub_tab,
         KeybindingsSubTab::Scripts
@@ -462,6 +468,8 @@ pub fn draw_keybindings_tab(
                 },
             );
         }
+        #[cfg(target_os = "macos")]
+        KeybindingsSubTab::AltKey => super::tabs::draw_alt_key(ui, settings),
         KeybindingsSubTab::ImportExport => {
             draw_import_export_subtab(
                 ui,

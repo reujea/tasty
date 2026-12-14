@@ -677,6 +677,7 @@ impl App {
         origin: &IntentOrigin,
         done: Option<crate::app::settings_change::SettingsDone>,
     ) {
+        tasty_settings::keybindings::apply_mac_alt_key(&new_settings.general);
         crate::app::task_report::apply(&self.services, &new_settings);
         crate::app::budget_settings::apply(&self.services, &new_settings);
         crate::app::anomaly_settings::apply(&self.services, &new_settings);
@@ -692,6 +693,9 @@ impl App {
         let content_restore_turned_off = prev_settings
             .is_some_and(|s| s.general.restore_surface_content)
             && !new_settings.general.restore_surface_content;
+        let mapping_changed = cfg!(target_os = "macos")
+            && prev_settings
+                .is_some_and(|s| s.general.mac_alt_key != new_settings.general.mac_alt_key);
         let prev_keybindings = prev_settings.map(|s| s.keybindings.clone());
         if let Some(prev) = prev_settings.map(|s| s.plugin_settings.clone()) {
             self.services
@@ -721,6 +725,7 @@ impl App {
                 appearance_changed,
                 prev_language,
                 prev_keybindings,
+                mapping_changed,
             )
         });
 
@@ -740,6 +745,7 @@ impl App {
         appearance_changed: bool,
         prev_language: Option<String>,
         prev_keybindings: Option<crate::settings::KeybindingSettings>,
+        mapping_changed: bool,
     ) {
         if appearance_changed {
             for view in self.view.views.values_mut() {
@@ -775,6 +781,7 @@ impl App {
             crate::app::settings_change::announce_shortcut_change(
                 mgr,
                 prev_keybindings.as_ref(),
+                mapping_changed,
                 &new_settings.keybindings,
             );
         }

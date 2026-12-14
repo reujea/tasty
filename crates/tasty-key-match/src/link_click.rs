@@ -1,5 +1,5 @@
 //! 터미널 링크 클릭 수식키의 판정과 수식키 도움말 안내가 같은 조합을 쓰게 한다.
-//! 설정값 `alt`는 물리 Alt 키(macOS Option)를 뜻한다. 바인딩 토큰 `alt`는 macOS에서 Command라서
+//! 설정값 `alt`는 물리 Alt 키(macOS Option)를 뜻한다. 바인딩 토큰 `alt`는 macOS에서 설정에 따라 달라져
 //! 토큰으로 옮길 때 OS별 변환이 필요하다. 판정도 이 조합을 [`token_axes`](crate::token_axes) 규칙으로
 //! 대조하므로 안내가 실제 클릭 키와 다른 줄에 붙지 않는다.
 
@@ -21,13 +21,18 @@ pub fn link_click_combo_for(modifier: LinkModifier, macos: bool) -> Option<Combo
             ctrl: true,
             ..Combo::default()
         }),
-        // 물리 Alt 키. macOS에서는 Option이고 토큰 `option` 축에 있다.
-        LinkModifier::Alt if macos => Some(Combo {
-            option: true,
+        // 물리 Alt 키. macOS에서는 Option이고 토큰 `extra` 축에 있다.
+        LinkModifier::Alt if crate::alt_uses_command(macos) => Some(Combo {
+            extra: true,
             ..Combo::default()
         }),
         LinkModifier::Alt => Some(Combo {
             alt: true,
+            ..Combo::default()
+        }),
+        LinkModifier::Command => Some(Combo {
+            alt: crate::alt_uses_command(macos),
+            extra: !crate::alt_uses_command(macos),
             ..Combo::default()
         }),
         LinkModifier::None => None,
@@ -48,8 +53,8 @@ pub(crate) fn link_click_modifiers_held_for(
     let Some(want) = link_click_combo_for(modifier, macos) else {
         return true;
     };
-    let (alt, option) = token_axes_for(mods, macos);
-    mods.control_key() == want.ctrl && alt == want.alt && option == want.option
+    let (alt, extra) = token_axes_for(mods, macos);
+    mods.control_key() == want.ctrl && alt == want.alt && extra == want.extra
 }
 
 #[cfg(test)]
@@ -62,6 +67,7 @@ mod tests {
         match modifier {
             LinkModifier::Ctrl => c && !a && !s,
             LinkModifier::Alt => a && !c && !s,
+            LinkModifier::Command => s && !a && !c,
             LinkModifier::None => true,
         }
     }
@@ -104,14 +110,14 @@ mod tests {
         assert_eq!(checked, 2 * 3 * 16);
     }
 
-    /// macOS에서 설정값 alt는 물리 Option(winit alt)으로 클릭하고, 안내 조합은 토큰 option이다.
+    /// macOS에서 설정값 alt는 물리 Option(winit alt)으로 클릭하고, 안내 조합은 기본 토큰 extra이다.
     #[test]
     fn macos_alt_link_is_the_option_token() {
         let combo = link_click_combo_for(LinkModifier::Alt, true).expect("조합");
         assert_eq!(
             combo,
             Combo {
-                option: true,
+                extra: true,
                 ..Combo::default()
             }
         );

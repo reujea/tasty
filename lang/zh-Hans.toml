@@ -430,6 +430,8 @@ reverse_screen_label = "屏幕反色闪烁（DECSCNM）："
 bell_sound_label = "响铃声音："
 link_modifier_label = "点击链接的修饰键："
 link_modifier_ctrl = "Ctrl"
+link_modifier_cmd = "Cmd"
+link_modifier_option = "Option"
 link_modifier_alt = "Alt"
 link_modifier_none = "禁用左键点击打开"
 allow_clipboard_read_label = "允许读取剪贴板（OSC 52）："
@@ -610,6 +612,10 @@ coalesce_interval_label = "合并间隔（ms）："
 bell_notification = "显示响铃通知"
 
 [settings.keybindings]
+alt_key_label = "Alt 键映射："
+alt_key_desc = "已保存的快捷键保持不变，只有实际按下的按键会改变。`alt` 使用所选按键，`extra` 使用另一个按键。"
+alt_key_cmd = "Cmd"
+alt_key_option = "Option"
 toggle_child_graph_label = "打开/关闭父子关系图："
 heading = "按键绑定"
 new_workspace_label = "新建工作区："
@@ -815,6 +821,7 @@ ie_preview_intro = "{} — 有 {} 项按键绑定不同，共 {} 项；已选择
 ie_show_all = "显示全部 {} 项"
 
 [settings.keybindings.subtab]
+alt_key = "Alt 键"
 general = "常规"
 workspace = "工作区"
 pane = "窗格"
@@ -4436,10 +4443,10 @@ about = "注入修饰键按住状态（无标志 = 松开）。`--elapsed-ms` �
 help = "将 ctrl 轴设为按住状态"
 
 [cli.help._root.debug.modifier-hint.hold.arg.alt]
-help = "将 `alt` 令牌设为按住状态——实际按键因平台而异：macOS 上为 Command，其他平台为 Alt"
+help = "按当前键位设置按住 `alt` 修饰键。"
 
-[cli.help._root.debug.modifier-hint.hold.arg.option]
-help = "将 `option` 令牌设为按住状态——实际按键因平台而异：macOS 上为 Option，Windows 上为 Win，其他平台为 Super"
+[cli.help._root.debug.modifier-hint.hold.arg.extra]
+help = "按当前键位设置按住 `extra` 修饰键。"
 
 [cli.help._root.debug.modifier-hint.hold.arg.shift]
 help = "将 shift 轴设为按住状态"
@@ -7768,7 +7775,9 @@ tab_title_fallback = "Shell"
 recovery_unresolved = "资源恢复尚未解决。"
 
 [keys]
-os_key_name = "将 Win、Super 和 Option 写为 `option`，将 Cmd 写为 `alt`。"
+os_key_name = "Alt 请写作 `alt`，Win/Super 请写作 `extra`。"
+os_key_name_macos_cmd_alt = "Cmd 请写作 `alt`，Option 请写作 `extra`。"
+os_key_name_macos_option_alt = "Option 请写作 `alt`，Cmd 请写作 `extra`。"
 
 [keys.os_reserved]
 windows = "Windows 可能会占用 {}，因此 Tasty 可能无法接收。"

@@ -47,6 +47,7 @@ pub struct DoubleTapDetector {
     blocker_held: bool,
     /// 키 토큰을 macOS 대응(`alt`=Command, `option`=Option)으로 읽는다.
     macos_mapping: bool,
+    command_alt: bool,
 }
 
 impl Default for DoubleTapDetector {
@@ -69,12 +70,18 @@ impl DoubleTapDetector {
             fired: None,
             blocker_held: false,
             macos_mapping,
+            command_alt: tasty_key_match::alt_uses_command(macos_mapping),
         }
     }
 
     /// `at` 은 그 키 사건이 창에 도착한 시각이다. 보류 뒤 재생한 탭도 도착 간격으로 판정한다.
     pub fn on_key_event(&mut self, key: &Key, pressed: bool, at: Instant) {
-        let input = Self::classify(key, self.macos_mapping);
+        let command_alt = tasty_key_match::alt_uses_command(self.macos_mapping);
+        if self.command_alt != command_alt {
+            self.reset();
+            self.command_alt = command_alt;
+        }
+        let input = Self::classify(key, command_alt);
         if input == TapInput::Blocker {
             self.blocker_held = pressed;
         }

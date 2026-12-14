@@ -184,9 +184,11 @@ pub struct GeneralSettings {
     /// macOS 단축키의 alt 표시 스타일(alt/cmd/symbol). 저장 토큰은 그대로이고 화면 표시만 바꾼다.
     /// 다른 OS에서는 Alt 표시를 사용한다.
     pub alt_display_style: String,
-    /// 단축키 표시 시 `option` 토큰의 텍스트: "option" | "symbol"(⌥). `alt_display_style`
+    /// 단축키에 쓰인 물리 Option 키의 표시: "option" | "symbol"(⌥). `alt_display_style`
     /// 참고 — 저장↔표시 분리, macOS 전용 UI, 크로스플랫폼 필드. 기본값 "option".
     pub option_display_style: String,
+    /// macOS에서 바인딩의 alt 축으로 쓸 키. 나머지 키가 extra 축이다.
+    pub mac_alt_key: String,
     /// 단축키 표시 시 `shift` 토큰의 텍스트: "shift" | "symbol"(⇧). `alt_display_style`
     /// 참고 — 저장↔표시 분리, macOS 전용 UI, 크로스플랫폼 필드. 기본값 "shift".
     pub shift_display_style: String,
@@ -198,6 +200,7 @@ pub struct GeneralSettings {
 pub enum LinkModifier {
     Ctrl,
     Alt,
+    Command,
     None,
 }
 
@@ -206,6 +209,7 @@ impl LinkModifier {
         match s.to_ascii_lowercase().as_str() {
             "ctrl" | "control" => Self::Ctrl,
             "alt" | "option" => Self::Alt,
+            "super" if cfg!(target_os = "macos") => Self::Command,
             "none" | "off" | "" => Self::None,
             _ => Self::Ctrl,
         }
@@ -244,6 +248,7 @@ impl Default for GeneralSettings {
             option_as_meta: false,
             alt_display_style: "alt".to_string(),
             option_display_style: "option".to_string(),
+            mac_alt_key: "command".to_string(),
             shift_display_style: "shift".to_string(),
         }
     }

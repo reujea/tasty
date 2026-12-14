@@ -282,10 +282,17 @@ impl Settings {
             &mut report.changed,
         );
 
+        normalize_choice(
+            &mut self.general.mac_alt_key,
+            &["command", "option"],
+            "command",
+            "mac_alt_key",
+            &mut report.changed,
+        );
         // general.link_click_modifier
         normalize_choice(
             &mut self.general.link_click_modifier,
-            &["ctrl", "alt", "none"],
+            &["ctrl", "alt", "super", "none"],
             "ctrl",
             "link_click_modifier",
             &mut report.changed,
