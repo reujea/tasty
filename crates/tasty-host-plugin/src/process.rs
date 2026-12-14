@@ -882,6 +882,10 @@ fn set_locale_env(
     face: Option<OsString>,
 ) {
     let (locale, font) = locale_env_for_child(locale, font);
+    #[cfg(target_os = "linux")]
+    if let Some(module) = tasty_utils::process::SESSION_GTK_IM_MODULE.get() {
+        cmd.env("GTK_IM_MODULE", module);
+    }
     cmd.env("TASTY_LOCALE", locale);
     // 번호는 경로와 한 쌍이다. 경로가 없으면 상속된 번호도 지운다.
     let face = font.as_ref().and(face);

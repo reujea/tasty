@@ -5,6 +5,11 @@
 use std::ffi::OsString;
 use std::process::Command;
 
+/// 호스트가 GTK 입력 모듈을 바꾼 경우에만 보존하는 세션의 원래 값.
+#[cfg(target_os = "linux")]
+pub static SESSION_GTK_IM_MODULE: std::sync::OnceLock<std::ffi::OsString> =
+    std::sync::OnceLock::new();
+
 /// Windows 콘솔 서브시스템 자식 프로세스가 새 콘솔 창을 띄우지 않도록
 /// `CREATE_NO_WINDOW` 플래그를 적용한다. 비-Windows 에서는 아무 동작도 하지 않는다.
 ///

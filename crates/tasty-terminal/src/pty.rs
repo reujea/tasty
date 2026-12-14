@@ -726,6 +726,10 @@ fn build_shell_command(
         }
     }
     drop_outer_identity_env(&mut cmd);
+    #[cfg(target_os = "linux")]
+    if let Some(module) = tasty_utils::process::SESSION_GTK_IM_MODULE.get() {
+        cmd.env("GTK_IM_MODULE", module);
+    }
     for (key, value) in extra_env {
         cmd.env(key, value);
     }

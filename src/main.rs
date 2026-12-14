@@ -13,6 +13,17 @@ use anyhow::Result;
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
 fn main() -> Result<std::process::ExitCode> {
+    #[cfg(all(target_os = "linux", feature = "gui"))]
+    if std::env::var_os("DISPLAY").is_some()
+        && std::env::var_os("GTK_IM_MODULE").as_deref() == Some(std::ffi::OsStr::new("xim"))
+        && std::env::var_os("XMODIFIERS").as_deref() == Some(std::ffi::OsStr::new("@im=ibus"))
+    {
+        // GTK의 xim 모듈은 창을 실현하면서 XOpenIM에서 무기한 기다릴 수 있다.
+        // 같은 IBus에 직접 연결하고 터미널과 플러그인에는 원래 선택을 넘긴다.
+        tasty_utils::process::SESSION_GTK_IM_MODULE.get_or_init(|| "xim".into());
+        // SAFETY: main의 첫 단계로 GUI, 로거, 작업 스레드를 시작하기 전이다.
+        unsafe { std::env::set_var("GTK_IM_MODULE", "ibus:gtk-im-context-simple") };
+    }
     #[cfg(feature = "dhat-heap")]
     let _profiler = dhat::Profiler::new_heap();
     tasty::boot::run()
