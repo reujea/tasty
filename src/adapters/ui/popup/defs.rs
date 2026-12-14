@@ -812,6 +812,34 @@ pub fn all_defs() -> &'static [PopupDef] {
                 debug_payload: None,
                 on_close: None,
             },
+            #[cfg(target_os="linux")]
+            PopupDef {
+                id: crate::adapters::ui::fallback_menu::ID,
+                keymap: None,
+                decl: PopupDecl {
+                    covers_scope: false,
+                    outside_click: PopupOutsideClick::Close,
+                    sticky_focus: false,
+                    chrome: PopupChrome::Headless,
+                    drag_handle: PopupDragHandle::None,
+                    resizable: false,
+                    min_size: None,
+                    shell: PopupShell::Menu,
+                    shadow: PopupShadow::Popover,
+                    anchor: PopupAnchor::AtPoint,
+                    ..host_decl(popup_size(egui::vec2(unzoomed.fallback_menu_min_width().value(),unzoomed.menu_item_height().value())))
+                },
+                title_key: "popup.mouse_capture_banner_menu.title",
+                fullscreen_stage: None,
+                title_fn: None,
+                sizer: Some(|state,_,_|state.dialogs.fallback_menu.as_ref().map_or(egui::Vec2::ZERO,|menu|menu.size)),
+                drag_region: None,
+                on_open: None,
+                draw_fn: |ui,state,_,_|state.dialogs.fallback_menu.as_mut().map_or(super::PopupAction::Close,|menu|menu.draw(ui)),
+                #[cfg(debug_assertions)]
+                debug_payload: None,
+                on_close: None,
+            },
             PopupDef {
                 id: crate::adapters::ui::mouse_capture_menu::MOUSE_CAPTURE_BANNER_MENU_POPUP_ID,
                 keymap: None,

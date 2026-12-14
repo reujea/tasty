@@ -38,6 +38,9 @@ pub fn warn_if_menu_anchor_scale_premise_broken(_winit_scale: f64) {}
 
 /// Result of asking the platform to show a context menu.
 pub enum MenuOutcome {
+    /// GTK 메뉴를 열 수 없는 환경이다. 사용자가 닫은 경우와 구분한다.
+    #[cfg(target_os = "linux")]
+    Unavailable,
     /// The menu already ran to completion — selected item id, or `None` when
     /// dismissed (or when the menu could not be shown at all).
     Ready(Option<u32>),
@@ -131,6 +134,7 @@ impl MenuHandle {
 }
 
 /// A single item in a native context menu.
+#[derive(Clone)]
 pub struct MenuItem {
     /// Unique identifier returned when this item is selected.
     pub id: u32,
@@ -153,6 +157,7 @@ pub struct MenuItem {
 pub struct MenuShortcut {
     pub binding: String,
     pub display: String,
+    pub parts: Vec<String>,
 }
 
 impl MenuItem {
@@ -251,7 +256,7 @@ mod tests {
         // 동기 해소 플랫폼(macOS/Windows)이 쓰는 경로 — 핸들 없이 값만 온다.
         match MenuOutcome::Ready(Some(3)) {
             MenuOutcome::Ready(v) => assert_eq!(v, Some(3)),
-            MenuOutcome::Pending(_) => panic!("Ready must not carry a handle"),
+            _ => panic!("Ready must not carry a handle"),
         }
     }
 }

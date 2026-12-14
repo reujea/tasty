@@ -21,6 +21,8 @@ pub mod banner;
 pub(crate) mod category_actions;
 pub(crate) mod dialog;
 pub(crate) mod drop_overlay;
+#[cfg(target_os = "linux")]
+pub(crate) mod fallback_menu;
 pub(crate) mod file_open_tool;
 pub mod font_judge;
 pub mod font_registry;

@@ -16,6 +16,8 @@ const POPUP_SPECIMENS: &[(&str, &str)] = &[
     ("notifications", "components/notification_panel.rs"),
     ("convert_surface", "components/convert.rs"),
     ("script_changed_confirm", "components/script_confirm.rs"),
+    #[cfg(target_os = "linux")]
+    ("fallback_menu", "components/explorer_context_menu.rs"),
     ("rename", "components/rename_popup.rs"),
     ("explorer_properties", "components/explorer_file_info.rs"),
     ("explorer_conflict", "components/explorer_jobs.rs"),

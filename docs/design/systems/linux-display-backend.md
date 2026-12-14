@@ -17,7 +17,7 @@
 
 - 시험 연결은 이벤트 루프를 만들 때까지 유지한다. 그 틈에 XWayland가 내려가지 않게 하기 위해서다.
 - GDK는 `gdk_set_allowed_backends`로 맞춘다. 환경 변수를 쓰지 않으므로 터미널 자식과 플러그인이 받는 `DISPLAY`·`WAYLAND_DISPLAY`는 세션 값 그대로이고 `GDK_BACKEND`가 추가되지 않는다.
-- 사용자가 Tasty 실행 환경에 x11을 허용하지 않는 `GDK_BACKEND`(`wayland`·`broadway` 등)를 직접 설정하면 창은 X11이고 GTK 초기화가 실패한다. 이때 트레이 아이콘과 WebView를 만들지 못하고 html·markdown surface가 원인과 해결책을 안내한다(아래 "표시 경로 안내"). 네이티브 메뉴는 화면 안내 없이 뜨지 않는다(`gtk::init` 실패 처리를 코드로 판단했고 실행은 미측정). Tasty는 이 값을 읽기만 하고 지우거나 덮지 않는다. 지우면 터미널 자식과 플러그인이 사용자가 정한 값과 다른 환경을 받기 때문이다.
+- 사용자가 Tasty 실행 환경에 x11을 허용하지 않는 `GDK_BACKEND`(`wayland`·`broadway` 등)를 직접 설정하면 창은 X11이고 GTK 초기화가 실패한다. 이때 트레이 아이콘과 WebView를 만들지 못하고 html·markdown surface가 원인과 해결책을 안내한다(아래 "표시 경로 안내"). 우클릭하면 Tasty가 같은 항목을 창 안에 그린다. Tasty는 이 값을 읽기만 하고 지우거나 덮지 않는다. 지우면 터미널 자식과 플러그인이 사용자가 정한 값과 다른 환경을 받기 때문이다.
 - 막힌 TCP 주소(`DISPLAY=10.255.255.1:0` 같은)와 `WAYLAND_DISPLAY`가 함께 있으면 시험 연결이 한도까지 기다린 뒤 내려간다. 그 뒤 첫 프레임이 나오지 않는 현상이 있고, 선택 규칙을 넣기 전 바이너리에서도 같다. 원인은 확인하지 못했다.
 
 ## XWayland 경로의 배율
@@ -48,7 +48,7 @@ GNOME 기본값에서는 정수 배율만 고를 수 있다. 배율 1과 표의 
 | 터미널 primary selection(vi `"*` register) | 외부 앱에 닿지 않는다(`"+`는 닿는다) | warning 토스트. 원인 1은 `toast.clipboard_primary_wayland_unsupported`, 원인 1b는 `toast.clipboard_primary_wayland_x_failed`. 아래 데이터 장치가 없는 창이면 터미널 키가 우선한다 |
 | 원격으로 보낸 캡처를 mirror 터미널에 붙여넣기 | 원격 저장 경로로 바뀌지 않고 로컬 클립보드 내용을 붙여넣는다. 캡처 전 지문을 arboard로 읽는데 arboard가 네이티브 Wayland 선택을 읽지 못해 지문이 없고, 그 캡처는 기록되지 않는다 | 화면 안내 없음. 지문 읽기 실패는 debug 로그다. [원격 캡처](../../features/remote-screenshot-clipboard/index.md#mirror-터미널에-붙여넣기) 참고 |
 | Explorer 파일 복사·붙여넣기 | 같은 Tasty 인스턴스 안의 목록에만 남고 그 목록을 붙여넣는다 | warning 토스트 `toast.clipboard_files_wayland_{copy,paste}`, 원인 1b는 `toast.clipboard_files_wayland_x_failed_{copy,paste}` |
-| 네이티브 메뉴 | 뜨지 않는다 | 화면 안내 없음. `native context menu: not an X11 window` 경고 로그 |
+| 컨텍스트 메뉴 | 창 안에 같은 항목을 표시한다 | ↑·↓로 이동하고 Enter로 실행하거나 Esc로 닫는다. |
 | html·markdown WebView | 만들지 못한다 | 페이지 영역에 원인과 해결책 안내(`native-wayland`, 원인 1b는 `native-wayland-x`). `Not an X11 window` 경고 로그 |
 | 원격 웹주소 | 사용 가능으로 알리지 않는다 | html mirror surface도 같은 안내다. [HTML surface](../../surfaces/html/index.md#원격-https-native-viewer) 참고 |
 

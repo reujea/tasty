@@ -201,28 +201,28 @@ pub fn show_context_menu(
     items: &[MenuItem],
 ) -> MenuOutcome {
     if !ensure_gtk() {
-        return MenuOutcome::Ready(None);
+        return MenuOutcome::Unavailable;
     }
 
     let x11_window = match window.window_handle().ok().map(|h| h.as_raw()) {
         Some(RawWindowHandle::Xlib(w)) => w.window,
         _ => {
             tracing::warn!("native context menu: not an X11 window (Wayland is not supported)");
-            return MenuOutcome::Ready(None);
+            return MenuOutcome::Unavailable;
         }
     };
     let gdk_display = match gtk::gdk::Display::default() {
         Some(d) => d,
         None => {
             tracing::warn!("native context menu: no GDK display");
-            return MenuOutcome::Ready(None);
+            return MenuOutcome::Unavailable;
         }
     };
     let x11_gdk_display: gdkx11::X11Display = match gdk_display.downcast() {
         Ok(d) => d,
         Err(_) => {
             tracing::warn!("native context menu: GDK display is not X11");
-            return MenuOutcome::Ready(None);
+            return MenuOutcome::Unavailable;
         }
     };
     // winit의 기존 창을 GdkWindow로 감싼다. 이미 파괴된 창 등으로 조회에 실패하면 메뉴를 열지 않는다.
@@ -231,7 +231,7 @@ pub fn show_context_menu(
         Ok(w) => w,
         Err(e) => {
             tracing::warn!("native context menu: {e}");
-            return MenuOutcome::Ready(None);
+            return MenuOutcome::Unavailable;
         }
     };
 
@@ -508,6 +508,7 @@ mod tests {
                 .with_shortcut(Some(MenuShortcut {
                     binding: "ctrl+o".into(),
                     display: "Ctrl+O".into(),
+                    parts: vec!["Ctrl".into(), "O".into()],
                 })),
             MenuItem::disabled(8, "Show in File Manager")
                 .with_tooltip("Unavailable")
@@ -599,7 +600,9 @@ mod tests {
         );
         let mut handle = match outcome {
             MenuOutcome::Pending(h) => h,
-            MenuOutcome::Ready(_) => panic!("Linux 백엔드는 Pending 을 돌려줘야 한다"),
+            MenuOutcome::Ready(_) | MenuOutcome::Unavailable => {
+                panic!("Linux 백엔드는 Pending 을 돌려줘야 한다")
+            }
         };
 
         // 워치독이 걷어갈 때까지 폴링 — 각 폴링이 프레임 예산 안에 끝나야 한다.

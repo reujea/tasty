@@ -183,6 +183,8 @@ pub struct MainView {
     /// surface 전환 시 `PointerGone` 1 회 forward 판정에 쓴다. `mouse.rs::update_mesh_hover`.
     pub(crate) mesh_pointer_hover: Option<MeshHoverTarget>,
     /// Linux 비동기 네이티브 메뉴와 결과 처리. macOS·Windows는 호출에서 결과가 돌아온다.
+    #[cfg(target_os = "linux")]
+    pub(crate) fallback_cont: Option<MenuContinuation>,
     pub(crate) pending_menu: Option<PendingNativeMenuSlot>,
     /// 메뉴를 닫는 클릭의 누름·뗌을 모두 소비한다. 누름만 막으면 egui가 다음 프레임에 클릭으로 처리할 수 있다.
     pub(crate) menu_dismiss_swallow: Vec<winit::event::MouseButton>,
@@ -204,10 +206,9 @@ pub struct MainView {
 
 /// 화면에 떠 있는 네이티브 컨텍스트 메뉴 핸들 + 그 결과를 받을 continuation.
 /// `MainView::pending_menu` 슬롯의 내용물.
-pub(crate) type PendingNativeMenuSlot = (
-    crate::platform::native_menu::MenuHandle,
-    Box<dyn FnOnce(&mut MainView, &EngineRead<'_>, Option<u32>)>,
-);
+type MenuContinuation = Box<dyn FnOnce(&mut MainView, &EngineRead<'_>, Option<u32>)>;
+pub(crate) type PendingNativeMenuSlot =
+    (crate::platform::native_menu::MenuHandle, MenuContinuation);
 
 /// Ctrl+V 직후 Ctrl+C를 SIGINT로 흘려보내지 않을 보호 시간.
 pub(crate) const PASTE_CTRL_C_COOLDOWN: std::time::Duration = std::time::Duration::from_millis(500);
@@ -314,6 +315,8 @@ impl MainView {
             egui_mesh: std::collections::HashMap::new(),
             attach_mesh_input: std::collections::HashMap::new(),
             mesh_pointer_hover: None,
+            #[cfg(target_os = "linux")]
+            fallback_cont: None,
             pending_menu: None,
             menu_dismiss_swallow: Vec::new(),
             stage_was_active: false,
@@ -792,6 +795,10 @@ impl MainView {
         ctx: &mut ViewCtx<'_>,
     ) -> ViewAction {
         self.sync_window_drawn();
+        #[cfg(target_os = "linux")]
+        if self.fallback_cont.is_some() && matches!(event, WindowEvent::Focused(false)) {
+            self.dismiss_pending_native_menu();
+        }
         let key_settled = std::mem::take(&mut self.key_settled);
         let mut host = key_event_steps::MainInputHost::new(self, engine, &mut ctx.plugin_bindings);
         tasty_view::main_view::MainView::handle_event(

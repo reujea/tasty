@@ -49,21 +49,23 @@ fn menu_shortcut(
     field: &str,
 ) -> Option<crate::platform::native_menu::MenuShortcut> {
     let binding = settings.keybindings.get_bindings(field)?.first()?;
+    let parts = menu_parts(binding, &settings.general);
     Some(crate::platform::native_menu::MenuShortcut {
         binding: binding.clone(),
-        display: menu_display(binding, &settings.general),
+        display: parts.join("+"),
+        parts,
     })
 }
 
 /// 메뉴 단축키 열의 표시. 키 이름은 설정 화면과 같고, 앞 지우기 키만 메뉴 관례대로 `Del` 로 줄인다.
-fn menu_display(binding: &str, general: &crate::settings::GeneralSettings) -> String {
+fn menu_parts(binding: &str, general: &crate::settings::GeneralSettings) -> Vec<String> {
     let mut parts = tasty_settings::KeybindingSettings::format_display_parts(binding, general);
     if let Some(key) = parts.last_mut()
         && key.eq_ignore_ascii_case("delete")
     {
         *key = "Del".to_string();
     }
-    parts.join("+")
+    parts
 }
 
 impl super::MainViewState {

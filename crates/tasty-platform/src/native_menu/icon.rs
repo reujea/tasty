@@ -5,7 +5,7 @@ use tasty_type_geometry::length::{LogicalPx, PhysicalPx};
 /// 기존 아이콘 SVG와 앱 zoom 전 논리 크기. 색은 native 메뉴의 상태별 잉크를 따른다.
 #[derive(Clone, Copy, Debug)]
 pub struct MenuIcon {
-    svg: &'static str,
+    pub svg: &'static str,
     pub(super) size: LogicalPx,
 }
 
@@ -128,6 +128,7 @@ mod tests {
         let shortcut = MenuShortcut {
             binding: "ctrl+a".into(),
             display: "Ctrl+A".into(),
+            parts: vec!["Ctrl".into(), "A".into()],
         };
         let item = MenuItem::disabled(7, "open")
             .with_tooltip("reason")

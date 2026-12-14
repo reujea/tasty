@@ -514,18 +514,38 @@ impl MainView {
         // `x`/`y` 는 논리 좌표다. 플랫폼 백엔드가 그것을 **자기** 논리 좌표계로
         // 읽으므로, 두 좌표계의 배율이 같다는 전제가 성립해야 앵커가 맞는다.
         // Linux/GTK 에서만 그 둘의 출처가 갈린다(winit vs GDK) — 깨지면 경고한다.
-        warn_if_menu_anchor_scale_premise_broken(self.base.winit.scale_factor());
+
         #[cfg(debug_assertions)]
         super::debug_menu::answer_or_return!(self, engine, items, cont);
         // TrackPopupMenu는 중첩 메시지 루프를 돈다.
         #[cfg(windows)]
         crate::host_api::webview::entering_nested_message_loop();
         match show_context_menu(self.base.winit.as_ref(), x as f64, y as f64, items) {
+            #[cfg(target_os = "linux")]
+            MenuOutcome::Unavailable => {
+                use crate::adapters::ui::fallback_menu::{ID, Menu};
+                let (menu, pos) = Menu::new(&self.base.gpu.egui_ctx, items, egui::pos2(x, y));
+                self.state.dialogs.fallback_menu = Some(menu);
+                let req = crate::intent::OpenRequest::new(
+                    ID,
+                    crate::model::popup_kind::PopupScope::Window,
+                )
+                .at(pos)
+                .focused();
+                if self.state.popups.open_request(&req, true).is_some() {
+                    self.fallback_cont = Some(Box::new(cont));
+                } else {
+                    self.state.dialogs.fallback_menu = None;
+                    cont(self, engine, None);
+                }
+                self.mark_dirty();
+            }
             MenuOutcome::Ready(result) => {
                 cont(self, engine, result);
                 self.mark_dirty();
             }
             MenuOutcome::Pending(handle) => {
+                warn_if_menu_anchor_scale_premise_broken(self.base.winit.scale_factor());
                 self.pending_menu = Some((handle, Box::new(cont)));
                 // 메뉴를 연 프레임만 그린다. 이후 폴링은 about_to_wait가 진행한다.
                 self.mark_dirty();
@@ -537,6 +557,23 @@ impl MainView {
     /// redraw에서는 새 메뉴 요청보다 먼저, 대기 중에는 8ms 주기로 호출한다. 조회는 GTK 대기 이벤트를 비우므로 지금
     /// 상태로 키 쥘 곳을 게시한 뒤 돈다(`key_release::publish_before_gtk_pump`).
     pub(crate) fn poll_pending_native_menu(&mut self, engine: &EngineRead<'_>, bound: &Bindings) {
+        #[cfg(target_os = "linux")]
+        if !self
+            .state
+            .popups
+            .is_open(crate::adapters::ui::fallback_menu::ID)
+            && let Some(cont) = self.fallback_cont.take()
+        {
+            let choice = self
+                .state
+                .dialogs
+                .fallback_menu
+                .take()
+                .and_then(|menu| menu.choice);
+            cont(self, engine, choice);
+            self.mark_dirty();
+            return;
+        }
         let Some((handle, _)) = self.pending_menu.as_mut() else {
             return;
         };
@@ -555,6 +592,14 @@ impl MainView {
     /// 바깥 클릭으로 native 메뉴를 닫는다. GTK grab이 실패한 경우도 처리한다.
     /// 결과는 다음 poll_pending_native_menu에서 회수한다.
     pub(crate) fn dismiss_pending_native_menu(&mut self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.fallback_cont.is_some() {
+            self.state
+                .popups
+                .close(crate::adapters::ui::fallback_menu::ID);
+            self.mark_dirty();
+            return true;
+        }
         let Some((handle, _)) = self.pending_menu.as_mut() else {
             return false;
         };
@@ -576,6 +621,10 @@ impl MainView {
 
         // 이미 메뉴가 떠 있으면 새로 띄우지 않는다 — 요청은 슬롯에 남겨 두고
         // (take 하지 않는다) 현재 메뉴가 닫힌 뒤 프레임에 처리한다.
+        #[cfg(target_os = "linux")]
+        if self.fallback_cont.is_some() {
+            return;
+        }
         if self.pending_menu.is_some() {
             return;
         }

@@ -147,6 +147,8 @@ impl<T> std::ops::DerefMut for Queued<T> {
 
 /// 대화상자·팝업의 임시 상태. 새 항목은 RequestContext 최상위 대신 여기에 둔다.
 pub struct DialogState {
+    #[cfg(all(target_os = "linux", feature = "gui"))]
+    pub(crate) fallback_menu: Option<crate::adapters::ui::fallback_menu::Menu>,
     pub(crate) pending_native_menu: Option<PendingNativeMenu>,
     pub(crate) tab_drag: Option<TabDragState>,
     pub(crate) ws_drag: Option<WsDragState>,
@@ -221,6 +223,8 @@ pub struct WsDragState {
 impl DialogState {
     pub fn new() -> Self {
         Self {
+            #[cfg(all(target_os = "linux", feature = "gui"))]
+            fallback_menu: None,
             pending_native_menu: None,
             tab_drag: None,
             ws_drag: None,

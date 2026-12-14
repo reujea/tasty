@@ -225,6 +225,16 @@ impl MainView {
         button: MouseButton,
     ) -> bool {
         let menu_open = self.pending_menu.is_some();
+        // 폴백 안의 클릭만 팝업 본문이 받는다. 바깥 클릭은 닫힌 뒤의 release까지 삼킨다.
+        #[cfg(target_os = "linux")]
+        let menu_open = menu_open
+            || self.fallback_cont.is_some()
+                && !self.pointer_logical().is_some_and(|pos| {
+                    self.state
+                        .popups
+                        .get_mut(crate::adapters::ui::fallback_menu::ID)
+                        .is_some_and(|menu| menu.popup_rect().contains(pos))
+                });
         menu_dismiss_swallow_step(
             &mut self.menu_dismiss_swallow,
             menu_open,

@@ -336,6 +336,57 @@ const MENU_OUTER_W: LogicalPx = LogicalPx(220.0);
 const MENU_GAP: LogicalPx = LogicalPx(18.0);
 
 pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
+    stage(ui, theme, StageVariant::Wrap, |ui| {
+        for width in [
+            theme.fallback_menu_min_width(),
+            theme.fallback_menu_max_width(),
+        ] {
+            ui.vertical(|ui| {
+                ui.label("Linux · fallback menu");
+                let margin = theme.popup_content_margin().value();
+                egui::Frame::new()
+                    .fill(egui::Color32::from(theme.surface_raised()))
+                    .stroke(egui::Stroke::new(
+                        theme.border_width.value(),
+                        egui::Color32::from(theme.menu_border()),
+                    ))
+                    .inner_margin(egui::Margin::same(margin as i8))
+                    .corner_radius(theme.corner_radius.value())
+                    .show(ui, |ui| {
+                        ui.set_width(width.value() - 2. * (margin + theme.border_width.value()));
+                        ui.spacing_mut().item_spacing.y = 0.;
+                        for (label, keys, enabled, active) in [
+                            ("Copy path", &[][..], true, false),
+                            ("Copy", &["Ctrl", "C"][..], true, true),
+                            ("Paste", &["Ctrl", "V"][..], false, false),
+                            (
+                                "Show the selected item in the system file manager",
+                                &[][..],
+                                true,
+                                false,
+                            ),
+                        ] {
+                            let response = tasty_ui_widgets::WrappedMenuRow {
+                                label,
+                                keys,
+                                has_icon: false,
+                            }
+                            .show(ui, theme, None, active, enabled);
+                            if !enabled {
+                                tasty_ui_widgets::hover_tooltip_toward(
+                                    ui,
+                                    theme,
+                                    &response,
+                                    t("explorer.state.cross_computer_paste_unsupported"),
+                                    tasty_ui_widgets::TooltipPlacement::Right,
+                                );
+                                menu_separator(ui, theme);
+                            }
+                        }
+                    });
+            });
+        }
+    });
     // 시안 메뉴 폭 220 은 테두리·안쪽 여백을 포함한 바깥 폭이다.
     let menu_w =
         MENU_OUTER_W.value() - theme.spacing_xs.value() * 2.0 - theme.border_width.value() * 2.0;
@@ -555,7 +606,13 @@ pub(super) fn render_menu(ui: &mut egui::Ui, theme: &Theme, width: f32, items: &
                             // menu_item 은 꺼진 행도 활성 응답(Sense::hover)으로 돌려주므로
                             // on_disabled_hover_text 로는 사유가 뜨지 않는다.
                             if let Some(why) = reason {
-                                row.on_hover_text(why);
+                                tasty_ui_widgets::hover_tooltip_toward(
+                                    ui,
+                                    theme,
+                                    &row,
+                                    why,
+                                    tasty_ui_widgets::TooltipPlacement::Right,
+                                );
                             }
                         }
                         Mi::Row(label, field, enabled, tooltip) => {
@@ -571,7 +628,13 @@ pub(super) fn render_menu(ui: &mut egui::Ui, theme: &Theme, width: f32, items: &
                                 *enabled,
                             );
                             if let Some(why) = tooltip {
-                                row.on_hover_text(why);
+                                tasty_ui_widgets::hover_tooltip_toward(
+                                    ui,
+                                    theme,
+                                    &row,
+                                    why,
+                                    tasty_ui_widgets::TooltipPlacement::Right,
+                                );
                             }
                         }
                         Mi::Item(glyph, label, danger) => {
