@@ -631,12 +631,15 @@ pub(crate) fn dispatch<P: Plugin>(
                 .get("cwd")
                 .and_then(|v| v.as_str())
                 .map(std::path::PathBuf::from);
-            let result = plugin.create_surface(SurfaceCreateCtx {
-                surface_id,
-                kind,
-                cwd,
-                params: params.clone(),
-            });
+            let result = plugin.create_surface_with_focus(
+                SurfaceCreateCtx {
+                    surface_id,
+                    kind,
+                    cwd,
+                    params: params.clone(),
+                },
+                params.get("focused").and_then(Value::as_bool),
+            );
             serde_json::to_value(result).map_err(|e| DispatchError::from_anyhow(e.into()))
         }
         METHOD_SURFACE_RESTORE => {
@@ -647,11 +650,14 @@ pub(crate) fn dispatch<P: Plugin>(
                 .unwrap_or("")
                 .to_string();
             let data = params.get("data").cloned().unwrap_or(Value::Null);
-            let result = plugin.restore_surface(SurfaceRestoreCtx {
-                surface_id,
-                kind,
-                data,
-            });
+            let result = plugin.restore_surface_with_focus(
+                SurfaceRestoreCtx {
+                    surface_id,
+                    kind,
+                    data,
+                },
+                params.get("focused").and_then(Value::as_bool),
+            );
             serde_json::to_value(result).map_err(|e| DispatchError::from_anyhow(e.into()))
         }
         METHOD_SURFACE_SNAPSHOT => {

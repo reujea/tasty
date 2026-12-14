@@ -48,6 +48,13 @@ impl SurfaceOrigin {
 static SNAPSHOT_POISONED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 impl PluginManager {
+    /// 재시작한 플러그인이 마지막으로 전달한 키 포커스부터 이어 받게 한다.
+    pub fn record_surface_focus(&mut self, surface_id: u32, focused: bool) {
+        if let Some(entry) = self.surfaces.get_mut(&surface_id) {
+            entry.origin.params["focused"] = Value::Bool(focused);
+        }
+    }
+
     /// 생성·복원 요청을 지금 프로세스에 보내고 등록한다. 프로세스가 없으면 보내지 않은
     /// 채로 등록하고, 다음에 그 플러그인이 뜰 때 [`Self::reattach_orphan_surfaces`] 가 보낸다.
     pub(super) fn publish_remote_surface(
@@ -133,6 +140,7 @@ impl PluginManager {
                         "surface_id": surface_id,
                         "kind": entry.origin.params.get("kind").cloned().unwrap_or(Value::Null),
                         "data": data,
+                        "focused": entry.origin.params["focused"],
                     }),
                     PendingRequestKind::SurfaceRestore {
                         surface_id,

@@ -897,3 +897,9 @@ title_key = "my_plugin.tutorial.title"
 body_key = "my_plugin.tutorial.body"
 order = 10 # 같은 탭 안의 표시 순서. 생략하면 0
 ```
+
+## Surface 키 포커스
+
+SDK의 `Plugin::create_surface_with_focus`와 `Plugin::restore_surface_with_focus`는 요청 최상위의 `focused`를 읽는다. 값이 없는 이전 호스트에서는 `None`이다. 기본 구현은 기존 생성·복원 메서드를 호출한다. 새 일반 surface는 키를 받기 전이라 `Some(false)`로 시작한다. 프로세스 재연결 시에는 마지막으로 전달한 값을 사용한다. egui mesh는 최초 입력과 같은 값을 받는다.
+
+이후 `surface.focused`와 `surface.unfocused`를 모두 구독하고 각 이벤트의 `surface_id`로 상태를 관리한다. 닫힘은 `surface.closed`에서 정리한다. 키 포커스는 창마다 독립적이다. 테마의 `surface_bed_focused()`와 `surface_bed_unfocused()`로 바탕색을 읽을 수 있다. 바탕 변경은 선택 사항이다. 바탕 포커스를 선언하지 않은 종류는 호스트가 띠를 그린다. 원격 점유에 따른 바탕 표시와 키 입력 가능 여부는 다를 수 있다.

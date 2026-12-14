@@ -173,7 +173,7 @@ fn reaped_generations_keep_a_generation_a_mesh_bootstrap_points_at() {
     let (process, _requests) = PluginProcess::stub_with_request_rx(PLUGIN);
     mgr.processes.insert(PLUGIN.into(), process);
     let mesh = crate::host_cmd::MeshBinding::default();
-    mgr.send_egui_mesh_surface_create(PLUGIN, 9, "canvas", None, "canvas", &mesh);
+    mgr.send_egui_mesh_surface_create(PLUGIN, 9, "canvas", None, "canvas", false, &mesh);
     let context = tasty_plugin_protocol::SurfaceSetContextParams {
         surface_id: 9,
         ..Default::default()

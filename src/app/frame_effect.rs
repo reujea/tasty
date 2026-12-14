@@ -210,6 +210,7 @@ impl InputEffect {
                 kind,
                 file.as_deref(),
                 name,
+                params.raw_input.focused,
                 &binding,
             );
         }

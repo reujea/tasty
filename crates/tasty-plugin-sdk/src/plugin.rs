@@ -361,6 +361,24 @@ pub trait Plugin: Send + 'static {
     /// `surface.create`에 응답. display_name/snapshot 반환.
     fn create_surface(&mut self, ctx: SurfaceCreateCtx) -> SurfaceResult;
 
+    /// 생성 시점의 키 포커스. 이 정보를 보내지 않는 호스트에서는 None이다.
+    fn create_surface_with_focus(
+        &mut self,
+        ctx: SurfaceCreateCtx,
+        _focused: Option<bool>,
+    ) -> SurfaceResult {
+        self.create_surface(ctx)
+    }
+
+    /// 복원 시점의 키 포커스. 영속화한 사용자 데이터와 별도로 받는다.
+    fn restore_surface_with_focus(
+        &mut self,
+        ctx: SurfaceRestoreCtx,
+        _focused: Option<bool>,
+    ) -> SurfaceResult {
+        self.restore_surface(ctx)
+    }
+
     /// `surface.restore`에 응답. 영속화된 데이터로부터 surface 복원.
     fn restore_surface(&mut self, _ctx: SurfaceRestoreCtx) -> SurfaceResult {
         SurfaceResult::default()

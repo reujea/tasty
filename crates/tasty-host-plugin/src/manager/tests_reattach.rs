@@ -58,6 +58,7 @@ fn bound_to_current(mgr: &PluginManager) -> bool {
 fn a_surface_with_a_snapshot_is_restored_on_the_new_process() {
     let (mut mgr, surface) = manager_with_surface();
     *surface.snapshot_cache.lock().unwrap() = Some(json!({"file": "/tmp/b.md"}));
+    mgr.record_surface_focus(7, true);
     let requests = restart(&mut mgr);
     let request = requests
         .try_recv()
@@ -65,7 +66,7 @@ fn a_surface_with_a_snapshot_is_restored_on_the_new_process() {
     assert_eq!(request.method, protocol::METHOD_SURFACE_RESTORE);
     assert_eq!(
         request.params,
-        json!({"surface_id": 7, "kind": "document", "data": {"file": "/tmp/b.md"}})
+        json!({"surface_id": 7, "focused": true, "kind": "document", "data": {"file": "/tmp/b.md"}})
     );
     assert!(requests.try_recv().is_err(), "한 번만 보낸다");
     assert!(bound_to_current(&mgr));
@@ -81,7 +82,7 @@ fn a_surface_without_a_snapshot_replays_its_original_request() {
     assert_eq!(request.method, protocol::METHOD_SURFACE_CREATE);
     assert_eq!(
         request.params,
-        json!({"surface_id": 7, "kind": "document", "cwd": null, "params": {"file": "/tmp/a.md"}})
+        json!({"surface_id": 7, "focused": false, "kind": "document", "cwd": null, "params": {"file": "/tmp/a.md"}})
     );
     assert!(bound_to_current(&mgr));
 }

@@ -304,6 +304,7 @@ impl PluginManager {
         }
     }
 
+    #[allow(clippy::too_many_arguments)] // reason: 생성 메타데이터와 첫 입력 프레임의 포커스를 함께 보낸다.
     pub fn send_egui_mesh_surface_create(
         &self,
         plugin_id: &str,
@@ -311,6 +312,7 @@ impl PluginManager {
         kind: &str,
         file: Option<&str>,
         display_name: &str,
+        focused: bool,
         binding: &crate::host_cmd::MeshBinding,
     ) {
         let mut publication = binding.publication.lock().expect("mesh binding poisoned");
@@ -334,6 +336,7 @@ impl PluginManager {
                 "surface_id": surface_id,
                 "kind": kind,
                 "cwd": null,
+                "focused": focused,
                 "params": { "file": file, "display_name": display_name },
             }),
             request,

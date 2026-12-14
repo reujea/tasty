@@ -1290,3 +1290,53 @@ fn a_request_queued_before_a_failed_start_finished_event_is_not_handled() {
         "only the call result ack may follow the on_start call"
     );
 }
+
+#[test]
+fn focus_is_optional_and_never_read_from_plugin_snapshot_data() {
+    #[derive(Default)]
+    struct Focus(Vec<Option<bool>>);
+    impl Plugin for Focus {
+        fn id(&self) -> &str {
+            "focus"
+        }
+        fn create_surface(&mut self, _ctx: SurfaceCreateCtx) -> SurfaceResult {
+            panic!("override skipped")
+        }
+        fn create_surface_with_focus(
+            &mut self,
+            _ctx: SurfaceCreateCtx,
+            focused: Option<bool>,
+        ) -> SurfaceResult {
+            self.0.push(focused);
+            SurfaceResult::default()
+        }
+        fn restore_surface_with_focus(
+            &mut self,
+            _ctx: SurfaceRestoreCtx,
+            focused: Option<bool>,
+        ) -> SurfaceResult {
+            self.0.push(focused);
+            SurfaceResult::default()
+        }
+    }
+    let host = dummy_host();
+    let mut plugin = Focus::default();
+    for (method, params) in [
+        (
+            METHOD_SURFACE_CREATE,
+            json!({"surface_id":1,"kind":"doc","focused":false}),
+        ),
+        (
+            METHOD_SURFACE_RESTORE,
+            json!({"surface_id":2,"kind":"doc","focused":true}),
+        ),
+        (
+            METHOD_SURFACE_RESTORE,
+            json!({"surface_id":3,"kind":"doc","data":{"focused":true}}),
+        ),
+    ] {
+        let response = build_response(7, dispatch(&mut plugin, method, &params, &host));
+        assert!(response.error.is_none());
+    }
+    assert_eq!(plugin.0, [Some(false), Some(true), None]);
+}

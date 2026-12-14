@@ -10,6 +10,7 @@ use crate::hooks::lua::AutofireCtx;
 use crate::plugin::PluginManager;
 
 pub(super) fn emit_focused(mgr: &mut PluginManager, surface_id: u32, prev_surface_id: Option<u32>) {
+    mgr.record_surface_focus(surface_id, true);
     let payload = SurfaceFocused {
         surface_id,
         prev_surface_id,
@@ -22,6 +23,7 @@ pub(super) fn emit_unfocused(
     surface_id: u32,
     next_surface_id: Option<u32>,
 ) {
+    mgr.record_surface_focus(surface_id, false);
     let payload = SurfaceUnfocused {
         surface_id,
         next_surface_id,

@@ -66,6 +66,7 @@ pub(crate) fn forward_mesh_frames_for_engine(
                     kind,
                     file.as_deref(),
                     &display_name,
+                    focused,
                     &retirement_binding,
                 );
             }

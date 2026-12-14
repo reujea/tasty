@@ -949,6 +949,7 @@ impl PluginManager {
                 } => {
                     let cwd_str = cwd.as_ref().and_then(|p| p.to_str()).map(str::to_string);
                     let origin = super::reattach::SurfaceOrigin::create(json!({
+                        "focused": false,
                         "surface_id": surface_id,
                         "kind": kind,
                         "cwd": cwd_str,
@@ -964,6 +965,7 @@ impl PluginManager {
                     handles,
                 } => {
                     let origin = super::reattach::SurfaceOrigin::restore(json!({
+                        "focused": false,
                         "surface_id": surface_id,
                         "kind": kind,
                         "data": data,
