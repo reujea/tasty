@@ -178,6 +178,40 @@ fn a_sidebar_toolbar_draws_its_own_items() {
     assert_eq!(seen, [[false, false], [false, true]]);
 }
 
+/// 상하 바의 설정 버튼을 가리키면 창 가장자리에서 받은 크기 조절 방향보다 버튼이 우선한다.
+#[test]
+fn horizontal_bar_widgets_keep_their_cursor_on_the_window_edge() {
+    use winit::window::ResizeDirection::{East, South};
+
+    for (bar, edge) in [("top", East), ("bottom", South)] {
+        let (mut state, mut session) = test_state();
+        let engine = session.borrow_mut();
+        let bars = &mut engine.runtime.settings.bars;
+        let band = if bar == "top" {
+            &mut bars.top
+        } else {
+            &mut bars.bottom
+        };
+        band.on = true;
+        band.widgets = vec![widget("toolbar")];
+        crate::adapters::ui::bars::place_band_widgets(bars);
+        let ctx = egui::Context::default();
+        let mut events = Vec::new();
+        state.pending_resize_cursor = Some(edge);
+        for _ in 0..3 {
+            state.resize_edge_widget_hovered = false;
+            let (item, _) = frame(&ctx, &mut state, &engine.read(), events, |ctx, _| {
+                SidebarAnchor::Settings.bar_rect(ctx, SidebarScope::MAIN, bar, 0)
+            });
+            events = vec![egui::Event::PointerMoved(
+                item.expect("settings button").center(),
+            )];
+        }
+        assert!(state.resize_edge_widget_hovered, "{bar}");
+        assert_eq!(state.resize_cursor_for_frame(), None, "{bar}");
+    }
+}
+
 /// 켜진 상단바는 타이틀바 아래 밴드 사각형에 그려지고, 작업 영역 쪽(아래) 변에 구분선이 선다. 그 바의 도구 모음
 /// 항목은 바 안에 있다. 사이드바를 접어도 상단바는 그대로 그린다.
 #[test]

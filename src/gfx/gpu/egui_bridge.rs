@@ -298,7 +298,7 @@ impl GpuState {
                     |targets, pages| super::overlay_paint::overlay_shapes(ctx, targets, pages),
                 );
                 // egui가 프레임마다 커서를 갱신하므로 저장된 창 리사이즈 방향도 여기서 반영한다.
-                if let Some(dir) = state.pending_resize_cursor {
+                if let Some(dir) = state.resize_cursor_for_frame() {
                     ctx.set_cursor_icon(ui::titlebar::resize_cursor(dir));
                 }
             },

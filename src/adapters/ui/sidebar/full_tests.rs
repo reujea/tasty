@@ -246,37 +246,31 @@ fn the_notifications_popup_opens_toward_the_work_area() {
     assert_eq!(bottom.bottom(), s.top() - gap);
 }
 
-/// Given 오른쪽 변의 사이드바, When 포인터가 창 동쪽 가장자리 밴드에 걸친 버튼 위에 있으면, Then 그 패스가 위젯
-/// 우선권을 남겨 창이 OS 리사이즈 누름을 양보한다. 빈 배경 위에서는 남기지 않아 리사이즈가 시작된다.
+/// 양쪽 가장자리에서 버튼은 누름과 커서를 모두 받고 빈 배경은 창 크기 조절에 양보한다.
 #[test]
-fn a_right_sidebar_widget_on_the_east_band_takes_the_press_from_the_os_resize() {
-    let (mut state, mut session) = test_state();
-    let engine = session.borrow_mut();
-    let ctx = egui::Context::default();
-    let tools = frame(&ctx, &mut state, &engine.read(), "right", 0.0, None)
-        .tools
-        .expect("painted");
-    let on_band = egui::pos2(SCREEN.x - 2.0, tools.center().y);
-    assert!(tools.contains(on_band), "{tools:?}");
-    for _ in 0..2 {
-        state.resize_edge_widget_hovered = false;
-        frame(
-            &ctx,
-            &mut state,
-            &engine.read(),
-            "right",
-            0.0,
-            Some(on_band),
-        );
-    }
-    assert!(state.resize_edge_widget_hovered);
+fn sidebar_widgets_take_the_press_and_cursor_from_the_os_resize() {
+    use winit::window::ResizeDirection::{East, West};
 
-    let empty = egui::pos2(SCREEN.x - 2.0, tools.top() - 120.0);
-    for _ in 0..2 {
-        state.resize_edge_widget_hovered = false;
-        frame(&ctx, &mut state, &engine.read(), "right", 0.0, Some(empty));
+    for (side, x, direction) in [("left", 2.0, West), ("right", SCREEN.x - 2.0, East)] {
+        let (mut state, mut session) = test_state();
+        let engine = session.borrow_mut();
+        let ctx = egui::Context::default();
+        let tools = frame(&ctx, &mut state, &engine.read(), side, 0.0, None)
+            .tools
+            .expect("painted");
+        let on_band = egui::pos2(x, tools.center().y);
+        assert!(tools.contains(on_band), "{side}: {tools:?}");
+        state.pending_resize_cursor = Some(direction);
+        let empty = egui::pos2(x, tools.top() - 120.0);
+        for (at, hovered, cursor) in [(on_band, true, None), (empty, false, Some(direction))] {
+            for _ in 0..2 {
+                state.resize_edge_widget_hovered = false;
+                frame(&ctx, &mut state, &engine.read(), side, 0.0, Some(at));
+            }
+            assert_eq!(state.resize_edge_widget_hovered, hovered, "{side}");
+            assert_eq!(state.resize_cursor_for_frame(), cursor, "{side}");
+        }
     }
-    assert!(!state.resize_edge_widget_hovered);
 }
 
 /// 본체 그리기 진입점(`draw_ui`)을 거치면 접기 버튼 위 끝이 다시 여는 탭의 세로 자리로 기록된다. 변과 관계없이 같은

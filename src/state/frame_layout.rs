@@ -4,6 +4,13 @@
 use super::MainViewState;
 
 impl MainViewState {
+    /// 누름을 받는 위젯 위에서는 그 위젯이 고른 커서를 쓴다. 포인터가 멈춘 채 위젯만
+    /// 사라질 수도 있으므로 가장자리 방향 자체는 다음 패스에도 남겨 둔다.
+    pub(crate) fn resize_cursor_for_frame(&self) -> Option<winit::window::ResizeDirection> {
+        self.pending_resize_cursor
+            .filter(|_| !self.resize_edge_widget_hovered)
+    }
+
     /// `side` 변의 바를 접거나 다시 연다(`toggle_left_sidebar`·`toggle_right_sidebar`·`toggle_top_bar`·
     /// `toggle_bottom_bar`). 그 바의 Collapse·다시 여는 탭과 같은 보임 값을 뒤집는다. 설정의 `on`은 바꾸지 않고, 꺼진
     /// 바에서는 보임 값도 그대로 두고 거짓을 돌려준다. 키 진입점과 명령 팔레트가 이 함수 하나를 부른다. 두 사이드바를
