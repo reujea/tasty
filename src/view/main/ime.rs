@@ -361,6 +361,7 @@ pub(super) fn recalc_anchor(w: &mut MainView, engine: &EngineRead<'_>) {
         &mut w.presentation.ime_advance_base,
         cut.epoch,
     ) {
+        discard_native_preedit(w);
         w.mark_dirty();
         return;
     }
@@ -377,6 +378,15 @@ pub(super) fn recalc_anchor(w: &mut MainView, engine: &EngineRead<'_>) {
     }
 }
 
+/// Tasty가 직접 처리한 조합만 OS 입력기에서도 끝낸다. 입력기가 확정하는 중간의 빈 Preedit에는 호출하지 않는다.
+pub(crate) fn discard_native_preedit(_view: &MainView) {
+    #[cfg(target_os = "macos")]
+    {
+        use winit::platform::macos::WindowExtMacOS;
+        _view.base.winit.discard_ime_preedit();
+    }
+}
+
 /// 현재 preedit이 있으면 확정해서 PTY로 보낸다 (단축키 소비 전 호출).
 pub(super) fn flush_preedit(w: &mut MainView, engine: &EngineRead<'_>) {
     let _ = engine; // engine alias: 일부 분기/cfg 에서 미사용 — reborrow 로 unused 경고 억제(값 drop, Result 아님).
@@ -388,6 +398,7 @@ pub(super) fn flush_preedit(w: &mut MainView, engine: &EngineRead<'_>) {
             return;
         }
     };
+    discard_native_preedit(w);
     if let Some(target) = &mut w.ime_request_target {
         target.preedit_ended = true;
         target.flushed = true;
@@ -408,6 +419,9 @@ pub(super) fn clear_preedit(
     engine: &crate::runtime::engine_read::EngineRead<'_>,
 ) {
     let _ = engine; // engine alias: 일부 분기/cfg 에서 미사용 — reborrow 로 unused 경고 억제(값 drop, Result 아님).
+    if w.presentation.ime_preedit.is_some() {
+        discard_native_preedit(w);
+    }
     w.presentation.ime_preedit = None;
     if let Some(target) = &mut w.ime_request_target {
         target.preedit_ended = true;

@@ -471,6 +471,9 @@ impl crate::app::App {
         if let Some(selection) = &mut main.presentation.selection.mouse {
             selection.dragging = false;
         }
+        if main.presentation.ime_preedit.is_some() {
+            crate::view::main::ime::discard_native_preedit(main);
+        }
         main.presentation.ime_preedit = None;
         main.presentation.ime_cursor_advance = 0;
         main.base.state.dirty = true;

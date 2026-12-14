@@ -99,3 +99,9 @@ Windows는 대화형 데스크톱에서 `windows_webview_input::` 시험을 한 
   (markdown 주소창은 [WebView 호스트 계약](../design/systems/webview.md) 로 문서에 내장된
   HTML `<input>` 이 됐다 — IME 는 host native WebView 가 자체 처리하며 이 경로/egui-mesh 어느
   쪽에도 속하지 않는다.)
+
+## macOS 한글 조합과 Command
+
+두벌식으로 가를 조합한 채 Command 단축키를 누른다. Command부터 떼는 경우와 문자 키부터 떼는 경우를 각각 확인한다. 분할이나 탭 전환을 처리하면 원래 터미널에 조합이 한 번만 확정돼야 한다. 이어서 다음 자음을 입력해 앞 글자와 다시 조합되지 않는지 본다. 클릭으로 다른 터미널을 고르거나 창이 포커스를 잃는 경우도 확인한다. 선택 유무에 따른 복사와 붙여넣기, 방향키, 공백, 한영 전환도 대조한다.
+
+OS 입력기를 거치는 실제 입력이나 [CGEvent 입력](macos-key-injection.md)을 사용한다. debug IPC로 주입한 조합은 AppKit의 marked text와 키 전달을 검증하지 못한다.
