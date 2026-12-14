@@ -533,12 +533,10 @@ impl MainView {
                 )
                 .at(pos)
                 .focused();
-                if self.state.popups.open_request(&req, true).is_some() {
-                    self.fallback_cont = Some(Box::new(cont));
-                } else {
-                    self.state.dialogs.fallback_menu = None;
-                    cont(self, engine, None);
-                }
+                self.fallback_cont = Some(Box::new(cont));
+                self.state.dispatch_intent(
+                    crate::intent::UiIntent::OpenPopup(req).from_user_menu("fallback_menu"),
+                );
                 self.mark_dirty();
             }
             MenuOutcome::Ready(result) => {
@@ -595,9 +593,12 @@ impl MainView {
     pub(crate) fn dismiss_pending_native_menu(&mut self) -> bool {
         #[cfg(target_os = "linux")]
         if self.fallback_cont.is_some() {
-            self.state
-                .popups
-                .close(crate::adapters::ui::fallback_menu::ID);
+            self.state.dispatch_intent(
+                crate::intent::UiIntent::ClosePopup {
+                    id: crate::adapters::ui::fallback_menu::ID,
+                }
+                .from_user_menu("fallback_menu"),
+            );
             self.mark_dirty();
             return true;
         }
