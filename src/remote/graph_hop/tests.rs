@@ -274,3 +274,164 @@ fn aggregate_limit_marks_the_rejected_link_and_keeps_previously_reached_nodes() 
         }]
     );
 }
+
+#[cfg(feature = "gui")]
+#[test]
+fn a_three_peer_walk_follows_a_route_once_and_closes_the_right_gap() {
+    use tasty_ipc::graph_hop::MAX_HOPS;
+    for upward in [false, true] {
+        for failure in [None, Some(Gap::Disconnected), Some(Gap::Timeout)] {
+            let now = Instant::now();
+            let a = Peer::Holder(1, 7);
+            let b = Peer::Mirror(2, 8);
+            let c = Peer::Mirror(3, 9);
+            let mut root = Router::default();
+            let mut relay = Router::default();
+            let middle = tasty_ipc::instance::instance_id().to_owned();
+            root.peers.insert(b, middle.clone());
+            relay.peers.insert(c, "c".into());
+            root.roots.insert(1, routing::Walk::new());
+            let target = Target {
+                peer: b,
+                instance: middle.clone(),
+                query: tree(7),
+            };
+            assert_eq!(
+                root.send(
+                    target.clone(),
+                    MAX_HOPS + 1,
+                    Destination::Root(1, 0, None),
+                    now
+                ),
+                Err(Gap::Limit)
+            );
+            root.send(target, 1, Destination::Root(1, 1, None), now)
+                .unwrap();
+            let (_, req) = root.outgoing.pop_front().unwrap();
+            let Some(GraphHopMsg::GraphHopRequest {
+                request_id, query, ..
+            }) = GraphHopMsg::decode(&req.encode().unwrap())
+            else {
+                panic!("request")
+            };
+            let route = relay
+                .grant(
+                    a,
+                    &query,
+                    Target {
+                        peer: c,
+                        instance: "c".into(),
+                        query: tree(7),
+                    },
+                    now,
+                )
+                .unwrap();
+            let edge = Frontier {
+                upward,
+                at: Address {
+                    instance: middle.clone(),
+                    surface: 7,
+                },
+                route: Some(route),
+                gap: None,
+                profile: None,
+            };
+            relay.answer(
+                a,
+                request_id,
+                Ok(Piece {
+                    frontiers: vec![edge.clone(), edge.clone()],
+                    ..Default::default()
+                }),
+            );
+            transfer(&mut relay, &mut root, b, now);
+            assert_eq!(root.outgoing.len(), 1);
+            let (_, follow) = root.outgoing.pop_front().unwrap();
+            let Some(GraphHopMsg::GraphHopRequest {
+                request_id,
+                depth,
+                query: Query::Follow { route },
+                ..
+            }) = GraphHopMsg::decode(&follow.encode().unwrap())
+            else {
+                panic!("continuation")
+            };
+            let (basis, next) = relay.follow(a, &route, now).unwrap();
+            assert_eq!(basis, tree(7));
+            relay
+                .send(
+                    next,
+                    depth + 1,
+                    Destination::Relay(a, request_id, basis),
+                    now,
+                )
+                .unwrap();
+            let (to, msg) = relay.outgoing.pop_front().unwrap();
+            assert_eq!(to, c);
+            let GraphHopMsg::GraphHopRequest {
+                request_id: last, ..
+            } = msg
+            else {
+                panic!("third peer")
+            };
+            match failure {
+                Some(Gap::Disconnected) => {
+                    relay.peers.remove(&c);
+                    relay.expire(now);
+                }
+                Some(Gap::Timeout) => relay.expire(now + routing::WAIT),
+                None => relay.finish(
+                    c,
+                    last,
+                    "c",
+                    Ok(Piece {
+                        aliases: vec![Alias {
+                            mirror: edge.at.clone(),
+                            original: Address {
+                                instance: "c".into(),
+                                surface: 7,
+                            },
+                            profile: None,
+                        }],
+                        ..Default::default()
+                    }),
+                    now,
+                ),
+                _ => unreachable!(),
+            }
+            transfer(&mut relay, &mut root, b, now);
+            let walk = &root.roots[&1];
+            assert!(walk.done && walk.pending == 0 && walk.error.is_none());
+            if let Some(reason) = failure {
+                assert_eq!(
+                    walk.gaps,
+                    vec![Frontier {
+                        route: None,
+                        gap: Some(reason),
+                        ..edge
+                    }]
+                );
+                assert!(walk.aliases.is_empty());
+            } else {
+                assert!(walk.gaps.is_empty());
+                assert_eq!(walk.aliases[0].original.instance, "c");
+            }
+            relay.finish(c, last, "c", Ok(Piece::default()), now);
+            assert!(relay.outgoing.is_empty());
+        }
+    }
+}
+
+#[cfg(feature = "gui")]
+fn transfer(from: &mut Router, to: &mut Router, peer: Peer, now: Instant) {
+    let (_, message) = from.outgoing.pop_front().expect("one answer");
+    let Some(GraphHopMsg::GraphHopResult {
+        request_id,
+        instance,
+        result,
+    }) = GraphHopMsg::decode(&message.encode().unwrap())
+    else {
+        panic!("graph response")
+    };
+    to.finish(peer, request_id, &instance, result, now);
+}
