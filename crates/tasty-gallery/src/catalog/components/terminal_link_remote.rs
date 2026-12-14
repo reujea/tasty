@@ -8,14 +8,15 @@ use tasty_ui_widgets::LinkRemoteTip;
 
 use crate::catalog::spec::{StageVariant, TokenChip, do_, dont, meta, stage, wrap_item};
 
-/// (라벨, 호스트, 링크 글자, 툴팁 여부). 호스트가 None 이면 로컬 surface 다.
-type Row = (&'static str, Option<&'static str>, &'static str, bool);
+/// (라벨, 호스트, 링크 글자, 툴팁 여부, 재연결 여부). 호스트가 None 이면 로컬 surface 다.
+type Row = (&'static str, Option<&'static str>, &'static str, bool, bool);
 
-const ROWS: [Row; 5] = [
+const ROWS: [Row; 7] = [
     (
         "local surface — path link, no tooltip",
         None,
         "src/main.rs:42",
+        false,
         false,
     ),
     (
@@ -23,17 +24,34 @@ const ROWS: [Row; 5] = [
         Some("host"),
         "src/main.rs:42",
         true,
+        false,
     ),
     (
         "mirror — profile work-laptop-attach",
         Some("work-laptop-attach"),
         "src/main.rs:42",
         true,
+        false,
     ),
     (
         "mirror — long profile name, end-elided in the tooltip",
         Some("build-runner-eu-west-07-staging-attach"),
         "src/main.rs:42",
+        true,
+        false,
+    ),
+    (
+        "agent mirror — reconnecting",
+        Some("work-laptop-attach"),
+        "src/main.rs:42",
+        true,
+        true,
+    ),
+    (
+        "agent mirror — reconnecting with a long profile name",
+        Some("build-runner-eu-west-07-staging-attach"),
+        "src/main.rs:42",
+        true,
         true,
     ),
     (
@@ -41,19 +59,25 @@ const ROWS: [Row; 5] = [
         Some("host"),
         "https://docs.rs/tokio",
         false,
+        false,
     ),
 ];
 
 /// 터미널 한 장 — 두 줄 출력과 링크 런, 그 아래 툴팁 자리.
-fn term(ui: &mut egui::Ui, theme: &Theme, row: &Row) {
-    let (_, host, link, tip) = *row;
+fn term(ui: &mut egui::Ui, theme: &Theme, row: &Row, lang: &str) {
+    let (_, host, link, tip, reconnecting) = *row;
     let surface = theme.surface("terminal");
     let fg: egui::Color32 = surface.focused_fg.into();
     let font = egui::FontId::monospace(theme.font_size_caption.value());
     let line_h = ui.fonts(|f| f.row_height(&font));
     let pad = theme.spacing_sm.value();
-    let word = crate::i18n::t("attach.mirror_pill_label");
-    let bubble = host.map(|host| LinkRemoteTip { word, host });
+    let word = crate::i18n::t_lang(lang, "attach.mirror_pill_label");
+    let bubble = host.map(|host| LinkRemoteTip {
+        word,
+        host,
+        reconnecting: reconnecting
+            .then(|| crate::i18n::t_lang(lang, "status_bar.remote_reconnecting")),
+    });
     let tip_h = bubble.as_ref().map_or(0.0, |b| {
         b.bubble_size(ui.ctx(), theme).y + theme.tooltip_offset().value()
     });
@@ -119,11 +143,11 @@ fn term(ui: &mut egui::Ui, theme: &Theme, row: &Row) {
     }
 }
 
-fn theme_card(ui: &mut egui::Ui, theme: &Theme, name: &str, rows: &[Row]) {
-    wrap_item(ui, |ui| theme_frame(ui, theme, name, rows));
+fn theme_card(ui: &mut egui::Ui, theme: &Theme, name: &str, rows: &[Row], lang: &str) {
+    wrap_item(ui, |ui| theme_frame(ui, theme, name, rows, lang));
 }
 
-fn theme_frame(ui: &mut egui::Ui, theme: &Theme, name: &str, rows: &[Row]) {
+fn theme_frame(ui: &mut egui::Ui, theme: &Theme, name: &str, rows: &[Row], lang: &str) {
     egui::Frame::new()
         .fill(egui::Color32::from(theme.bg_app()))
         .stroke(egui::Stroke::new(
@@ -147,7 +171,7 @@ fn theme_frame(ui: &mut egui::Ui, theme: &Theme, name: &str, rows: &[Row]) {
                             .size(theme.font_size_caption.value())
                             .color(egui::Color32::from(theme.text_muted())),
                     );
-                    term(ui, theme, row);
+                    term(ui, theme, row, lang);
                 }
             });
         });
@@ -157,8 +181,13 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
     let mocha = tasty_themes::mocha_fallback();
     let latte = crate::host_shell::latte_theme();
     stage(ui, theme, StageVariant::Wrap, |ui| {
-        theme_card(ui, &mocha, "Mocha", &ROWS);
-        theme_card(ui, &latte, "Latte", &ROWS);
+        theme_card(ui, &mocha, "Mocha", &ROWS, crate::i18n::current_language());
+        theme_card(ui, &latte, "Latte", &ROWS, crate::i18n::current_language());
+    });
+    stage(ui, theme, StageVariant::Wrap, |ui| {
+        for lang in std::iter::once("en").chain(crate::i18n::translated_languages()) {
+            theme_card(ui, theme, lang, &[ROWS[2], ROWS[4]], lang);
+        }
     });
     meta(
         ui,
@@ -178,7 +207,7 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
             ),
             (
                 "means",
-                "tooltip below the link run; above when there is no room; clamped to the window",
+                "tooltip below the link run; above when there is no room; clamped to the terminal surface, then to the window",
             ),
             (
                 "content",
@@ -189,6 +218,10 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
                 "attach profile name · mono · end-elided inside the tooltip max width (240)",
             ),
             ("no host text", "the word + glyph only"),
+            (
+                crate::i18n::t("status_bar.remote_reconnecting"),
+                "glyph-dim-raised and text-muted-raised; reserve the full status word before shortening the host",
+            ),
             (
                 "show",
                 "tooltip delay, then instant hide on release — no fade on terminal cells",

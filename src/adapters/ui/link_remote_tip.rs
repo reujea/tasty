@@ -15,6 +15,7 @@ use crate::theme;
 pub(crate) struct LinkRemoteAnchor {
     pub(crate) anchor: PhysicalRect,
     pub(crate) host: String,
+    bounds: PhysicalRect,
 }
 
 impl PartialEq for LinkRemoteAnchor {
@@ -66,6 +67,7 @@ impl LinkRemoteAnchor {
                 height: y1 - y0,
             },
             host,
+            bounds: *surface_rect,
         })
     }
 }
@@ -76,6 +78,7 @@ pub(crate) struct LinkRemoteTipState {
     surface_id: u32,
     tip: LinkRemoteAnchor,
     since: Instant,
+    pub(crate) reconnecting: bool,
 }
 
 /// 렌더 직전에 hover 링크로 상태를 맞춘다. 다른 링크로 옮기면 지연을 처음부터 잰다.
@@ -90,11 +93,14 @@ pub(crate) fn sync(
             let same = state
                 .as_ref()
                 .is_some_and(|cur| cur.surface_id == surface_id && cur.tip == *tip);
-            if !same {
+            if let Some(current) = state.as_mut().filter(|_| same) {
+                current.tip.bounds = tip.bounds;
+            } else {
                 *state = Some(LinkRemoteTipState {
                     surface_id,
                     tip: tip.clone(),
                     since: now,
+                    reconnecting: false,
                 });
             }
         }
@@ -117,8 +123,16 @@ pub(crate) fn draw(ctx: &egui::Context, state: &MainViewState, scale_factor: f32
     let bubble = tasty_ui_widgets::LinkRemoteTip {
         word: crate::i18n::t("attach.mirror_pill_label"),
         host: &tip.tip.host,
+        reconnecting: tip
+            .reconnecting
+            .then(|| crate::i18n::t("status_bar.remote_reconnecting")),
     };
-    bubble.show(ctx, &th, anchor, ctx.screen_rect());
+    bubble.show(
+        ctx,
+        &th,
+        anchor,
+        crate::adapters::ui::to_egui_rect(tip.tip.bounds, scale_factor),
+    );
 }
 
 #[cfg(test)]

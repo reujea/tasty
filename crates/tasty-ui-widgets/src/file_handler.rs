@@ -129,6 +129,11 @@ pub fn elide_target_front(s: &str, budget_chars: usize) -> String {
             return format!("…/{tail}");
         }
     }
+    if let Some(last) = parts.last()
+        && last.chars().count() + 1 == budget_chars
+    {
+        return format!("…{last}");
+    }
     elide_chars_front(s, budget_chars)
 }
 
@@ -146,6 +151,15 @@ fn elide_chars_front(s: &str, max: usize) -> String {
 mod tests {
     use super::*;
     use crate::tokens::FH_TARGET_ELIDE_FALLBACK_REMOTE;
+
+    #[test]
+    fn the_separator_drops_before_any_filename_character() {
+        for path in ["long/파일.txt", r"long\파일.txt"] {
+            assert_eq!(elide_target_front(path, 8), "…/파일.txt");
+            assert_eq!(elide_target_front(path, 7), "…파일.txt");
+            assert_eq!(elide_target_front(path, 6), "…일.txt");
+        }
+    }
 
     /// 디자인에서 받은 경로 표본. 실제 잘리는 위치는 현재 글자 수 상한으로 검사한다.
     const A_FITS: &str = "packages/design-system/src/components/navigation/federated/Bar.ts";

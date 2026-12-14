@@ -223,7 +223,7 @@ mirror 콘텐츠(grid) 갱신은 원격 출력이 올 때 즉시, 3초 tick 은 
 | 상태바 좌측 맨 앞 | focus surface 가 mirror workspace 에 있을 때 | [상태바](../workspace-status-bar/index.md) |
 | 핸들러 picker 머리 경로 줄 앞 | mirror 경로에 연 원격 picker(원격에 열 수 있는 후보만) | [핸들러 picker](../file-handler/index.md) |
 | 다운로드 후 실행 대화상자 경로 줄 앞 | mirror 경로에 원격에 열 핸들러가 없을 때 | [다운로드 후 실행](#원격-파일-다운로드-후-실행) |
-| 링크 런 아래 툴팁 | mirror 의 파일 경로 링크에 수식키 hover | [터미널 링크](../terminal-link/index.md) |
+| 링크 런 아래 툴팁 | mirror 의 파일 경로 링크에 수식키 hover. 터미널 경계 안에서 재연결 상태어를 유지하고 파일 핸들러 선택창이 열리면 숨긴다 | [터미널 링크](../terminal-link/index.md) |
 
 - **호스트 글자**: 연결할 때 고른 `tasty-attach` 프로필 이름이다. 원격 연결 팝업, `remote attach --into-gui --profile`(IPC `remote.attach`의 `profile`), 저장된 원격 행의 attach 프로필이 프로필 이름을 세션에 넘긴다. 연결 시점 값이며 재연결해도 바꾸지 않는다. 연결 뒤 프로필 이름을 바꾸거나 지워도 이미 붙은 mirror 의 표시는 그대로다.
 - **프로필 이름이 없는 attach**: debug 빌드의 `--target-port`(`attach.into_gui`)로 붙은 mirror 는 호스트 글자가 빈 값이다. 상태바·핸들러 picker·다운로드 후 실행 대화상자의 표지와 File Picker 의 host 배지는 호스트 자리에 `attach.mirror_pill_label`(Remote) 낱말을 font-label 로 쓴다. 링크 툴팁은 늘 앞에 붙는 머리 낱말 Remote(UI 글꼴, proportional) 뒤에 글리프만 그리고 호스트 글자와 그 앞 간격을 그리지 않는다. 낱말을 두 번 쓰지 않는다. 이 연결의 loopback 엔드포인트 `127.0.0.1:<로컬 포트>`(`remote_label`)는 표시에 쓰지 않는다. 글자는 `ClientSessionState::host_text` 한 곳에서 정한다.

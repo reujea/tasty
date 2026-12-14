@@ -16,8 +16,8 @@ const LONG: &str = "build-runner-eu-west-07-staging-attach";
 
 /// 디자인 표본(BAR_ROWS)의 바 폭. 축소 단계를 보이려고 고른 표본 폭이며 제품 치수가 아니다.
 const BAR_W: LogicalPx = LogicalPx(470.0);
-const NARROW_W: LogicalPx = LogicalPx(300.0);
-const NARROWER_W: LogicalPx = LogicalPx(230.0);
+const NARROW_W: LogicalPx = LogicalPx(320.0);
+const NARROWER_W: LogicalPx = LogicalPx(260.0);
 const FLOOR_W: LogicalPx = LogicalPx(120.0);
 const FLOOR_RECONNECTING_W: LogicalPx = LogicalPx(200.0);
 

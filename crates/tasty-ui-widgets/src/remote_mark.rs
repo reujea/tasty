@@ -215,6 +215,14 @@ pub fn paint_fh_remote_mark(
 pub struct LinkRemoteTip<'a> {
     pub word: &'a str,
     pub host: &'a str,
+    pub reconnecting: Option<&'a str>,
+}
+
+struct TipContent {
+    word: Arc<egui::Galley>,
+    host: Option<Arc<egui::Galley>>,
+    status: Option<Arc<egui::Galley>>,
+    inner: egui::Vec2,
 }
 
 impl LinkRemoteTip<'_> {
@@ -228,11 +236,19 @@ impl LinkRemoteTip<'_> {
         })
     }
 
-    fn style(th: &Theme) -> MarkStyle {
+    fn style(&self, th: &Theme) -> MarkStyle {
         let fg: egui::Color32 = th.link_remote_fg().into();
         MarkStyle {
-            glyph: fg,
-            host: fg,
+            glyph: if self.reconnecting.is_some() {
+                th.glyph_dim_raised().into()
+            } else {
+                fg
+            },
+            host: if self.reconnecting.is_some() {
+                th.text_muted_raised().into()
+            } else {
+                fg
+            },
             word: fg,
             gap: th.link_remote_gap(),
             // 링크 툴팁은 따로 상한이 없고 툴팁 최대 폭 안에서 줄인다.
@@ -241,18 +257,19 @@ impl LinkRemoteTip<'_> {
     }
 
     /// 버블 안쪽(여백 제외)의 내용 폭과 높이.
-    fn content(
-        &self,
-        ctx: &egui::Context,
-        th: &Theme,
-    ) -> (Arc<egui::Galley>, Option<Arc<egui::Galley>>, egui::Vec2) {
+    fn content(&self, ctx: &egui::Context, th: &Theme) -> TipContent {
         let word = self.word_galley(ctx, th);
-        let inner_max = th.tooltip_max_width - th.spacing_sm.scaled(2.0);
+        let inner_max =
+            th.tooltip_max_width - th.spacing_sm.scaled(2.0) - th.border_width.scaled(2.0);
         let before = LogicalPx(word.rect.width()) + th.spacing_sm;
-        let style = Self::style(th);
+        let style = self.style(th);
         let glyph = th.icon_glyph_size_xs;
+        let status = self.reconnecting.map(|text| label_galley(ctx, th, text));
+        let status_w = status
+            .as_ref()
+            .map_or(LogicalPx(0.0), |g| style.gap + LogicalPx(g.rect.width()));
         let host = (!self.host.is_empty()).then(|| {
-            let room = inner_max - before - glyph - style.gap;
+            let room = inner_max - before - glyph - style.gap - status_w;
             host_galley(
                 ctx,
                 th,
@@ -271,13 +288,21 @@ impl LinkRemoteTip<'_> {
             host.as_ref()
                 .map_or(LogicalPx(0.0), |g| LogicalPx(g.rect.height())),
         );
-        let w = before + glyph + host_w;
-        (word, host, egui::vec2(w.value(), h.value()))
+        let w = before + glyph + host_w + status_w;
+        let height = status
+            .as_ref()
+            .map_or(h.value(), |g| g.rect.height().max(h.value()));
+        TipContent {
+            word,
+            host,
+            status,
+            inner: egui::vec2(w.value(), height),
+        }
     }
 
     /// 버블 크기 — 내용 + 여백(space-sm · space-xs) + 테두리.
     pub fn bubble_size(&self, ctx: &egui::Context, th: &Theme) -> egui::Vec2 {
-        let (_, _, inner) = self.content(ctx, th);
+        let inner = self.content(ctx, th).inner;
         let border = th.border_width.scaled(2.0).value();
         inner
             + egui::vec2(
@@ -291,8 +316,13 @@ impl LinkRemoteTip<'_> {
     pub fn paint(&self, ui: &egui::Ui, th: &Theme, rect: egui::Rect) {
         let ctx = ui.ctx();
         let painter = ui.painter();
-        let (word, host, inner) = self.content(ctx, th);
-        let style = Self::style(th);
+        let TipContent {
+            word,
+            host,
+            status,
+            inner,
+        } = self.content(ctx, th);
+        let style = self.style(th);
         let radius = th.corner_radius.value();
         painter.add(th.shadow_popover().to_egui().as_shape(rect, radius));
         painter.rect(
@@ -322,6 +352,16 @@ impl LinkRemoteTip<'_> {
         tasty_icons::REMOTE
             .image(gs, style.glyph)
             .paint_at(ui, grect);
+        if let Some(status) = status {
+            painter.galley(
+                egui::pos2(
+                    r.right() - status.rect.width(),
+                    cy - status.rect.height() / 2.0,
+                ),
+                status,
+                style.host,
+            );
+        }
         if let Some(host) = host {
             let h = host.rect.height();
             painter.galley(
@@ -336,6 +376,9 @@ impl LinkRemoteTip<'_> {
     pub fn show(&self, ctx: &egui::Context, th: &Theme, anchor: egui::Rect, bounds: egui::Rect) {
         let size = self.bubble_size(ctx, th);
         let rect = link_tip_rect(anchor, size, th.tooltip_offset(), bounds);
+        let window = ctx.screen_rect();
+        let origin = rect.min.min(window.max - size).max(window.min);
+        let rect = egui::Rect::from_min_size(origin, size);
         egui::Area::new(egui::Id::new("tasty_link_remote_tip"))
             .order(egui::Order::Tooltip)
             .fixed_pos(rect.min)
@@ -590,6 +633,7 @@ mod tests {
         let tip = LinkRemoteTip {
             word: "Remote",
             host,
+            reconnecting: None,
         };
         let mut width = 0.0;
         let out = ctx.run(egui::RawInput::default(), |ctx| {
@@ -657,6 +701,22 @@ mod tests {
         );
         assert_eq!(glyphs, 1);
         assert!(named_w > empty_w + th.link_remote_gap().value());
+    }
+
+    #[test]
+    fn reconnecting_reserves_the_full_status_before_eliding_the_host() {
+        let th = theme();
+        in_frame(|ui| {
+            let tip = LinkRemoteTip {
+                word: "Remote",
+                host: "build-runner-eu-west-07-staging-attach",
+                reconnecting: Some("Reconnecting"),
+            };
+            let laid = tip.content(ui.ctx(), &th);
+            assert_eq!(laid.status.unwrap().text(), "Reconnecting");
+            assert!(laid.host.unwrap().elided);
+            assert!(tip.bubble_size(ui.ctx(), &th).x <= th.tooltip_max_width.value() + 1.0);
+        });
     }
 
     fn bounds() -> egui::Rect {

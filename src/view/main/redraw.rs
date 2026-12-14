@@ -308,13 +308,23 @@ impl MainView {
         if self.state.dialogs.remote_row_popup.take_dropped() {
             self.hovered_link = None;
         }
+        let picker_open =
+            crate::adapters::ui::popup::file_handler_picker::open_pickers(&self.state)
+                .next()
+                .is_some();
         crate::adapters::ui::link_remote_tip::sync(
             &mut self.state.link_remote_tip,
             self.hovered_link
                 .as_ref()
+                .filter(|_| !picker_open)
                 .and_then(|h| h.remote_tip.as_ref().map(|tip| (h.surface_id, tip))),
             std::time::Instant::now(),
         );
+        if let (Some(tip), Some(link)) = (&mut self.state.link_remote_tip, &self.hovered_link) {
+            tip.reconnecting = engine
+                .mirror_location_of(link.surface_id)
+                .is_some_and(|location| location.reconnecting);
+        }
         let link_hover = self
             .hovered_link
             .as_ref()
