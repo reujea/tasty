@@ -470,17 +470,7 @@ pub(crate) fn begin_bulk_transfer(
         tracing::warn!(
             "bulk transfer: capacity exceeded (used={used}, incoming={total_size}, max={max_bytes}) — rejecting begin"
         );
-        let reply = StreamControl::BulkResult {
-            transfer_id,
-            ok: false,
-            path: None,
-            reason: Some("capacity exceeded".to_string()),
-        };
-        let frame = StreamFrame::new(
-            StreamTag::Control,
-            serde_json::to_vec(&reply).unwrap_or_default(),
-        );
-        let _ = hub.push(client_id, frame); // 손실·끊김 처리는 허브에 맡기고 여기서는 재전송하지 않는다.
+        reject_bulk_transfer(hub, client_id, transfer_id, "capacity exceeded");
         return;
     }
     let Some(owner) = TransferOwner::capture(&engine.as_ref(), hub, client_id, true) else {
