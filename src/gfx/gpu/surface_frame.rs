@@ -8,10 +8,16 @@ use crate::state::mesh_frames::MeshSide;
 use crate::state::terminal_view::TerminalPaintRegion;
 use std::time::Instant;
 
+pub(super) struct MeshDestination {
+    pub id: u32,
+    pub rect: PhysicalRect,
+    pub bed: Option<egui::Color32>,
+}
+
 pub(super) struct SurfaceFrame {
     pub terminals: Vec<TerminalPaintRegion>,
-    pub local_targets: Vec<(u32, PhysicalRect)>,
-    pub attach_targets: Vec<(u32, PhysicalRect)>,
+    pub local_targets: Vec<MeshDestination>,
+    pub attach_targets: Vec<MeshDestination>,
     pub attach_existing: Vec<MeshSurfaceFrame>,
     pub needs_resweep: bool,
     pub reverse_screen: bool,
@@ -58,12 +64,28 @@ impl SurfaceFrame {
             .into_iter()
             .filter(|region| !minimized(region.id))
         {
-            match region.side {
-                MeshSide::Local if has_local_plugins => {
-                    local_targets.push((region.id, region.rect))
+            // 바탕은 공유한 mesh 바깥에서 각 창의 이번 프레임 값으로 고른다.
+            let bed = (!crate::state::surface_focus::reserves_edge(engine, region.id)).then(|| {
+                let theme = crate::theme::theme();
+                if crate::state::surface_focus::bed_focused(
+                    key_focus,
+                    region.id,
+                    &engine.live.occupancy,
+                ) {
+                    theme.surface_bed_focused().to_egui()
+                } else {
+                    theme.surface_bed_unfocused().to_egui()
                 }
+            });
+            let destination = MeshDestination {
+                id: region.id,
+                rect: region.rect,
+                bed,
+            };
+            match region.side {
+                MeshSide::Local if has_local_plugins => local_targets.push(destination),
                 MeshSide::Local => {}
-                MeshSide::Attach => attach_targets.push((region.id, region.rect)),
+                MeshSide::Attach => attach_targets.push(destination),
             }
         }
         let attach_existing = state

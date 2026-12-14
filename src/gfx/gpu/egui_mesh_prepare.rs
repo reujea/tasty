@@ -57,6 +57,7 @@ struct MeshShapes {
     has_content: bool,
     /// window-global 좌표로 평행이동/클립한 합성용 primitives 캐시.
     translated: Vec<ClippedPrimitive>,
+    bed: Option<egui::Color32>,
     /// `translated` 가 유효한 (generation, rect bits) 키. 둘 중 하나라도 바뀌면 재계산.
     translated_key: Option<(u64, [u32; 4])>,
 }
@@ -69,12 +70,20 @@ impl Default for MeshShapes {
             generation: 0,
             has_content: false,
             translated: Vec::new(),
+            bed: None,
             translated_key: None,
         }
     }
 }
 
 impl MeshShapes {
+    fn set_bed(&mut self, bed: Option<egui::Color32>) {
+        if self.bed != bed {
+            self.bed = bed;
+            self.translated_key = None;
+        }
+    }
+
     /// 디코드한 도형을 채택한다. 합성 배치 캐시는 다음 합성이 다시 만든다.
     fn adopt(&mut self, primitives: Vec<ClippedPrimitive>, ppp: f32, generation: u64) {
         self.primitives = primitives;
@@ -109,6 +118,22 @@ impl MeshShapes {
         let key = (self.generation, rect_bits);
         if self.translated_key != Some(key) {
             self.translated = placed_primitives(&self.primitives, rect, self.ppp);
+            if let Some(color) = self.bed {
+                let bounds = rect.to_logical(self.ppp);
+                let clip_rect = egui::Rect::from_min_size(
+                    egui::pos2(bounds.x.value(), bounds.y.value()),
+                    egui::vec2(bounds.width.value(), bounds.height.value()),
+                );
+                let mut mesh = egui::Mesh::default();
+                mesh.add_colored_rect(clip_rect, color);
+                self.translated.insert(
+                    0,
+                    ClippedPrimitive {
+                        clip_rect,
+                        primitive: Primitive::Mesh(mesh),
+                    },
+                );
+            }
             self.translated_key = Some(key);
         }
         Some(&self.translated)
@@ -693,11 +718,14 @@ impl GpuState {
     pub(super) fn render_egui_mesh_surfaces(
         &mut self,
         view: &wgpu::TextureView,
-        targets: &[(u32, PhysicalRect)],
+        targets: &[super::surface_frame::MeshDestination],
     ) {
         let size_in_pixels = [self.size.width, self.size.height];
-        for (sid, rect) in targets {
+        for super::surface_frame::MeshDestination { id: sid, rect, bed } in targets {
             if let Some(t) = self.egui_mesh_targets.get_mut(sid) {
+                // egui의 단색 사각형은 기본 폰트 텍스처의 흰색 픽셀을 쓴다.
+                t.shapes
+                    .set_bed(bed.filter(|_| t.live_textures.contains_key(&TextureId::Managed(0))));
                 composite_mesh_target(
                     &self.device,
                     &self.queue,
@@ -717,7 +745,7 @@ impl GpuState {
     pub(super) fn render_attach_mesh_surfaces(
         &mut self,
         view: &wgpu::TextureView,
-        targets: &[(u32, PhysicalRect)],
+        targets: &[super::surface_frame::MeshDestination],
         existing: &[crate::remote::mesh_frames::MeshSurfaceFrame],
     ) {
         let live: HashSet<u32> = existing.iter().map(|entry| entry.surface).collect();
@@ -799,8 +827,11 @@ impl GpuState {
         }
 
         let size_in_pixels = [self.size.width, self.size.height];
-        for (sid, rect) in targets {
+        for super::surface_frame::MeshDestination { id: sid, rect, bed } in targets {
             if let Some(t) = self.attach_mesh_targets.get_mut(sid) {
+                // egui의 단색 사각형은 기본 폰트 텍스처의 흰색 픽셀을 쓴다.
+                t.shapes
+                    .set_bed(bed.filter(|_| t.live_textures.contains_key(&TextureId::Managed(0))));
                 composite_mesh_target(
                     &self.device,
                     &self.queue,
@@ -1027,6 +1058,26 @@ mod tests {
             width: tasty_type_geometry::length::PhysicalPx(1.0),
             height: tasty_type_geometry::length::PhysicalPx(1.0),
         }
+    }
+
+    #[test]
+    fn local_and_mirrored_beds_change_without_a_new_plugin_frame() {
+        let mut shapes = MeshShapes::default();
+        shapes.adopt(Vec::new(), 1.0, 42);
+        for color in [Color32::WHITE, Color32::BLACK, Color32::WHITE] {
+            shapes.set_bed(Some(color));
+            let [p] = shapes.placed(any_rect()).unwrap() else {
+                panic!("one bed")
+            };
+            let Primitive::Mesh(m) = &p.primitive else {
+                panic!("mesh")
+            };
+            assert_eq!(m.vertices[0].color, color);
+            assert!(shapes.is_current(42));
+            assert!(shapes.primitives.is_empty());
+        }
+        shapes.set_bed(None);
+        assert!(shapes.placed(any_rect()).unwrap().is_empty());
     }
 
     /// 표시 영역이 없어도 닫힌 대상 자원을 정리한다.

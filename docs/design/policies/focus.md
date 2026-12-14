@@ -357,7 +357,7 @@ IPC에는 토스트 대신 사유를 담은 오류를 반환한다. `surface.clo
 | | explorer | 파일 영역. 탭 바·툴바·사이드바·상태 줄·미리보기는 그대로다 |
 | | workflow_graph | 탭 surface의 캔버스. 헤더·상세·노드는 그대로다 |
 | | markdown | 페이지 문서 바탕과 표 row·zebra. 페이지가 없을 때 대신 보이는 chrome 타일도 같다. no page 글리프는 `glyph-dim`이다. 문서 쪽 값은 호스트가 페이지에 넘긴다([WebView §바탕 포커스 상태](../systems/webview.md#바탕-포커스-상태)). Linux·macOS·Windows에서 구현했다 |
-| 바탕으로 분류, 아직 표시 없음 | image | 캔버스는 `bg-sidebar` 그대로다. `egui-mesh` 렌더링이라 chrome 타일을 쓰지 않는다 |
+| 바탕 | image | 이미지 플러그인 0.2.26부터 캔버스의 빈 부분을 투명하게 둔다. 호스트는 각 창의 바탕을 먼저 깔고 공유 mesh를 합성한다. 이전 플러그인의 불투명 캔버스에서는 바탕이 가려진다. |
 | 띠 (`surface-focus-edge-focused`·`-unfocused`, 폭 `surface-focus-edge-width`) | html, `bed_focus`를 선언하지 않은 플러그인(webview·`egui-mesh`, mirror mesh 포함) | leaf 위쪽 행. 페이지·프레임·주소 띠는 그 아래에서 시작한다. chrome 타일은 `bg-panel`, no page 글리프는 `text-disabled`로 그대로다 |
 
 markdown과 image는 kind 이름과 등록한 플러그인 id를 함께 본다. 번들 플러그인이 빠진 설치에서는 제3자가 같은 kind 이름을 등록할 수 있고, 그 페이지의 바탕은 호스트가 보장하지 못한다. `com.tasty.` id는 공식 플러그인 전용이라 제3자가 쓸 수 없다. 다른 플러그인이 등록한 markdown은 띠다.
