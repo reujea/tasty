@@ -2,8 +2,8 @@
 //! 프로그램 선의 치수는 시험 전용 값이다. 제품 값은 디자인 규칙에서 정한다.
 
 use super::cell_decor::{
-    CellPlace, LineGeometry, LineSpan, ProgramLines, SolidTexel, covered_columns, draws_glyph,
-    fill_cell, lines_for_cell, push_over_lines,
+    CellPlace, LineGeometry, LineSpan, ProgramLines, covered_columns, draws_glyph, fill_cell,
+    lines_for_cell,
 };
 use super::line_render::scrolled_cell_paint;
 use super::*;
@@ -12,7 +12,6 @@ use tasty_terminal::Terminal;
 use tasty_terminal_link::LinkSegment;
 use termwiz::cell::CellAttributes;
 
-const CELL_WIDTH: PhysicalPx = PhysicalPx(7.0);
 const UNDER: LineSpan = LineSpan {
     top: PhysicalPx(12.0),
     height: PhysicalPx(1.0),
@@ -25,11 +24,6 @@ const OVER: LineSpan = LineSpan {
     top: PhysicalPx(0.0),
     height: PhysicalPx(1.0),
 };
-const SOLID: SolidTexel = SolidTexel {
-    uv: [0.5, 0.5],
-    page: 3,
-};
-
 fn rgba(v: f32) -> GpuRgba {
     GpuRgba::dangerously_force_from_array([v, v, v, 1.0])
 }
@@ -108,23 +102,21 @@ fn scrollback_cells(bytes: &str, cols: usize) -> Vec<(usize, usize, CellAttribut
 #[derive(Default)]
 struct Emitted {
     bg: Vec<BgInstance>,
-    over: Vec<GlyphInstance>,
+    decorations: decoration_batch::Decorations,
 }
 
 impl Emitted {
     /// 글리프 아래 선의 (열, 위쪽, 높이, 색).
     fn under_lines(&self) -> Vec<(usize, f32, f32, GpuRgba)> {
-        self.bg
+        self.decorations
+            .under
+            .instances
             .iter()
-            .filter(|b| b.line != BgInstance::WHOLE_CELL)
-            .map(|b| (b.pos[0] as usize, b.line[0], b.line[1], b.bg_color))
+            .map(|b| (b.pos[0] as usize, b.line[0], b.line[1], b.color))
             .collect()
     }
     fn whole_cells(&self) -> usize {
-        self.bg
-            .iter()
-            .filter(|b| b.line == BgInstance::WHOLE_CELL)
-            .count()
+        self.bg.len()
     }
 }
 
@@ -143,23 +135,14 @@ fn emit(
             row: 0,
             absolute_row: 0,
         };
-        let (lines, _) = fill_cell(
-            &mut out.bg,
+        fill_cell(
+            (&mut out.bg, &mut out.decorations),
             &place,
             attrs,
             &paint,
             overlays.preedit,
             geometry,
             [0.0, 0.0],
-        );
-        push_over_lines(
-            &mut out.over,
-            place.columns,
-            0,
-            [0.0, 0.0],
-            CELL_WIDTH,
-            SOLID,
-            &lines,
         );
     }
     out
@@ -192,12 +175,7 @@ fn a_wide_glyph_decoration_spans_two_cells() {
         &geometry(true),
     );
     assert_eq!(under_columns(&out), vec![0, 1]);
-    let mut filled: Vec<usize> = out
-        .bg
-        .iter()
-        .filter(|b| b.line == BgInstance::WHOLE_CELL)
-        .map(|b| b.pos[0] as usize)
-        .collect();
+    let mut filled: Vec<usize> = out.bg.iter().map(|b| b.pos[0] as usize).collect();
     filled.sort_unstable();
     assert_eq!(filled, (0..10).collect::<Vec<_>>(), "열마다 바탕 하나");
 }
@@ -234,8 +212,8 @@ fn a_preedit_cell_gets_no_decoration() {
         &geometry(true),
     );
     assert_eq!(under_columns(&out), vec![2], "preedit가 0, 1열을 덮는다");
-    assert_eq!(out.over.len(), 1);
-    assert_eq!(out.over[0].pos[0], 2.0);
+    assert_eq!(out.decorations.over.instances.len(), 1);
+    assert_eq!(out.decorations.over.instances[0].pos[0], 2.0);
 }
 
 /// 조합 중에 위로 스크롤해도 preedit 덮개가 그려지므로, 덮인 칸은 원래 글리프와 선을 내지 않는다.
@@ -277,7 +255,7 @@ fn a_preedit_cell_in_a_scrolled_view_draws_no_glyph_or_line() {
             scrolled_cell_paint(&place, attrs, bed(), cell_ink(), &ansi(), &overlays);
         let mut bg = Vec::new();
         let (lines, covered) = fill_cell(
-            &mut bg,
+            (&mut bg, &mut Default::default()),
             &place,
             attrs,
             &paint,
@@ -352,7 +330,7 @@ fn a_link_replaces_the_program_underline_but_keeps_the_strikethrough() {
         vec![(0, span.top.value(), span.height.value(), rgba(0.7))],
         "한 칸에 밑줄 하나"
     );
-    assert_eq!(out.over.len(), 1, "취소선은 남는다");
+    assert_eq!(out.decorations.over.instances.len(), 1, "취소선은 남는다");
 }
 
 #[test]
@@ -363,7 +341,7 @@ fn without_values_program_lines_are_not_drawn() {
         let cells = screen_cells(&format!("\x1b[{sgr}ma b\x1b[0m"), 10);
         let out = emit(&cells, 10, &no_overlays(), &geometry(false));
         assert!(out.under_lines().is_empty(), "{sgr}");
-        assert!(out.over.is_empty(), "{sgr}");
+        assert!(out.decorations.over.instances.is_empty(), "{sgr}");
         assert_eq!(out.whole_cells(), cells.len(), "{sgr}: 칸마다 바탕 하나");
     }
 }
@@ -385,33 +363,23 @@ fn a_strikethrough_and_an_overline_lie_over_the_glyph() {
     )
     .1;
     let got: Vec<_> = out
+        .decorations
         .over
+        .instances
         .iter()
-        .map(|g| (g.pos[0], g.glyph_offset, g.glyph_size, g.fg_color))
+        .map(|g| (g.pos[0], g.line, g.color))
         .collect();
-    let strike = (
-        [0.0, STRIKE.top.value()],
-        [CELL_WIDTH.value(), STRIKE.height.value()],
-    );
-    let over = (
-        [0.0, OVER.top.value()],
-        [CELL_WIDTH.value(), OVER.height.value()],
-    );
+    let strike = [STRIKE.top.value(), STRIKE.height.value(), 1.0];
+    let over = [OVER.top.value(), OVER.height.value(), 1.0];
     assert_eq!(
         got,
         vec![
-            (0.0, strike.0, strike.1, red),
-            (0.0, over.0, over.1, red),
-            (1.0, strike.0, strike.1, red),
-            (1.0, over.0, over.1, red),
+            (0.0, strike, red),
+            (0.0, over, red),
+            (1.0, strike, red),
+            (1.0, over, red),
         ]
     );
-    for g in &out.over {
-        assert_eq!(
-            (g.uv_offset, g.uv_size, g.page),
-            (SOLID.uv, [0.0, 0.0], SOLID.page)
-        );
-    }
 }
 
 #[test]
@@ -443,9 +411,11 @@ fn the_screen_and_the_scrollback_draw_the_same_lines() {
     assert_eq!(under_columns(&screen), vec![0, 1, 2, 3, 4, 5]);
     assert_eq!(screen.under_lines(), history.under_lines());
     let over = |e: &Emitted| -> Vec<_> {
-        e.over
+        e.decorations
+            .over
+            .instances
             .iter()
-            .map(|g| (g.pos, g.glyph_offset, g.glyph_size, g.fg_color))
+            .map(|g| (g.pos, g.line, g.color))
             .collect()
     };
     assert_eq!(over(&screen).len(), 4, "한 두 칸 취소선, z 취소선과 윗줄");
@@ -505,7 +475,7 @@ fn a_hidden_cell_draws_no_program_line_but_keeps_the_link_underline() {
         &geometry(true),
     );
     assert!(hidden.under_lines().is_empty());
-    assert!(hidden.over.is_empty());
+    assert!(hidden.decorations.over.instances.is_empty());
     let link = link(rgba(0.7));
     let overlays = CellOverlays {
         link: Some(&link),

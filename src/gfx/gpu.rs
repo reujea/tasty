@@ -950,7 +950,7 @@ impl GpuState {
                 "active_pages": atlas.active_pages,
                 "entry_count_sum": atlas.entry_count_sum,
             },
-            "draw_calls": { "bg": bg_draws, "glyph": glyph_draws, "total": total_draws },
+            "draw_calls": { "bg": bg_draws, "glyph": glyph_draws, "lines": total_draws - bg_draws - glyph_draws, "total": total_draws },
             "active_surfaces": self.renderer.active_surface_count(),
             "instances": {
                 "bg": self.presented_instances.0,

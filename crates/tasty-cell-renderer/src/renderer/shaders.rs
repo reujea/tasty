@@ -10,6 +10,48 @@ struct BgInstance {
     @location(0) pos: vec2<f32>,
     @location(1) viewport_offset: vec2<f32>,
     @location(2) bg_color: vec4<f32>,
+};
+
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) color: vec4<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) vi: u32, instance: BgInstance) -> VertexOutput {
+    let quad_pos = array<vec2<f32>, 6>(
+        vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0),
+        vec2(1.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0),
+    );
+
+    let in_cell = quad_pos[vi] * uniforms.cell_size;
+    let pixel_pos = instance.pos * uniforms.cell_size + in_cell + instance.viewport_offset;
+    let ndc = pixel_pos / uniforms.viewport_size * 2.0 - 1.0;
+
+    var out: VertexOutput;
+    out.position = vec4(ndc.x, -ndc.y, 0.0, 1.0);
+    out.color = instance.bg_color;
+    return out;
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    return in.color;
+}
+"#;
+
+pub(crate) const LINE_SHADER: &str = r#"
+struct Uniforms {
+    cell_size: vec2<f32>,
+    viewport_size: vec2<f32>,
+};
+
+@group(0) @binding(0) var<uniform> uniforms: Uniforms;
+
+struct LineInstance {
+    @location(0) pos: vec2<f32>,
+    @location(1) viewport_offset: vec2<f32>,
+    @location(2) color: vec4<f32>,
     @location(3) line: vec3<f32>,
 };
 
@@ -21,7 +63,7 @@ struct VertexOutput {
 };
 
 @vertex
-fn vs_main(@builtin(vertex_index) vi: u32, instance: BgInstance) -> VertexOutput {
+fn vs_main(@builtin(vertex_index) vi: u32, instance: LineInstance) -> VertexOutput {
     let quad_pos = array<vec2<f32>, 6>(
         vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0),
         vec2(1.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0),
@@ -32,16 +74,14 @@ fn vs_main(@builtin(vertex_index) vi: u32, instance: BgInstance) -> VertexOutput
     let style = instance.line.z;
     let thickness = max(1.0, instance.line.y);
     let rows = select(1.0, 3.0, style == 2.0 || style == 3.0);
-    if instance.line.y > 0.0 {
-        let h = min(rows * thickness, uniforms.cell_size.y);
-        in_cell.y = min(instance.line.x, uniforms.cell_size.y - h) + p.y * h;
-    }
+    let h = min(rows * thickness, uniforms.cell_size.y);
+    in_cell.y = min(instance.line.x, uniforms.cell_size.y - h) + p.y * h;
     let pixel_pos = instance.pos * uniforms.cell_size + in_cell + instance.viewport_offset;
     let ndc = pixel_pos / uniforms.viewport_size * 2.0 - 1.0;
 
     var out: VertexOutput;
     out.position = vec4(ndc.x, -ndc.y, 0.0, 1.0);
-    out.color = instance.bg_color;
+    out.color = instance.color;
     // Phase starts at the grid edge, including across wide characters and blank cells.
     out.pattern = vec2((instance.pos.x * uniforms.cell_size.x + in_cell.x) / thickness, p.y * rows);
     out.style = style;

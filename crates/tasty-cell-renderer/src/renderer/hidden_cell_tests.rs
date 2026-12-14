@@ -218,7 +218,15 @@ fn a_hidden_cell_under_every_overlay_draws_no_glyph_and_keeps_the_plain_fill() {
             absolute_row: 0,
         };
         let geometry = LineGeometry::new(PhysicalPx(14.0), PhysicalPx(11.0), None);
-        let (_, covered) = fill_cell(&mut bg, &place, attrs, &paint, None, &geometry, [0.0; 2]);
+        let (_, covered) = fill_cell(
+            (&mut bg, &mut Default::default()),
+            &place,
+            attrs,
+            &paint,
+            None,
+            &geometry,
+            [0.0; 2],
+        );
         let case = format!("{name} focused={focused} {overlay:?}");
         assert!(!draws_glyph(text, attrs, covered), "{case}: 글리프 0");
         let plain = paint_under(&shown[col].1, overlay, input);

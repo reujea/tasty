@@ -116,7 +116,6 @@ impl CellRenderer {
                 pos: [c as f32, row_idx as f32],
                 viewport_offset: off,
                 bg_color,
-                line: BgInstance::WHOLE_CELL,
             });
         }
     }
@@ -177,7 +176,6 @@ impl CellRenderer {
                 pos: [c as f32, row_idx as f32],
                 viewport_offset: off,
                 bg_color,
-                line: BgInstance::WHOLE_CELL,
             });
         }
     }

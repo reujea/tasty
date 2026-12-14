@@ -11,9 +11,10 @@ use termwiz::cell::{CellAttributes, Underline};
 use super::RenderPreedit;
 use super::cell_lines;
 use super::cell_paint::CellPaint;
-use super::types::{BgInstance, GlyphInstance};
+use super::decoration_batch::Decorations;
+use super::types::{BgInstance, LineInstance};
 
-/// 선이 놓이는 층. 밑줄은 글리프 아래 bg 패스, 취소선과 윗줄은 글리프 위 글리프 패스다.
+/// 선이 놓이는 층. 밑줄은 글리프 아래, 취소선과 윗줄은 글리프 위에 그린다.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum LineLayer {
     UnderGlyph,
@@ -117,10 +118,6 @@ impl CellLines {
     pub(super) fn iter(&self) -> impl Iterator<Item = &CellLine> {
         self.lines.iter().flatten()
     }
-
-    pub(super) fn on(&self, layer: LineLayer) -> impl Iterator<Item = &CellLine> {
-        self.iter().filter(move |l| l.layer == layer)
-    }
 }
 
 /// 칸의 속성과 칠에서 선 목록을 낸다. 글자가 없는 칸도 선을 긋는다.
@@ -135,7 +132,13 @@ pub(super) fn lines_for_cell(
 ) -> CellLines {
     let mut lines = CellLines::default();
     // 선이 없는 칸이 대부분이라 판단 없이 먼저 끝낸다.
-    if covered_by_preedit || (paint.underline.is_none() && geometry.program.is_none()) {
+    if covered_by_preedit
+        || (paint.underline.is_none()
+            && (geometry.program.is_none()
+                || (attrs.underline() == Underline::None
+                    && !attrs.strikethrough()
+                    && !attrs.overline())))
+    {
         return lines;
     }
     // 숨긴 칸(SGR 8)은 프로그램 선을 긋지 않는다. 링크 밑줄은 프로그램 선이 아니다.
@@ -180,10 +183,10 @@ pub(super) struct CellPlace {
     pub absolute_row: usize,
 }
 
-/// 덮는 열마다 바탕과 글리프 아래 선을 bg 인스턴스로 낸다. 선 판단은 공백 칸 검사 앞이다.
+/// 덮는 열마다 바탕과 선을 각 층에 모은다. 선 판단은 공백 칸 검사 앞이다.
 /// 칸의 선 목록과 preedit가 이 칸을 덮는지를 돌려준다. 넓은 글자는 왼쪽 칸 기준으로 판단한다.
 pub(super) fn fill_cell(
-    out: &mut Vec<BgInstance>,
+    (out, decorations): (&mut Vec<BgInstance>, &mut Decorations),
     place: &CellPlace,
     attrs: &CellAttributes,
     paint: &CellPaint,
@@ -199,20 +202,23 @@ pub(super) fn fill_cell(
             pos: [col as f32, place.row as f32],
             viewport_offset,
             bg_color: paint.bg,
-            line: BgInstance::WHOLE_CELL,
         });
         if lines.is_empty() {
             continue;
         }
-        for line in lines.on(LineLayer::UnderGlyph) {
-            out.push(BgInstance {
+        for line in lines.iter() {
+            let batch = match line.layer {
+                LineLayer::UnderGlyph => &mut decorations.under,
+                LineLayer::OverGlyph => &mut decorations.over,
+            };
+            batch.instances.push(LineInstance {
                 pos: [col as f32, place.row as f32],
                 viewport_offset,
-                bg_color: line.color,
+                color: line.color,
                 line: [
                     line.span.top.value(),
                     line.span.height.value(),
-                    (if paint.underline.is_some() {
+                    (if line.layer == LineLayer::OverGlyph || paint.underline.is_some() {
                         Underline::Single
                     } else {
                         attrs.underline()
@@ -222,38 +228,4 @@ pub(super) fn fill_cell(
         }
     }
     (lines, covered_by_preedit)
-}
-
-/// 글리프 패스에서 불투명하게 읽히는 아틀라스 한 점. 꽉 찬 블록 글리프의 가운데다.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub(super) struct SolidTexel {
-    pub uv: [f32; 2],
-    pub page: u32,
-}
-
-/// 덮는 열마다 글리프 위 선을 글리프 인스턴스로 낸다. uv 크기 0이라 모든 픽셀이 한 점을 읽는다.
-pub(super) fn push_over_lines(
-    out: &mut Vec<GlyphInstance>,
-    columns: Range<usize>,
-    row: usize,
-    viewport_offset: [f32; 2],
-    cell_width: PhysicalPx,
-    solid: SolidTexel,
-    lines: &CellLines,
-) {
-    for col in columns {
-        for line in lines.on(LineLayer::OverGlyph) {
-            out.push(GlyphInstance {
-                pos: [col as f32, row as f32],
-                viewport_offset,
-                uv_offset: solid.uv,
-                uv_size: [0.0, 0.0],
-                fg_color: line.color,
-                glyph_offset: [0.0, line.span.top.value()],
-                glyph_size: [cell_width.value(), line.span.height.value()],
-                page: solid.page,
-                _pad: 0,
-            });
-        }
-    }
 }

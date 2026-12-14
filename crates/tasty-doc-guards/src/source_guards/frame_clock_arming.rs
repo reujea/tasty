@@ -26,7 +26,6 @@ const ATLAS_TOUCHING_FNS: &[&str] = &[
     "append_preedit_overlay",
     "push_cell_glyph",
     "push_overlay_glyph",
-    "solid_texel",
 ];
 
 fn rel_str(rel: &Path) -> String {
@@ -159,7 +158,7 @@ fn every_frame_entry_arms_the_atlas_clock_before_it_appends() {
 
 /// atlas 접근 함수가 바뀌면 append까지의 호출 경로를 다시 확인해야 한다. 이 시험 자체는 호출 경로를 계산하지 않는다.
 #[test]
-fn the_only_paths_into_the_atlas_are_the_four_known_ones() {
+fn only_known_glyph_functions_access_the_atlas() {
     let mut found: BTreeSet<String> = BTreeSet::new();
     let mut public: Vec<String> = Vec::new();
     for (rel, src) in rust_sources() {

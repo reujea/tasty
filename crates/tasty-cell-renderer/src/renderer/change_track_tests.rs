@@ -3,6 +3,7 @@
 use super::CursorPaint;
 use super::cell_paint::CellOverlays;
 use super::change_track::*;
+use super::types::LineInstance;
 use tasty_terminal::Terminal;
 use tasty_type_appearance::color::{GpuRgb, GpuRgba};
 
@@ -214,4 +215,22 @@ fn instance_bytes_compare_by_position() {
     let changes = tracker.finish_frame().expect("on");
     // 둘째 bg 인스턴스가 다르고(2바이트) 셋째가 새로 생겼다(2바이트).
     assert_eq!(changes.instance_bytes, 4);
+}
+
+#[test]
+fn line_bytes_are_tracked_separately_across_layers() {
+    use bytemuck::Zeroable;
+    let mut tracker = ChangeTracker::default();
+    let line = [LineInstance::zeroed()];
+    let bytes = size_of::<LineInstance>() as u64;
+    let mut record = |under: &[LineInstance], over: &[LineInstance]| {
+        tracker.begin_frame(true);
+        tracker.begin_surface(1, 0, 1, 1);
+        tracker.record_lines(under, over);
+        tracker.end_surface(&[], &[], (1, 1));
+        tracker.finish_frame().expect("on").instance_bytes
+    };
+    assert_eq!(record(&line, &[]), bytes);
+    assert_eq!(record(&line, &[]), 0);
+    assert_eq!(record(&line, &line), bytes);
 }

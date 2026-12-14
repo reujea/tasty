@@ -6,6 +6,7 @@ mod cell_decor;
 mod cell_lines;
 mod cell_paint;
 mod change_track;
+mod decoration_batch;
 mod line_render;
 mod overlay;
 mod pipeline;
@@ -25,10 +26,7 @@ use tasty_selection::{NormalizedSelection, SelectionPoint};
 use tasty_terminal_link::LinkHighlight;
 use tasty_type_geometry::{length::PhysicalPx, rect::PhysicalRect};
 
-use cell_decor::{
-    CellLines, CellPlace, LineGeometry, LineLayer, SolidTexel, covered_columns, draws_glyph,
-    fill_cell, push_over_lines,
-};
+use cell_decor::{CellPlace, LineGeometry, covered_columns, draws_glyph, fill_cell};
 use cell_paint::{CellOverlays, CellPaint, ScreenPaint, cursor_paint_at, paint_cell, screen_paint};
 pub use change_track::FrameChanges;
 use overlay::composite_over;
@@ -102,6 +100,9 @@ pub struct AtlasStats {
 }
 
 pub struct CellRenderer {
+    decorations: decoration_batch::Decorations,
+    last_frame_line_draws: Cell<u32>,
+    line_pipeline: wgpu::RenderPipeline,
     bg_pipeline: wgpu::RenderPipeline,
     glyph_pipeline: wgpu::RenderPipeline,
     uniform_buffer: wgpu::Buffer,
@@ -159,6 +160,9 @@ impl CellRenderer {
     /// Bumps the atlas frame counter so per-page LRU stamps stay coherent.
     pub fn begin_frame(&mut self) {
         self.bg_instances.clear();
+        self.decorations.under.clear();
+        self.decorations.over.clear();
+        self.last_frame_line_draws.set(0);
         self.glyph_instances.clear();
         self.surface_ranges.clear();
         self.last_frame_bg_draws.set(0);
@@ -337,7 +341,6 @@ impl CellRenderer {
                                 pos: [col_idx as f32, row_idx as f32],
                                 viewport_offset: off,
                                 bg_color: default_bg,
-                                line: BgInstance::WHOLE_CELL,
                             });
                         }
                         continue;
@@ -385,7 +388,6 @@ impl CellRenderer {
                         pos: [cols as f32, row_idx as f32],
                         viewport_offset: off,
                         bg_color: default_bg,
-                        line: BgInstance::WHOLE_CELL,
                     });
                 }
                 for col_idx in 0..=cols {
@@ -393,7 +395,6 @@ impl CellRenderer {
                         pos: [col_idx as f32, rows as f32],
                         viewport_offset: off,
                         bg_color: default_bg,
-                        line: BgInstance::WHOLE_CELL,
                     });
                 }
 
@@ -401,9 +402,12 @@ impl CellRenderer {
             }
         }
 
+        let under = self.decorations.under.finish_surface(*viewport);
+        let over = self.decorations.over.finish_surface(*viewport);
         let bg_range = bg_start..self.bg_instances.len() as u32;
         let glyph_range = glyph_start..self.glyph_instances.len() as u32;
         if self.changes.recording() {
+            self.changes.record_lines(under, over);
             self.changes.end_surface(
                 bytemuck::cast_slice(&self.bg_instances[bg_start as usize..]),
                 bytemuck::cast_slice(&self.glyph_instances[glyph_start as usize..]),
@@ -531,7 +535,6 @@ impl CellRenderer {
                     pos: [col_idx as f32, row_idx as f32],
                     viewport_offset: off,
                     bg_color: bg,
-                    line: BgInstance::WHOLE_CELL,
                 });
             }
         }
@@ -564,7 +567,6 @@ impl CellRenderer {
                 pos: [cols as f32, row_idx as f32],
                 viewport_offset: off,
                 bg_color: default_bg,
-                line: BgInstance::WHOLE_CELL,
             });
         }
         for col_idx in 0..=cols {
@@ -572,7 +574,6 @@ impl CellRenderer {
                 pos: [col_idx as f32, rows as f32],
                 viewport_offset: off,
                 bg_color: default_bg,
-                line: BgInstance::WHOLE_CELL,
             });
         }
     }
@@ -588,8 +589,8 @@ impl CellRenderer {
         overlays: &CellOverlays<'_>,
         queue: &wgpu::Queue,
     ) {
-        let (lines, covered_by_preedit) = fill_cell(
-            &mut self.bg_instances,
+        let (_, covered_by_preedit) = fill_cell(
+            (&mut self.bg_instances, &mut self.decorations),
             &place,
             attrs,
             &paint,
@@ -602,7 +603,6 @@ impl CellRenderer {
         if draws_glyph(text, attrs, covered_by_preedit) {
             self.push_cell_glyph(col, row, text, attrs, paint.fg, queue);
         }
-        self.push_cell_over_lines(columns, row, &lines, queue);
     }
 
     fn push_cell_glyph(
@@ -638,49 +638,6 @@ impl CellRenderer {
                 _pad: 0,
             });
         }
-    }
-
-    /// 글리프 위 선이 있을 때만 꽉 찬 블록을 아틀라스에서 찾는다. 선이 없는 칸은 비용이 없다.
-    fn push_cell_over_lines(
-        &mut self,
-        columns: Range<usize>,
-        row: usize,
-        lines: &CellLines,
-        queue: &wgpu::Queue,
-    ) {
-        if lines.is_empty() || lines.on(LineLayer::OverGlyph).next().is_none() {
-            return;
-        }
-        let Some(solid) = self.solid_texel(queue) else {
-            return;
-        };
-        push_over_lines(
-            &mut self.glyph_instances,
-            columns,
-            row,
-            self.current_viewport_offset,
-            PhysicalPx(self.font_config.metrics.cell_width),
-            solid,
-            lines,
-        );
-    }
-
-    fn solid_texel(&mut self, queue: &wgpu::Queue) -> Option<SolidTexel> {
-        let key = GlyphKey {
-            ch: '\u{2588}', // █ FULL BLOCK
-            bold: false,
-            italic: false,
-        };
-        if let Some(entry) = self.atlas.get_or_insert(key, &mut self.font_config, queue)
-            && entry.width > 0.0
-            && entry.height > 0.0
-        {
-            return Some(SolidTexel {
-                uv: [entry.uv_x + entry.uv_w / 2.0, entry.uv_y + entry.uv_h / 2.0],
-                page: entry.page,
-            });
-        }
-        None
     }
 
     /// Push a single glyph instance used to overlay a sub-cell cursor shape
@@ -756,7 +713,6 @@ impl CellRenderer {
                         pos: [(col_idx + i) as f32, screen_row as f32],
                         viewport_offset: off,
                         bg_color: preedit.bg_color,
-                        line: BgInstance::WHOLE_CELL,
                     });
                 }
             }
@@ -789,6 +745,8 @@ impl CellRenderer {
 
     /// 필요한 만큼 버퍼를 늘리고 종류별로 프레임 데이터를 한 번 업로드한다.
     pub fn flush_buffers(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        self.decorations.under.upload(device, queue);
+        self.decorations.over.upload(device, queue);
         let bg_len = self.bg_instances.len();
         let glyph_len = self.glyph_instances.len();
         let needed = bg_len.max(glyph_len);
@@ -842,7 +800,7 @@ impl CellRenderer {
         }
     }
 
-    /// Issue all accumulated draws (bg pass then glyph pass) into a single
+    /// Issue all accumulated draws (background, underline, glyph, then upper lines) into a single
     /// render pass, applying per-surface scissor rects around the draw ranges.
     pub fn render_all<'a>(
         &'a self,
@@ -873,6 +831,13 @@ impl CellRenderer {
             }
         }
 
+        let under = self.decorations.under.draw(
+            render_pass,
+            &self.line_pipeline,
+            &self.bg_bind_group,
+            surface_width,
+            surface_height,
+        );
         if any_glyph {
             render_pass.set_pipeline(&self.glyph_pipeline);
             render_pass.set_bind_group(0, &self.glyph_bind_group, &[]);
@@ -888,15 +853,24 @@ impl CellRenderer {
                     .set(self.last_frame_glyph_draws.get() + 1);
             }
         }
+        let over = self.decorations.over.draw(
+            render_pass,
+            &self.line_pipeline,
+            &self.bg_bind_group,
+            surface_width,
+            surface_height,
+        );
+        self.last_frame_line_draws
+            .set(self.last_frame_line_draws.get() + under + over);
     }
 
-    /// Frame 종료 시점의 draw call 카운트 `(bg, glyph, total)`. `render_all`
+    /// Frame 종료 시점의 draw call 카운트 `(bg, glyph, 장식을 포함한 전체)`. `render_all`
     /// 직후 (render() 끝) 에 호출되는 의미. `RenderPass::draw()` 호출만 셈 —
     /// `set_pipeline` / `set_scissor_rect` 는 포함하지 않음.
     pub fn draw_call_count(&self) -> (u32, u32, u32) {
         let bg = self.last_frame_bg_draws.get();
         let gl = self.last_frame_glyph_draws.get();
-        (bg, gl, bg + gl)
+        (bg, gl, bg + gl + self.last_frame_line_draws.get())
     }
 
     /// 활성 (bg 또는 glyph range 비어있지 않은) surface 의 수.

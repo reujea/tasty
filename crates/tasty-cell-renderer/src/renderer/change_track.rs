@@ -16,6 +16,7 @@ use termwiz::surface::line::Line;
 use super::cell_decor::covered_columns;
 use super::cell_paint::{CellOverlays, cursor_paint_at, paint_cell};
 use super::overlay::composite_over;
+use super::types::LineInstance;
 use super::{CursorPaint, RenderPreedit};
 
 /// 한 프레임에서 직전 프레임과 달라진 양.
@@ -37,6 +38,7 @@ struct SurfaceFrame {
     cells: Vec<u64>,
     bg_bytes: Vec<u8>,
     glyph_bytes: Vec<u8>,
+    lines: [Vec<u8>; 2],
 }
 
 /// 렌더러가 칸을 낼 때마다 서명을 받는 추적기.
@@ -76,6 +78,7 @@ impl ChangeTracker {
                 cells: vec![0; cols.saturating_mul(rows)],
                 bg_bytes: Vec::new(),
                 glyph_bytes: Vec::new(),
+                lines: Default::default(),
             },
         ));
     }
@@ -99,6 +102,14 @@ impl ChangeTracker {
         for col in columns.start..end {
             let slot = &mut frame.cells[row * frame.cols + col];
             *slot = slot.rotate_left(17) ^ signature;
+        }
+    }
+
+    pub(super) fn record_lines(&mut self, under: &[LineInstance], over: &[LineInstance]) {
+        if let Some((_, frame)) = &mut self.current {
+            for (dst, instances) in frame.lines.iter_mut().zip([under, over]) {
+                dst.extend_from_slice(bytemuck::cast_slice(instances));
+            }
         }
     }
 
@@ -147,7 +158,10 @@ fn compare(
         return FrameChanges {
             surfaces: 1,
             cells: total_cells,
-            instance_bytes: (frame.bg_bytes.len() + frame.glyph_bytes.len()) as u64,
+            instance_bytes: (frame.bg_bytes.len()
+                + frame.glyph_bytes.len()
+                + frame.lines.iter().map(Vec::len).sum::<usize>())
+                as u64,
         };
     };
     let cells = if prev.cols == frame.cols && prev.rows == frame.rows {
@@ -165,7 +179,13 @@ fn compare(
         surfaces: u32::from(prev.revision != frame.revision),
         cells,
         instance_bytes: changed_bytes(&prev.bg_bytes, &frame.bg_bytes, bg_size)
-            + changed_bytes(&prev.glyph_bytes, &frame.glyph_bytes, glyph_size),
+            + changed_bytes(&prev.glyph_bytes, &frame.glyph_bytes, glyph_size)
+            + prev
+                .lines
+                .iter()
+                .zip(&frame.lines)
+                .map(|(a, b)| changed_bytes(a, b, size_of::<LineInstance>()))
+                .sum::<u64>(),
     }
 }
 

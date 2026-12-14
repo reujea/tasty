@@ -100,12 +100,12 @@ for surface in surfaces {                      // ② 각 surface 인스턴스�
 }
 renderer.flush_buffers(device, queue);         // ③ 누적분을 버퍼에 1회 write
 // 단일 render pass 안에서:
-renderer.render_all(&mut render_pass, w, h);   // ④ bg 패스 → glyph 패스, surface 별 scissor
+renderer.render_all(&mut render_pass, w, h);   // ④ 배경 → 밑줄 → 글리프 → 취소선·윗줄, surface 별 scissor
 ```
 
 ### ① `begin_frame()`
 
-per-frame accumulator(`bg_instances`, `glyph_instances`, `surface_ranges`)와 draw 카운터를 클리어하고 glyph atlas frame 카운터를 bump(per-page LRU stamp 일관성).
+per-frame accumulator(`bg_instances`, `glyph_instances`, `surface_ranges`, `decorations`)와 draw 카운터를 클리어하고 glyph atlas frame 카운터를 bump(per-page LRU stamp 일관성).
 
 그 bump 는 LRU stamp 만이 아니라 **atlas의 프레임당 eviction 제한을 초기화한다** — atlas 는 한 프레임에 페이지를 한 번만 evict 하고, 그 제한을 푸는 것은 이 bump 뿐이다. 그래서 이 호출을 건너뛴 렌더 경로는 **다음 프레임으로 인식하지 못해 추가 eviction을 거절하고**, 증상은 glyph 가 조용히 rasterize 되지 않는 것으로만 나타난다. 그 상태 기계(`FrameClock`)는 device 없이 단독으로 검증된다(`cargo test -p tasty-font`).
 
@@ -116,9 +116,13 @@ per-frame accumulator(`bg_instances`, `glyph_instances`, `surface_ranges`)와 dr
 
 ### ② `append_terminal_viewport(...)`
 
-한 surface 의 셀들을 `BgInstance`/`GlyphInstance` 로 만들어 accumulator Vec 에 push 한다. 동시에 그 surface 의 `(scissor rect, bg range, glyph range)` 를 `surface_ranges` 에 기록한다. **viewport offset 은 per-instance 로 각 인스턴스에 baked** 되므로(전역 uniform 을 surface 마다 다시 쓰지 않는다), surface 마다 uniform 갱신/submit 이 필요 없다. theme lock(`ansi` 팔레트)은 호출자가 **프레임당 1회** 잡아 넘긴다(surface 마다 잠그지 않음).
+한 surface 의 셀들을 `BgInstance`/`GlyphInstance`/`LineInstance` 로 만들어 accumulator Vec 에 push 한다. 동시에 그 surface 의 `(scissor rect, bg range, glyph range)` 를 `surface_ranges` 에 기록한다. **viewport offset 은 per-instance 로 각 인스턴스에 baked** 되므로(전역 uniform 을 surface 마다 다시 쓰지 않는다), surface 마다 uniform 갱신/submit 이 필요 없다. theme lock(`ansi` 팔레트)은 호출자가 **프레임당 1회** 잡아 넘긴다(surface 마다 잠그지 않음).
 
-셀 하나는 bg 인스턴스 하나다. 칸이 긋는 선은 `renderer/cell_decor.rs` 한 곳에서 고르고, 현재 화면 경로(`fill_surface`)와 스크롤한 위치의 경로(`render_cell`)가 같은 `push_cell`로 낸다. 선 판단은 공백 칸 검사 앞이라 글자가 없는 칸도 선을 긋고, 넓은 글자는 왼쪽 칸 기준으로 판단해 두 칸에 긋는다(줄 끝에서는 한 칸). preedit가 덮는 칸은 긋지 않는다. 숨긴 칸(SGR 8)은 바탕만 내고 글리프와 프로그램 선을 내지 않는다(`draws_glyph`, `lines_for_cell`). 글리프 아래 선(밑줄)은 `BgInstance.line`(셀 위쪽에서 잰 위치와 높이)을 쓴 bg 인스턴스를 칸마다 하나 더하며, bg 패스가 글리프 패스보다 먼저라 글리프 아래에 놓인다. 글리프 위 선(취소선, 윗줄)은 그 칸의 글리프 다음에 글리프 인스턴스로 낸다. U+2588 아틀라스 항목의 가운데 한 점을 uv 크기 0으로 샘플해 칸 안 사각형을 채운다. 셰이더와 파이프라인, draw 수는 그대로다. 채운 사각형의 픽셀 값은 아직 재지 않았다. 지금 긋는 선은 포인터 아래 링크의 밑줄뿐이다. 프로그램 선(SGR 4, 9, 53)의 기하는 `LineGeometry.program`으로 받으며 값이 아직 없어 `None`이고, 그동안 인스턴스 수는 선이 없을 때와 같다. 강조(선택 → vi 커서 → 링크 → 검색)는 별도 인스턴스가 아니라 **그 셀의 bg 색을 바꾸고**(vi 커서 칸의 글자는 `vi_cursor_fg()`), bg 파이프라인은 `BlendState::REPLACE` 로 쓴다. 그래서 강조색의 alpha 는 GPU 가 아니라 CPU 에서 반영한다 — `renderer/overlay.rs` 의 `composite_over` 가 강조색을 그 셀의 현재 bg 위에 source-over 로 합성한다(불투명 강조색은 그대로 통과). 셀 기본 bg · 셀 속성 bg · Block 커서는 합성하지 않는다. 근거: [테마 시스템 (운영 상세)](../design/systems/theme.md).
+셀 하나는 bg 인스턴스 하나다. 칸이 긋는 선은 `renderer/cell_decor.rs` 한 곳에서 고르고, 현재 화면 경로(`fill_surface`)와 스크롤한 위치의 경로(`render_cell`)가 같은 `push_cell`로 낸다. 선 판단은 공백 칸 검사 앞이라 글자가 없는 칸도 선을 긋고, 넓은 글자는 왼쪽 칸 기준으로 판단해 두 칸에 긋는다(줄 끝에서는 한 칸). preedit가 덮는 칸은 긋지 않는다. 숨긴 칸(SGR 8)은 바탕만 내고 글리프와 프로그램 선을 내지 않는다(`draws_glyph`, `lines_for_cell`).
+
+배경 인스턴스는 위치, viewport 오프셋, 색만 담아 32바이트다. 배경 셰이더는 색만 반환한다. `LineGeometry::for_grid`가 셀 높이와 기준선에서 선의 위치와 두께를 정한다. 밑줄(SGR 4, 링크)은 글리프 아래에, 취소선(SGR 9)과 윗줄(SGR 53)은 글리프 위에 모은다. 두 층은 장식 전용 셰이더를 공유하고, 밑줄 무늬는 격자 왼쪽을 기준으로 이어진다.
+
+강조(선택 → vi 커서 → 링크 → 검색)는 별도 인스턴스가 아니라 **그 셀의 bg 색을 바꾸고**(vi 커서 칸의 글자는 `vi_cursor_fg()`), bg 파이프라인은 `BlendState::REPLACE` 로 쓴다. 그래서 강조색의 alpha 는 GPU 가 아니라 CPU 에서 반영한다 — `renderer/overlay.rs` 의 `composite_over` 가 강조색을 그 셀의 현재 bg 위에 source-over 로 합성한다(불투명 강조색은 그대로 통과). 셀 기본 bg · 셀 속성 bg · Block 커서는 합성하지 않는다. 근거: [테마 시스템 (운영 상세)](../design/systems/theme.md).
 
 ### ③ `flush_buffers(device, queue)`
 
@@ -126,9 +130,11 @@ per-frame accumulator(`bg_instances`, `glyph_instances`, `surface_ranges`)와 dr
 
 ### ④ `render_all(render_pass, w, h)`
 
-단일 render pass 안에서 **bg 패스 전체 → glyph 패스 전체** 순으로 draw 한다. 각 패스는 `surface_ranges` 를 순회하며 surface 별 `set_scissor_rect(...)` 후 instanced `draw(0..6, range)`(6 vert = quad). 빈 range 는 skip.
+장식 버퍼는 각 층에 선이 처음 생길 때 할당한다. 프레임마다 선이 있는 층만 한 번씩 업로드한다.
 
-> **왜 이 구조인가**: 예전엔 공유 버퍼를 offset 0 부터 덮어써서 *터미널마다 encoder+submit 을 분리* 해야 했다. 지금은 인스턴스를 누적하고 per-instance offset 을 baking 하므로, 버퍼 write 1회 + render pass 1개로 끝난다 — submit 폭증 없이 N 개 surface 를 그린다.
+단일 render pass 안에서 **배경 → 밑줄 → 글리프 → 취소선·윗줄** 순으로 draw 한다. 각 층은 surface 별 `set_scissor_rect(...)` 후 instanced `draw(0..6, range)`(6 vert = quad). 빈 range 는 skip.
+
+> **왜 이 구조인가**: 예전엔 공유 버퍼를 offset 0 부터 덮어써서 *터미널마다 encoder+submit 을 분리* 해야 했다. 지금은 인스턴스를 누적하고 per-instance offset 을 baking 하므로, 버퍼당 write 1회 + render pass 1개로 끝난다 — submit 폭증 없이 N 개 surface 를 그린다.
 
 ## 셀 렌더러와 호스트
 
@@ -321,7 +327,7 @@ GPU 렌더 파이프라인(단일 render pass batching + multi-page atlas — �
 | `tessellate_ms` / `clear_ms` / `egui_pass_ms` / `present_ms` | egui 도형 분할, 바탕 지우기 pass, egui pass(mesh 팝업 포함), 화면 캡처 처리와 present |
 | `gpu_total_ms` | `render()` 전체(layout + acquire + egui + tessellate + clear + terminals + egui_pass + present + other) |
 | `other` | `gpu_total_ms`에서 나머지 구간 합을 뺀 값. 글꼴 갱신, mesh surface·WebView 오버레이·배너 합성처럼 따로 재지 않는 구간이다. 이 값이 크면 계측하지 않은 구간이 느린 것이다 |
-| `draw_calls_total` | `RenderPass::draw()` 호출 수(`set_pipeline`/`set_scissor_rect` 별도; pipeline 스위치는 frame 당 2 고정) |
+| `draw_calls_total` | `RenderPass::draw()` 호출 수(`set_pipeline`/`set_scissor_rect` 별도; 장식이 있는 surface마다 밑줄과 취소선·윗줄에 각각 최대 1회 추가) |
 | `surfaces` | 활성(bg/glyph range 비어있지 않은) surface 수 |
 | `atlas_evictions` | 누적 페이지 eviction(단조 증가 — *전후 차이* 가 의미) |
 | `atlas_active_pages` / `atlas_entry_count_sum` | 마지막 sample 의 절대치(percentile 아님) |

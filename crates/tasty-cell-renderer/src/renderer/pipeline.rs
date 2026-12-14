@@ -1,6 +1,6 @@
 use super::CellRenderer;
-use super::shaders::{BG_SHADER, GLYPH_SHADER};
-use super::types::{BgInstance, GlyphInstance, Uniforms, ViewportSize};
+use super::shaders::{BG_SHADER, GLYPH_SHADER, LINE_SHADER};
+use super::types::{BgInstance, GlyphInstance, LineInstance, Uniforms, ViewportSize};
 use tasty_font::{FontConfig, FontRequest, GlyphAtlas};
 use tasty_type_geometry::length::PhysicalPx;
 
@@ -114,70 +114,65 @@ impl CellRenderer {
             ],
         });
 
-        let bg_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("bg_shader"),
-            source: wgpu::ShaderSource::Wgsl(BG_SHADER.into()),
-        });
-
         let bg_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("bg_pipeline_layout"),
             bind_group_layouts: &[&bg_bind_group_layout],
             push_constant_ranges: &[],
         });
 
-        let bg_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("bg_pipeline"),
-            layout: Some(&bg_pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &bg_shader,
-                entry_point: Some("vs_main"),
-                buffers: &[wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<BgInstance>() as u64,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &[
-                        wgpu::VertexAttribute {
-                            offset: 0,
-                            shader_location: 0,
-                            format: wgpu::VertexFormat::Float32x2,
-                        },
-                        wgpu::VertexAttribute {
-                            offset: 8,
-                            shader_location: 1,
-                            format: wgpu::VertexFormat::Float32x2,
-                        },
-                        wgpu::VertexAttribute {
-                            offset: 16,
-                            shader_location: 2,
-                            format: wgpu::VertexFormat::Float32x4,
-                        },
-                        wgpu::VertexAttribute {
-                            offset: 32,
-                            shader_location: 3,
-                            format: wgpu::VertexFormat::Float32x3,
-                        },
-                    ],
-                }],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &bg_shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: surface_format,
-                    blend: Some(wgpu::BlendState::REPLACE),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview: None,
-            cache: None,
-        });
+        let quad_pipeline = |label: &'static str,
+                             source: &'static str,
+                             array_stride,
+                             attributes: &[wgpu::VertexAttribute]| {
+            let quad_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&bg_pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &quad_shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[wgpu::VertexBufferLayout {
+                        array_stride,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes,
+                    }],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &quad_shader,
+                    entry_point: Some("fs_main"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: surface_format,
+                        blend: Some(wgpu::BlendState::REPLACE),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+                cache: None,
+            })
+        };
+        let bg_pipeline = quad_pipeline(
+            "bg_pipeline",
+            BG_SHADER,
+            size_of::<BgInstance>() as u64,
+            &wgpu::vertex_attr_array![0=> Float32x2,1=>Float32x2,2=>Float32x4],
+        );
+        let line_pipeline = quad_pipeline(
+            "line_pipeline",
+            LINE_SHADER,
+            size_of::<LineInstance>() as u64,
+            &wgpu::vertex_attr_array![0=> Float32x2,1=>Float32x2,2=>Float32x4,3=>Float32x3],
+        );
 
         let glyph_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("glyph_shader"),
@@ -277,6 +272,9 @@ impl CellRenderer {
         );
         Self {
             bg_pipeline,
+            line_pipeline,
+            decorations: Default::default(),
+            last_frame_line_draws: Default::default(),
             glyph_pipeline,
             uniform_buffer,
             _bg_bind_group_layout: bg_bind_group_layout,

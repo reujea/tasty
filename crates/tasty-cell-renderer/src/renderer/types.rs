@@ -46,12 +46,16 @@ pub(crate) struct BgInstance {
     pub pos: [f32; 2],
     pub viewport_offset: [f32; 2],
     pub bg_color: GpuRgba,
-    /// 셀 위쪽에서 잰 (위쪽, 높이) 물리 픽셀과 밑줄 종류(SGR 4 하위 번호). 높이가 0이면 칸 전체를 칠한다.
-    pub line: [f32; 3],
 }
 
-impl BgInstance {
-    pub(crate) const WHOLE_CELL: [f32; 3] = [0.0; 3];
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Pod, Zeroable)]
+pub(crate) struct LineInstance {
+    pub pos: [f32; 2],
+    pub viewport_offset: [f32; 2],
+    pub color: GpuRgba,
+    /// 셀 위쪽에서 잰 위치, 두께(물리 픽셀), SGR 4 하위 번호.
+    pub line: [f32; 3],
 }
 
 #[repr(C)]
