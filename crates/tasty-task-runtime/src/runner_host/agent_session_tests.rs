@@ -243,7 +243,7 @@ fn a_new_session_holds_its_share_only_until_the_spawn_answers() {
     let task = create(
         &ctx,
         AgentSession::New {
-            parent_surface: 3,
+            parent_surface: Some(3),
             cwd: None,
         },
         v2(),

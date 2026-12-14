@@ -120,10 +120,14 @@ impl HostExecutor {
                 cwd,
             } => {
                 let mut params = json!({
-                    "surface": parent_surface,
                     "workspace": workspace_id.to_string(),
                     "prompt": text,
                 });
+                // 부모 surface 가 없으면 이 task 의 실행을 외부 부모로 준다.
+                match parent_surface {
+                    Some(surface) => params["surface"] = json!(surface),
+                    None => params["parent_external"] = json!(agent::task_parent(task)),
+                }
                 if let Some(cwd) = cwd {
                     params["cwd"] = json!(cwd);
                 }

@@ -35,8 +35,10 @@ pub const AGENT_NEEDS_CONTRACT: &str =
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentSession {
     /// provider 의 spawn 으로 새 세션을 연다. 새 surface 는 `parent_surface` 의 자식이 된다.
+    /// `parent_surface` 를 생략하면 surface 가 아니라 이 task 의 실행이 부모다([`task_parent`]).
     New {
-        parent_surface: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_surface: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,
     },
@@ -49,6 +51,20 @@ pub enum AgentSession {
     /// (`{provider, surface_id}`, [`session_schema`])이 있는 위치다. 세션 값은 binding 이 다른 task 의
     /// 세션(`read: session`)이나 앞 job 의 결과 문서에서 가져온다.
     FromInput { pointer: String },
+}
+
+/// 부모 surface 없이 여는 세션의 부모 키. workflow 실행의 task 는 그 실행(`run:<실행 id>`)이고,
+/// 실행 밖의 task 는 task 자신(`task:<task id>`)이다. 호스트는 이 키를 surface 가 없는 외부 부모로
+/// 다뤄, 같은 실행이 연 세션들이 한 부모 아래 모인다.
+pub fn task_parent(task: &super::Task) -> String {
+    parent_key(super::workflow::run::run_of(task), &task.id)
+}
+
+pub(crate) fn parent_key(run: Option<&str>, task_id: &str) -> String {
+    match run {
+        Some(run) => format!("run:{run}"),
+        None => format!("task:{task_id}"),
+    }
 }
 
 /// 세션 값의 타입. agent task 가 쓴 세션을 다른 task 가 값으로 받을 때의 모양이다.

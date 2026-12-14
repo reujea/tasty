@@ -230,6 +230,11 @@ fn format_command_summary(command: &serde_json::Value) -> String {
                 (Some(s), _, _) => format!("agent: {provider} (surface {s})"),
                 (None, Some(p), _) => format!("agent: {provider} (new session under surface {p})"),
                 (None, None, Some(t)) => format!("agent: {provider} (session of task {t})"),
+                _ if session.and_then(|s| s.get("kind")).and_then(|v| v.as_str())
+                    == Some("new") =>
+                {
+                    format!("agent: {provider} (new session)")
+                }
                 _ => format!("agent: {provider}"),
             }
         }

@@ -13,7 +13,7 @@ use crate::runner_host::{HostExecutor, load_dispatch_handle};
 
 fn new_session() -> AgentSession {
     AgentSession::New {
-        parent_surface: 3,
+        parent_surface: Some(3),
         cwd: None,
     }
 }

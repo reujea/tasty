@@ -562,3 +562,14 @@ fn the_session_of_a_task_comes_from_its_link_or_its_execution_report() {
     let got = store.get(1, &reported.id).unwrap().unwrap();
     assert_eq!(agent::session_of(&got), Some(9));
 }
+
+/// 부모 키는 workflow 실행의 task 면 그 실행이고, 실행 밖의 task 면 task 자신이다.
+#[test]
+fn the_parent_of_a_session_without_a_surface_is_the_run_or_the_task() {
+    use crate::task::agent::parent_key;
+    assert_eq!(parent_key(None, "build"), "task:build");
+    assert_eq!(
+        parent_key(Some("w-1-000007"), "w-1-000007.build"),
+        "run:w-1-000007"
+    );
+}

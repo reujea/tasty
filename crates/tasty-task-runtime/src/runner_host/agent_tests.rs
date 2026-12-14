@@ -348,7 +348,7 @@ fn a_structured_output_needs_a_submission_and_the_new_session_is_told_how() {
     let task = create(
         &ctx,
         AgentSession::New {
-            parent_surface: 3,
+            parent_surface: Some(3),
             cwd: None,
         },
         c,
@@ -397,6 +397,23 @@ fn a_structured_output_needs_a_submission_and_the_new_session_is_told_how() {
 
 /// 같은 이름의 task 가 두 workspace 에서 돈다. 한쪽이 끝나 풀려도 다른 쪽의 턴은 이어지고,
 /// 각자 자기 세션의 턴으로 끝난다.
+/// 부모 surface 를 적지 않은 새 세션은 surface 대신 이 task 를 외부 부모로 넘겨 연다.
+#[test]
+fn a_new_session_without_a_parent_surface_is_opened_under_the_task() {
+    let (_td, ctx) = fresh_ctx();
+    let fake = FakeProvider::install(&ctx, "active");
+    let mut exec = HostExecutor::new(ctx.clone());
+    let session: AgentSession =
+        serde_json::from_value(json!({"kind": "new"})).expect("parent_surface is optional");
+    let task = create(&ctx, session, v2());
+    let h = dispatch(&mut exec, &ctx, &task);
+    wait_spawned(&mut exec, &ctx, &task, &h);
+    let spawned = fake.sent(".spawn");
+    assert_eq!(spawned.len(), 1);
+    assert!(spawned[0].get("surface").is_none(), "{}", spawned[0]);
+    assert_eq!(spawned[0]["parent_external"], format!("task:{}", task.id));
+}
+
 #[test]
 fn the_same_task_name_in_two_workspaces_keeps_its_own_turn() {
     let (_td, ctx) = fresh_ctx();
@@ -457,7 +474,7 @@ fn a_session_in_another_workspace_submits_to_the_task_workspace() {
         "output_schema": { "type": "enum", "values": ["approve", "revise"] }
     }));
     let new = AgentSession::New {
-        parent_surface: 3,
+        parent_surface: Some(3),
         cwd: None,
     };
     let task = create_in(&ctx, 1, 5, new, c);
@@ -491,7 +508,7 @@ fn a_slow_spawn_still_binds_the_new_session() {
     let task = create(
         &ctx,
         AgentSession::New {
-            parent_surface: 3,
+            parent_surface: Some(3),
             cwd: None,
         },
         v2(),
