@@ -333,10 +333,38 @@ fn the_script_notice_waits_for_the_remote_reload_to_commit() {
         }
         assert_eq!(st.update_banner(), BannerPhase::Hidden, "step {step}");
         assert_eq!(st.remote_banner_phase(), BannerPhase::Reloading);
+        assert_eq!(st.remote_marker(), Some(RemoteMarker::Allowed));
+        assert_eq!(st.marker(), None);
     }
     st.on_committed(Some(B));
     assert_eq!(st.update_banner(), BannerPhase::Blocked, "after the commit");
     assert_eq!(st.remote_banner_phase(), BannerPhase::Hidden);
     st.on_load_finished();
     assert_eq!(st.update_banner(), BannerPhase::Blocked);
+}
+
+#[test]
+fn allowing_scripts_before_the_remote_load_finishes_keeps_both_markers() {
+    let mut st = opened(true);
+    st.allow_remote_current().unwrap();
+    assert!(st.take_reload_request());
+    st.on_load_started();
+    st.on_main_response(B, None);
+    st.on_committed(Some(B));
+    assert_eq!(st.update_banner(), BannerPhase::Blocked);
+
+    st.allow_current().unwrap();
+    assert_eq!(st.marker(), Some(ScriptMarker::Allowed));
+    assert!(st.take_reload_request());
+    st.on_load_started();
+    st.on_main_response(B, None);
+    assert!(st.loading_before_commit());
+    assert_eq!(st.update_banner(), BannerPhase::Reloading);
+    assert_eq!(st.remote_banner_phase(), BannerPhase::Hidden);
+    assert_eq!(st.remote_marker(), Some(RemoteMarker::Allowed));
+    assert_eq!(st.marker(), Some(ScriptMarker::Allowed));
+    st.on_committed(Some(B));
+    assert_eq!(st.update_banner(), BannerPhase::Hidden);
+    st.on_load_finished();
+    assert!(st.effective_js());
 }

@@ -278,7 +278,7 @@ impl HtmlScriptState {
         }
     }
 
-    /// 주소 칸 끝 표지. 안내가 보이는 동안에는 없다.
+    /// 문서의 원격 표지. 허용 즉시 Allowed가 되며 주소 칸에 그릴 시점은 UI가 정한다.
     pub fn remote_marker(&self) -> Option<RemoteMarker> {
         if !self.remote_supported() || self.remote.global || self.load_failed {
             return None;
