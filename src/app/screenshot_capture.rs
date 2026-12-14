@@ -601,12 +601,27 @@ fn region_style() -> anyhow::Result<String> {
         .parse::<f32>()?;
     let dark = tokens.resolve("semantic.capture-edge-dark", mode)?;
     let light = tokens.resolve("semantic.capture-edge-light", mode)?;
-    let opaque = |c: tasty_type_appearance::color::HexColor| c.with_alpha(255).to_hex();
+    // WinForms의 ColorTranslator에는 알파를 제외한 HTML RGB를 넘긴다.
+    let opaque = |c: tasty_type_appearance::color::HexColor| c.with_alpha(u8::MAX).to_hex();
     Ok(serde_json::json!({
-        "words":[t("screenshot_region.hint_idle").to_string(),t("screenshot_region.hint_dragging").to_string(),t("button.cancel").to_string()],
-        "colors":[opaque(theme.bg_app()),opaque(theme.bg_sidebar()),opaque(theme.text_primary()),opaque(theme.text_secondary()),opaque(theme.separator.unpremultiplied()),opaque(theme.border_frame()),dark,light,dark],
-        "dimensions":[theme.capture_band_height().value(),theme.capture_stage_inset().value(),theme.capture_edge_width().value(),theme.capture_min_drag().value(),semantic::SPACE_MD.value(),semantic::FONT_SIZE_BODY.value(),alpha]
-    }).to_string())
+        "words": [
+            t("screenshot_region.hint_idle").to_string(),
+            t("screenshot_region.hint_dragging").to_string(),
+            t("button.cancel").to_string()
+        ],
+        "colors": [
+            opaque(theme.bg_app()), opaque(theme.bg_sidebar()),
+            opaque(theme.text_primary()), opaque(theme.text_secondary()),
+            opaque(theme.separator.unpremultiplied()), opaque(theme.border_frame()),
+            dark, light, dark
+        ],
+        "dimensions": [
+            theme.capture_band_height().value(), theme.capture_stage_inset().value(),
+            theme.capture_edge_width().value(), theme.capture_min_drag().value(),
+            semantic::SPACE_MD.value(), semantic::FONT_SIZE_BODY.value(), alpha
+        ]
+    })
+    .to_string())
 }
 
 /// 캡처한 파일을 읽어 목적지에 맞게 준비한다. 큰 그림의 디코딩도 여기(워커)에서 한다.
