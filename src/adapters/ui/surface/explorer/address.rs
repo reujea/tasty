@@ -241,15 +241,20 @@ mod tests {
     #[test]
     fn windows_addresses_use_the_current_folder_and_the_fixed_drive_table() {
         use tasty_utils::path_resolve::{
-            DriveDirs, pop_drive_dirs_override, push_drive_dirs_override,
+            DriveDirs, LaunchDir, pop_drive_dirs_override, pop_launch_dir_override,
+            push_drive_dirs_override, push_launch_dir_override,
         };
         let drives = DriveDirs::from_pairs(&[('C', r"C:\saved")]).with_unknown('Z', "unknown");
+        push_launch_dir_override(LaunchDir::Known(r"E:\launch".into()));
         push_drive_dirs_override(drives);
+        let launch = local(r"E:dir", r"D:\work");
         let other = local(r"C:dir", r"D:\work");
         let same = local(r"C:dir", r"C:\work");
         let bare = local("C:", r"D:\work");
         let missing = local("Z:dir", r"D:\work");
         pop_drive_dirs_override();
+        pop_launch_dir_override();
+        assert_eq!(launch, Ok(r"E:\launch\dir".into()));
         assert_eq!(other, Ok(r"C:\saved\dir".into()));
         assert_eq!(same, Ok(r"C:\work\dir".into()));
         assert_eq!(bare, Ok(r"C:\saved".into()));
