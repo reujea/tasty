@@ -99,6 +99,8 @@ pub struct GraphTaskSpec {
     #[serde(default)]
     pub merge_conflict: Option<MergeConflict>,
     #[serde(default)]
+    pub preprocess: Option<super::super::preprocess::PreprocessSpec>,
+    #[serde(default)]
     pub postprocess: Option<PostprocessSpec>,
     #[serde(default)]
     pub transitions: Option<Transitions>,
@@ -343,6 +345,7 @@ impl TaskStore<'_> {
                     merge_conflict: t.merge_conflict,
                     bindings: t.bindings,
                     input_mapping: t.input_mapping,
+                    preprocess: t.preprocess,
                     postprocess: t.postprocess,
                     transitions: t.transitions,
                 }),

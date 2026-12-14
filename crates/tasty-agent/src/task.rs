@@ -457,6 +457,7 @@ pub mod contract;
 mod graph;
 pub mod input_wait;
 pub mod postprocess;
+pub mod preprocess;
 mod record;
 pub mod record_limit;
 pub mod report;

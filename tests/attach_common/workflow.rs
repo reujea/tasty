@@ -135,3 +135,56 @@ fn a_declared_task_gets_the_workflow_input_in_a_job_and_alone() {
     let run = finished_run(&server, ws, &again);
     assert_ne!(job_state(&run), "succeeded", "{run}");
 }
+
+/// 전처리는 본 작업보다 먼저 돌고 이 회차의 입력을 표준 입력으로 받는다. 전처리가 입력에서 꺼내
+/// 적어 둔 파일을 본 작업이 읽으므로, 본 작업의 종료 코드로 순서와 입력 전달을 함께 본다.
+/// 전처리가 0 이 아닌 코드로 끝나면 본 작업은 시작하지 않고 실패 사유에 전처리임이 남는다.
+#[test]
+fn a_preprocess_runs_before_the_command_and_stops_it_when_it_fails() {
+    let server = TastyInstance::spawn();
+    let ws = runner(&server);
+    let dir = tempfile::tempdir().expect("temp dir");
+    let note = dir.path().join("note.txt");
+    let started = dir.path().join("started");
+    let definition = |pre: &str| {
+        json!({
+            "contract_version":2,
+            "tasks":{"build":{
+                "input_schema":{"type":"object","fields":{"brief":{"type":"string"}}},
+                "preprocess":{"command":["sh","-c",pre,"pre",note.to_str().expect("path")],
+                    "timeout_ms":10000},
+                "command":{"workspace_id":ws,"kind":"run","command":["sh","-c",
+                    "touch \"$2\"; grep -q 'ship it' \"$1\"","main",
+                    note.to_str().expect("path"),started.to_str().expect("path")]}}}})
+    };
+    let submit = |pre: &str| {
+        server.call(
+            "agent.workflow_submit",
+            json!({"workspace_id":ws,"workflow":definition(pre),"task":"build",
+                   "inputs":{"brief":"ship it"}}),
+        )
+    };
+
+    let ok = submit("cat > \"$1\"");
+    let run = finished_run(&server, ws, &ok);
+    assert_eq!(run["jobs"][0]["state"], "succeeded", "{run}");
+    let written = std::fs::read_to_string(&note).expect("the preprocess wrote the note");
+    assert!(written.contains("\"brief\":\"ship it\""), "{written}");
+    assert!(started.exists());
+
+    std::fs::remove_file(&started).expect("remove the marker");
+    let bad = submit("echo no room >&2; exit 3");
+    let run = finished_run(&server, ws, &bad);
+    assert_eq!(run["jobs"][0]["state"], "failed", "{run}");
+    assert!(
+        !started.exists(),
+        "the command ran after a failed preprocess"
+    );
+    let stored = format!("{}.build", bad["run_id"].as_str().expect("run id"));
+    let task = server.call("agent.task_get", json!({"workspace_id":ws,"id":stored}));
+    let text = task.to_string();
+    assert!(
+        text.contains("preprocess: exited with code 3") && text.contains("no room"),
+        "{task}"
+    );
+}

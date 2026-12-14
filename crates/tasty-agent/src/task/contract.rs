@@ -43,6 +43,9 @@ pub struct TaskContract {
     /// 검증된 입력을 실행 인자로 넘기는 자리.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_mapping: Option<InputMapping>,
+    /// 본 작업 앞에 실행할 CLI. 실패하면 본 작업을 시작하지 않는다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preprocess: Option<super::preprocess::PreprocessSpec>,
     /// 본 작업 뒤 실행할 CLI. 있으면 최종 출력은 그 stdout 에서 수집한다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub postprocess: Option<PostprocessSpec>,
@@ -547,6 +550,12 @@ pub fn check_contract<'a>(
             return Err(contract_error(
                 "postprocess applies to run, custom and agent",
             ));
+        }
+    }
+    if let Some(spec) = &contract.preprocess {
+        super::preprocess::check_spec(spec)?;
+        if !matches!(command, TaskCommand::Run { .. } | TaskCommand::Agent { .. }) {
+            return Err(contract_error("preprocess applies to run and agent"));
         }
     }
     if let Some(spec) = &contract.postprocess {

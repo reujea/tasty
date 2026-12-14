@@ -16,6 +16,7 @@ mod late_answer;
 mod network;
 mod poll;
 mod postprocess;
+mod preprocess;
 mod record_room;
 mod report;
 mod run_group;
@@ -219,6 +220,8 @@ pub(crate) struct HostExecutor {
     shell_children: HashMap<u32, ShellChildEntry>,
     /// 머신 네트워크에 배치를 맡긴 task 의 진행.
     placements: HashMap<TaskId, network::Flight>,
+    /// 실행 중인 전처리. 끝나면 본 작업을 시작한다.
+    preprocesses: HashMap<TaskId, preprocess::Flight>,
     /// 이 executor가 얻은 permit. 재시작 시 메모리 기록은 없어져 러너 시작 단계에서 저장된 holder를 정리한다.
     held_permits: HashMap<TaskId, (u32, String, String)>,
     /// 이 executor가 얻은 lease. 재시작 정리는 metadata.resource와 task ID holder로 찾은 Running 작업에 한정된다.
@@ -256,6 +259,7 @@ impl HostExecutor {
             ctx,
             shell_children: HashMap::new(),
             placements: HashMap::new(),
+            preprocesses: HashMap::new(),
             held_permits: HashMap::new(),
             held_leases: HashMap::new(),
             held_handles: HashMap::new(),
@@ -462,7 +466,19 @@ impl TaskExecutor for HostExecutor {
                 // v2 입력은 치환을 마친 뒤 해석해 값이 다시 해석되지 않게 한다.
                 self.resolve_typed_inputs(&mut substituted)
                     .map_err(DispatchFailure::from)
-                    .and_then(|()| self.dispatch_command(&substituted))
+                    .and_then(|()| {
+                        // 전처리가 있으면 그것부터 실행하고, 끝난 뒤 본 작업을 시작한다.
+                        let pre = substituted
+                            .contract
+                            .as_ref()
+                            .and_then(|c| c.preprocess.clone());
+                        match pre {
+                            Some(spec) => self
+                                .start_preprocess(&substituted, &spec)
+                                .map_err(DispatchFailure::from),
+                            None => self.dispatch_command(&substituted),
+                        }
+                    })
             }
             Err(e) => Err(format!("task output substitution: {e}").into()),
         };
@@ -480,6 +496,9 @@ impl TaskExecutor for HostExecutor {
     fn release_permit(&mut self, task_id: &TaskId) {
         self.next_poll_ms.remove(task_id);
         if let Some(flight) = self.placements.remove(task_id) {
+            flight.cancel();
+        }
+        if let Some(flight) = self.preprocesses.remove(task_id) {
             flight.cancel();
         }
         // 실행 중인 후처리·Run 은 끝내고, 종료를 확인한 뒤(maintain)에야 자원을 놓는다.

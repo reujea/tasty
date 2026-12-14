@@ -5,7 +5,7 @@
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod host_watch;
-mod process;
+pub(super) mod process;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};

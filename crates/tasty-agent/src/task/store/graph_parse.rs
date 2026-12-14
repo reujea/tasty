@@ -466,6 +466,14 @@ mod tests {
     }
 
     #[test]
+    fn an_unknown_preprocess_key_is_located_at_that_key() {
+        let f = located(
+            json!({"contract_version": 2, "tasks": [run_task(json!({"preprocess": {"command": ["fetch"], "timeout_ms": 10, "stdout": {}}}))]}),
+        );
+        assert_eq!(f.location.as_deref(), Some("/tasks/0/preprocess/stdout"));
+    }
+
+    #[test]
     fn an_unknown_nested_key_is_located_at_that_key() {
         let f = located(
             json!({"contract_version": 2, "tasks": [run_task(json!({"postprocess": {"command": ["judge"], "timeout_ms": 10, "bogus": true}}))]}),

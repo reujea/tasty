@@ -87,6 +87,9 @@ impl HostExecutor {
         if let Some(handle) = self.late.continued.get(task_id).cloned() {
             return self.poll_task_handle(task_id, &handle);
         }
+        if let Some(outcome) = self.poll_preprocess(workspace_id, task_id) {
+            return outcome;
+        }
         if let Some(outcome) = self.poll_agent_spawn(task_id) {
             return outcome;
         }

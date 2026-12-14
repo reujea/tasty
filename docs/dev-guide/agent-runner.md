@@ -896,6 +896,26 @@ v1 이 v2 결과를 읽는 경로는 `-32602`(`error.data.task_id` 에 참조 �
 
 inline fallback 은 v2 에서 거절한다.
 
+### 전처리 CLI (`preprocess`)
+
+run·agent task 는 본 작업 앞에 실행할 CLI 하나를 선언할 수 있다. 본 작업이 돌 자리를 준비하는 데 쓴다(파일 받기, 작업 폴더 만들기 등). 무엇을 준비하는지는 스크립트가 정하고 Tasty 는 명령 실행·입력 전달·시간 제한·실패 처리만 한다.
+
+```json
+{"id": "build",
+ "preprocess": {"command": ["sh", "-c", "…"], "cwd": "/work", "timeout_ms": 60000},
+ "command": {"kind": "run", "workspace_id": 1, "command": ["make"]}}
+```
+
+- `command`: 실행 파일과 인자. 셸을 거치지 않는다. `cwd` 는 생략하면 호스트 프로세스의 디렉터리다. `timeout_ms` 는 1 이상 24 시간(`MAX_PREPROCESS_TIMEOUT_MS`) 이하로 꼭 적는다. 그 밖의 키는 거절한다.
+- 표준 입력으로 이 회차의 입력 값을 JSON 하나로 받는다(입력이 없으면 `null`). 환경은 run 과 같은 규칙으로 거른 것에 입력 환경 변수를 더한 것이다. 표준 출력은 쓰지 않는다.
+- 게이트(lease·semaphore·예산)를 지나고 입력을 해석한 뒤에 시작한다. 도는 동안 task 는 Running 이고 러너의 handle 은 `await_dispatch_answer`(`ipc_method: "preprocess"`)다. 종료 코드 0 이면 그 자리에서 본 작업을 시작하고 저장된 handle 을 본 작업의 것으로 바꾼다.
+- 0 이 아닌 종료, 시간 초과, 시작 실패면 본 작업을 시작하지 않고 회차가 실패한다. 사유는 `preprocess: …` 로 시작하고 stderr 의 끝 2 KiB 를 붙인다. 시간 초과와 취소 때는 전처리가 만든 프로세스 묶음을 끝낸다.
+- 진행은 실행기 안에만 둔다. 전처리 도중 호스트가 다시 뜨면 전처리를 다시 실행하지 않고 회차를 결과 불명(Unknown)으로 끝낸다.
+- `"placement": "network"` task 의 전처리는 정의와 함께 넘어가 task 를 맡은 머신에서 돈다.
+- 그 밖의 종류(custom·reduce·wait_barrier·human_input)에 적으면 `preprocess applies to run and agent` 로 거절한다.
+
+코드: 선언 `crates/tasty-agent/src/task/preprocess.rs`, 실행 `crates/tasty-task-runtime/src/runner_host/preprocess.rs`.
+
 ### 후처리 CLI (`postprocess`)
 
 run·custom task 는 본 작업 뒤 CLI 하나를 실행해 그 stdout 을 최종 출력으로 삼을 수 있다. 모델 접속·인증·질문 작성은 CLI 의 일이고, Tasty 는 명령 실행·입출력·타입 검증·실패 처리만 한다. 인증은 기존 환경을 쓴다.
