@@ -347,6 +347,12 @@ pub(super) fn recalc_anchor(w: &mut MainView, engine: &EngineRead<'_>) {
         return;
     };
     let surface_id = preedit.surface_id;
+    // 클릭으로 터미널을 바꾸면 AppKit의 marked text를 다음 터미널로 넘기지 않는다.
+    #[cfg(target_os = "macos")]
+    if w.state.focused_surface_id(engine) != Some(surface_id) {
+        clear_preedit(w, engine);
+        return;
+    }
     let Some(terminal) = engine.find_terminal_by_id(surface_id) else {
         return;
     };
