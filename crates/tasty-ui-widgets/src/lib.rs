@@ -162,10 +162,10 @@ pub use button::{
     Button, ButtonVariant, banner_surface, banner_surface_ctx, in_banner_surface,
     keys_are_press_only, pane_button_keys_ctx, press_only_keys_ctx,
 };
+pub use capture_region::CaptureInks;
 pub use center_state::{
     CENTER_STATE_ERROR_GLYPH, CenterState, CenterStateOutput, CenterStateVariant,
 };
-pub use capture_region::CaptureInks;
 pub use chip::{
     BadgeVariant, KbdKey, TagVariant, badge, badge_disabled, badge_dot, disabled_chip_scope,
     in_disabled_chip_scope, kbd, kbd_parts, kbd_parts_at, kbd_parts_width, kbd_text_parts_painted,

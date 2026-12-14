@@ -7,6 +7,7 @@
 pub mod apply_preset;
 pub mod approval;
 pub mod bar_reopen;
+pub mod capture_region;
 pub mod category_dialogs;
 pub mod clipboard_viewer;
 pub mod collapsed_popup;
@@ -32,7 +33,6 @@ pub mod explorer_view_cells;
 pub mod explorer_view_toggle;
 pub mod file_handler_picker;
 pub mod file_picker;
-pub mod capture_region;
 pub mod fullscreen_stage;
 pub mod git_viewer;
 pub mod glyph;
