@@ -100,6 +100,21 @@ impl HostExecutor {
                 let surface = self.session_from_task(task.workspace_id, source, provider)?;
                 Ok(handle(surface, Some(text)))
             }
+            AgentSession::FromInput { pointer } => {
+                let input = task
+                    .input_snapshot
+                    .as_ref()
+                    .map(|s| s.value.to_internal())
+                    .unwrap_or_default();
+                let surface =
+                    agent::session_from_input(&input, pointer, provider).map_err(unavailable)?;
+                if self.provider_state(provider, surface).as_deref() == Some("exited") {
+                    return Err(unavailable(format!(
+                        "session from_input: surface {surface} is closed"
+                    )));
+                }
+                Ok(handle(surface, Some(text)))
+            }
             AgentSession::New {
                 parent_surface,
                 cwd,

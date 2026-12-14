@@ -70,7 +70,6 @@ fn job(id: &str, state: JobState, needs: &[&str], tasks: &[&str]) -> JobView {
         finished_at: None,
         not_started: None,
         result: None,
-        resources: Default::default(),
         task_ids: tasks.iter().map(|s| s.to_string()).collect(),
         waiting_on: Vec::new(),
         judgment_pending: false,

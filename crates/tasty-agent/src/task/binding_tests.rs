@@ -20,6 +20,7 @@ fn bindings_read_three_forms_and_reject_unknown_or_mixed_fields() {
         InputBinding::FromTask {
             source: BindingSource {
                 from_task: "stage.one".into(),
+                read: SourceRead::Output,
                 pointer: "/a~1b".into()
             },
             convert: Some(Conversion::ToString),
@@ -151,4 +152,45 @@ fn a_symlink_is_judged_by_its_target() {
     assert!(d.contains("not a regular file"), "{d}");
     let b = check_readable_file(&link("broken", &dir.path().join("gone")), None).unwrap_err();
     assert!(b.starts_with("cannot be read"), "{b}");
+}
+
+/// `read: session` 은 직렬화와 왕복하고, 기본값(출력)은 싣지 않는다.
+#[test]
+fn a_session_read_round_trips_and_the_default_is_not_written() {
+    let v = json!({"from_task": "work", "read": "session", "pointer": "/surface_id"});
+    let b = binding(v.clone()).unwrap();
+    let InputBinding::FromTask { source, .. } = &b else {
+        panic!("from_task");
+    };
+    assert_eq!(source.read, SourceRead::Session);
+    assert_eq!(serde_json::to_value(&b).unwrap(), v);
+    let plain = binding(json!({"from_task": "work"})).unwrap();
+    assert!(serde_json::to_value(&plain).unwrap().get("read").is_none());
+    assert!(binding(json!({"from_task": "work", "read": "files"})).is_err());
+}
+
+/// 입력에서 읽은 세션 값은 provider 가 같아야 하고 surface 가 있어야 한다.
+#[test]
+fn a_session_read_from_the_input_needs_the_same_provider_and_a_surface() {
+    use crate::task::agent::session_from_input;
+    let input =
+        json!({"s": {"provider": "claude", "surface_id": 7}, "bad": {"provider": "claude"}});
+    assert_eq!(session_from_input(&input, "/s", "claude"), Ok(7));
+    let other = session_from_input(&input, "/s", "codex").unwrap_err();
+    assert!(other.contains("provider 'claude', not 'codex'"), "{other}");
+    assert!(session_from_input(&input, "/bad", "claude").is_err());
+    assert!(session_from_input(&input, "/none", "claude").is_err());
+}
+
+/// 세션 값의 타입은 세션 값 자신을 받아들인다. 필드 이름을 바꾸면 값과 타입이 어긋나 잡힌다.
+#[test]
+fn the_session_type_accepts_a_session_value() {
+    let schema = crate::task::agent::session_schema();
+    let value = json!({"provider": "claude", "surface_id": 7});
+    assert!(TypeDefs::default().validate(&schema, &value).is_ok());
+    assert!(
+        TypeDefs::default()
+            .validate(&schema, &json!({"provider": "claude"}))
+            .is_err()
+    );
 }

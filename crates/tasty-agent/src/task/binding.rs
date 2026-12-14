@@ -65,8 +65,50 @@ pub type JobDocTypes = std::collections::BTreeMap<String, TypeSchema>;
 #[serde(deny_unknown_fields)]
 pub struct BindingSource {
     pub from_task: TaskId,
+    /// source task 에서 읽을 값. 없으면 출력이다.
+    #[serde(default, skip_serializing_if = "SourceRead::is_output")]
+    pub read: SourceRead,
     #[serde(default)]
     pub pointer: String,
+}
+
+/// source task 에서 읽는 값의 종류.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceRead {
+    /// task 의 출력. 그 task 가 성공해야 값이 있다.
+    #[default]
+    Output,
+    /// agent task 가 쓴 세션(`{provider, surface_id}`). 그 task 가 세션에 닿았으면 값이 있다.
+    Session,
+}
+
+impl SourceRead {
+    pub fn is_output(&self) -> bool {
+        matches!(self, SourceRead::Output)
+    }
+}
+
+/// source task 에서 읽는 값의 타입. 세션은 agent task 에서만 읽는다.
+pub fn source_schema_of(task: &Task, read: SourceRead) -> Result<(TypeDefs, TypeSchema), String> {
+    match read {
+        SourceRead::Output => Ok(output_schema_of(task)),
+        SourceRead::Session if matches!(task.command, TaskCommand::Agent { .. }) => {
+            Ok((TypeDefs::default(), super::agent::session_schema()))
+        }
+        SourceRead::Session => Err(format!(
+            "task {} is not an agent task and has no session",
+            task.id
+        )),
+    }
+}
+
+/// source task 에서 읽는 값. 아직 없으면 `None` 이다.
+pub fn source_value(task: &Task, read: SourceRead) -> Option<Value> {
+    match read {
+        SourceRead::Output => producer_output(task),
+        SourceRead::Session => super::agent::session_value(task),
+    }
 }
 
 /// 명시 변환. 변환 없이 받을 수 없는 타입은 생성 시 거절한다.
@@ -118,6 +160,12 @@ impl Serialize for InputBinding {
             }
             InputBinding::FromTask { source, convert } => {
                 m.insert("from_task".into(), Value::String(source.from_task.clone()));
+                if !source.read.is_output() {
+                    m.insert(
+                        "read".into(),
+                        serde_json::to_value(source.read).map_err(serde::ser::Error::custom)?,
+                    );
+                }
                 m.insert("pointer".into(), Value::String(source.pointer.clone()));
                 if let Some(c) = convert {
                     m.insert(
@@ -174,8 +222,16 @@ impl<'de> Deserialize<'de> for InputBinding {
                 return Err(D::Error::custom("'from_task' must be a task id string"));
             };
             let pointer = take_pointer::<D>(&mut m)?;
+            let read = match m.remove("read") {
+                None => SourceRead::Output,
+                Some(v) => serde_json::from_value(v).map_err(D::Error::custom)?,
+            };
             InputBinding::FromTask {
-                source: BindingSource { from_task, pointer },
+                source: BindingSource {
+                    from_task,
+                    read,
+                    pointer,
+                },
                 convert,
             }
         } else if let Some(v) = m.remove("from_job") {
@@ -232,6 +288,8 @@ pub struct InputSnapshot {
 pub struct SourcePin {
     pub field: String,
     pub from_task: TaskId,
+    #[serde(default, skip_serializing_if = "SourceRead::is_output")]
+    pub read: SourceRead,
     pub pointer: String,
     /// 값을 읽은 producer 회차([`super::TaskAttempt::id`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -619,7 +677,8 @@ fn check_source<'a>(
             format!("{loc}/from_task"),
         ));
     }
-    let (sdefs, sschema) = output_schema_of(producer);
+    let (sdefs, sschema) = source_schema_of(producer, source.read)
+        .map_err(|m| input_failure(format!("task {task_id}: {m}"), format!("{loc}/read")))?;
     let source_at = SourceAt {
         defs: &sdefs,
         schema: &sschema,
@@ -775,6 +834,13 @@ pub fn resolve_inputs_with_jobs(
     }
 }
 
+fn what(read: SourceRead) -> &'static str {
+    match read {
+        SourceRead::Output => "output",
+        SourceRead::Session => "session",
+    }
+}
+
 fn producer_output(producer: &Task) -> Option<Value> {
     if !matches!(producer.state, TaskState::Succeeded) {
         return None;
@@ -815,12 +881,13 @@ fn resolve_value(
                         loc.clone(),
                     )
                 })?;
-                let Some(output) = producer_output(&producer) else {
+                let Some(output) = source_value(&producer, s.read) else {
                     return Ok(None);
                 };
                 pins.push(SourcePin {
                     field: name.clone(),
                     from_task: s.from_task.clone(),
+                    read: s.read,
                     pointer: s.pointer.clone(),
                     producer_attempt: producer.attempt.as_ref().map(|a| a.id.clone()),
                 });
@@ -839,8 +906,10 @@ fn resolve_value(
                         None => {
                             return Err(fail(
                                 format!(
-                                    "output of task {} has nothing at '{}'",
-                                    s.from_task, s.pointer
+                                    "{} of task {} has nothing at '{}'",
+                                    what(s.read),
+                                    s.from_task,
+                                    s.pointer
                                 ),
                                 loc.clone(),
                             ));
@@ -862,7 +931,14 @@ fn resolve_value(
             InputBinding::FromTask { source, .. } => {
                 Some(read(source, pins)?.ok_or_else(|| {
                     fail(
-                        format!("source task {} has no successful output", source.from_task),
+                        match source.read {
+                            SourceRead::Output => {
+                                format!("source task {} has no successful output", source.from_task)
+                            }
+                            SourceRead::Session => {
+                                format!("source task {} has not used a session", source.from_task)
+                            }
+                        },
                         loc.clone(),
                     )
                 })?)

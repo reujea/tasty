@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::super::binding::JobDocTypes;
+use super::super::binding::{JobDocTypes, SourceRead};
 use super::super::store::{GraphDurability, GraphTaskSpec};
 use super::super::types::{FieldSchema, TypeKind, TypeSchema};
 use super::super::{OnFailure, Task, TaskCommand, TaskId, referenced_task_ids};
@@ -71,9 +71,6 @@ pub struct JobSpec {
     pub graph: JobGraphSpec,
     #[serde(default)]
     pub result: BTreeMap<String, ResultSource>,
-    /// job 이 이름을 붙여 돌려주는 리소스([`super::resources`]).
-    #[serde(default)]
-    pub resources: BTreeMap<String, super::resources::ResourceSpec>,
 }
 
 /// job 의 그래프. task 형식은 `task-graph-submit` 과 같다.
@@ -94,11 +91,14 @@ pub enum StartWhen {
     AllFinished,
 }
 
-/// job 결과 문서의 출력 하나를 채울 source task 출력 위치.
+/// job 결과 문서의 출력 하나를 채울 source task 의 값 위치. `read` 가 `session` 이면 그 agent
+/// task 가 쓴 세션을 싣는다.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResultSource {
     pub from_task: TaskId,
+    #[serde(default, skip_serializing_if = "SourceRead::is_output")]
+    pub read: SourceRead,
     #[serde(default)]
     pub pointer: String,
 }
@@ -136,7 +136,13 @@ impl JobState {
 }
 
 /// 결과 문서의 `output_missing` 이유.
-pub const MISSING_REASONS: [&str; 4] = ["not_succeeded", "absent", "job_not_started", "too_large"];
+pub const MISSING_REASONS: [&str; 5] = [
+    "not_succeeded",
+    "no_session",
+    "absent",
+    "job_not_started",
+    "too_large",
+];
 
 /// 결과 문서의 `state` 값. job 의 종결 상태다.
 pub const DOC_STATES: [&str; 4] = ["succeeded", "failed", "cancelled", "not_started"];
@@ -348,14 +354,6 @@ pub fn result_doc_type(outputs: BTreeMap<String, TypeSchema>) -> TypeSchema {
                     items: Box::new(missing),
                     max_len: None,
                 })),
-            ),
-            (
-                "resources".to_string(),
-                FieldSchema {
-                    schema: TypeSchema::json(),
-                    optional: true,
-                    default: None,
-                },
             ),
         ]),
     })

@@ -24,6 +24,7 @@
 - Windows에서 스크린샷을 저장하기 전에 영역을 선택할 수 있다. 캡처를 취소하면 클립보드를 그대로 두고 취소 알림을 표시한다.
 - 플러그인이 화면을 만들거나 복원할 때 키 포커스 상태를 받을 수 있다.
 - 터미널이 프로그램에서 지정한 다섯 가지 밑줄과 밑줄 색, 취소선, 윗줄을 표시한다.
+- **agent task 가 쓴 세션을 값으로 넘긴다.** binding 과 job `result` 의 원본에 `"read": "session"` 을 주면 그 agent task 가 쓴 세션이 `{provider, surface_id}` 값으로 온다. agent task 의 `session` 에 `{"kind": "from_input", "pointer": "<입력 안의 위치>"}` 를 쓰면 입력으로 받은 세션에 지시를 보낸다. 다른 job 의 세션은 결과 문서를 거쳐 `from_job` 으로 받는다. 값은 Tasty 가 그 task 에 연결한 세션 하나다.
 
 ### Changed
 
@@ -35,6 +36,8 @@
 - **(BREAK) 플러그인 설정 선언 검사**: 한 플러그인에서 여러 항목이 같은 `storage_key`를 사용하거나 숫자 항목의 기본값·최솟값·최댓값이 유한하지 않으면 매니페스트를 거절한다.
 
 ### Removed
+
+- **(BREAK) workflow job 의 `resources` 제거**: 0.15.2에서 들어온 job 정의의 `resources`(`opened_by`·`closed_by`), 제출 응답과 `workflow_get` 의 job `resources`(예상 `expected`·`paths`), 결과 문서의 `resources` 가 없어졌다. job 종결 전에 세션 상태를 재던 동작도 없어져 job 은 task 가 모두 끝나면 바로 종결한다. 세션은 위 `read: session` 으로 받는다.
 
 - **(BREAK) 여러 머신 workflow 배치 제거**: 0.15.2에서 들어온 원격 배치를 모두 없앴다. runner task `workflow.place`·`workflow.review`·`workflow.integrate`, `tasty agent workflow-submit --conductor`, 별도 도구 `tasty-workflow`(모든 하위 명령과 계획 파일 형식), 요청 채널 메서드 `workflow.node`, 노드 설정 `workflow-node.json`과 중앙 설정 `workflow-pool.json`, `task-get` 응답의 `placement`가 없어졌다. 이 기능은 git 커밋을 받아 작업본을 만들고 결과 커밋을 돌려주는 한 가지 쓰임새에 묶여 있었다. 머신 배치는 기술 스택과 무관한 방식으로 다시 설계한다.
 

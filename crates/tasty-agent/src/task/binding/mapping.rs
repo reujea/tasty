@@ -143,7 +143,15 @@ pub(super) fn check_mapping(
         defs.resolve(input).map(|r| r.kind.clone()),
         Ok(TypeKind::Unit)
     );
-    if !input_is_unit && is_agent && !mapping.input_block {
+    // `from_input` 세션은 입력을 세션 선택에 쓰므로 입력 블록 없이도 입력이 쓰인다.
+    let selects_session = matches!(
+        command,
+        TaskCommand::Agent {
+            session: crate::task::agent::AgentSession::FromInput { .. },
+            ..
+        }
+    );
+    if !input_is_unit && is_agent && !mapping.input_block && !selects_session {
         return Err(fail(
             "agent input reaches the session only through input_mapping input_block".into(),
             loc,

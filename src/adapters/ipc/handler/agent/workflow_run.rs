@@ -56,7 +56,6 @@ pub fn handle_workflow_submit(
                         "start_when": j.start_when,
                         "graph_id": j.graph.graph_id,
                         "task_ids": j.graph.tasks.iter().map(|t| &t.id).collect::<Vec<_>>(),
-                        "resources": j.resources,
                     })
                 })
                 .collect();

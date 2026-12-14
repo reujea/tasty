@@ -1,4 +1,5 @@
-//! `from_task` 세션: dispatch 가 source task 의 마지막 회차가 쓴 세션을 읽어 그 세션에 지시를 보낸다.
+//! 다른 task 가 쓴 세션을 이어 쓰는 경로. `from_task` 는 dispatch 가 source task 의 마지막 회차가 쓴
+//! 세션을 읽고, `from_input` 은 binding 이 입력에 넣은 세션 값을 읽는다.
 
 use super::*;
 
@@ -100,17 +101,79 @@ fn a_from_task_session_without_a_source_session_fails_as_unavailable() {
     assert!(error.contains("task not found"), "{error}");
 }
 
-/// 세션을 연 리소스가 있는 job 을 끝까지 돌리고 runner tick 의 판정을 부른다. 결과 문서의
-/// `resources` 를 돌려준다.
-fn returned_after_tick(session_state: &str) -> (Value, Vec<Value>) {
+/// 세션 값을 입력으로 받는 계약. `source` 가 쓴 세션을 `session` 필드로 읽는다.
+fn takes_session_of(source: &Task) -> TaskContract {
+    contract(json!({
+        "contract_version": 2,
+        "input_schema": {"type": "object", "fields": {"session": {"type": "object", "fields": {
+            "provider": {"type": "string"}, "surface_id": {"type": "int64"}}}}},
+        "bindings": {"session": {"from_task": source.id, "read": "session"}},
+    }))
+}
+
+fn from_input() -> AgentSession {
+    AgentSession::FromInput {
+        pointer: "/session".into(),
+    }
+}
+
+/// 세션은 값으로 넘어간다. binding 이 source 의 세션을 입력에 넣고, `from_input` 세션이 그 값의
+/// surface 에 지시를 보낸다. 값 대신 고정 surface 를 쓰면 surface 가 달라져 잡힌다.
+#[test]
+fn a_from_input_session_tells_the_session_bound_into_its_input() {
+    let (_td, ctx) = fresh_ctx();
+    let fake = FakeProvider::install(&ctx, "idle");
+    let mut exec = HostExecutor::new(ctx.clone());
+    let work = create(&ctx, existing(), v2());
+    finish_on_surface_7(&mut exec, &ctx, &work);
+    let fix = create(&ctx, from_input(), takes_session_of(&work));
+    // 이 시험은 source 를 저장소에서 종결시키지 않아 `fix` 가 대기 상태로 남는다. 세션 해석만 보므로
+    // 상태 전이 없이 dispatch 한다.
+    let DispatchOutcome::Started(h) = exec.dispatch(&fix) else {
+        panic!("dispatch did not start");
+    };
+    let DispatchHandle::AgentTurn { surface_id, .. } = &h else {
+        panic!("expected an agent turn handle");
+    };
+    assert_eq!(*surface_id, 7);
+    assert!(matches!(exec.poll(&h), PollOutcome::Active));
+    let tells = fake.sent(".tell");
+    assert_eq!(tells.len(), 2, "source 의 지시와 이 task 의 지시");
+    assert_eq!(tells[1]["surface_id"], 7);
+}
+
+/// 입력으로 받은 세션이 닫혀 있으면 지시를 보내지 않고 `agent_unavailable` 로 끝난다.
+#[test]
+fn a_from_input_session_that_is_closed_fails_as_unavailable() {
+    let (_td, ctx) = fresh_ctx();
+    let fake = FakeProvider::install(&ctx, "idle");
+    let mut exec = HostExecutor::new(ctx.clone());
+    let work = create(&ctx, existing(), v2());
+    finish_on_surface_7(&mut exec, &ctx, &work);
+    fake.set("exited");
+    let fix = create(&ctx, from_input(), takes_session_of(&work));
+    let error = dispatch_error(&mut exec, &fix);
+    assert_eq!(
+        FailureCode::parse_message(&error),
+        Some(FailureCode::AgentUnavailable),
+        "{error}"
+    );
+    assert!(error.contains("surface 7 is closed"), "{error}");
+    assert_eq!(fake.sent(".tell").len(), 1, "닫힌 세션에는 보내지 않는다");
+}
+
+/// job 결과의 출력 하나를 `read: session` 으로 선언하면 그 task 가 쓴 세션이 결과 문서에 값으로
+/// 실린다. 판정은 provider 에 세션 상태를 묻지 않는다.
+#[test]
+fn a_job_result_carries_the_session_as_an_ordinary_output() {
     use tasty_agent::task::workflow::{record, run::WorkflowSpec};
     use tasty_agent::task::{AgentLink, Completion, TaskResult};
 
     let (_td, ctx) = fresh_ctx();
     tasty_test_support::namespace_owners::publish_fixture();
-    let fake = FakeProvider::install(&ctx, session_state);
+    let fake = FakeProvider::install(&ctx, "idle");
     let spec: WorkflowSpec = serde_json::from_value(json!({"contract_version": 2, "jobs": [
-        {"id": "issue", "resources": {"worker": {"opened_by": "work"}},
+        {"id": "issue", "result": {"worker": {"from_task": "work", "read": "session"}},
          "graph": {"tasks": [{"id": "work", "command": {
             "kind": "agent", "provider": "claude", "workspace_id": 1,
             "session": {"kind": "new", "parent_surface": 3}, "instruction": "work"}}]}}]}))
@@ -150,25 +213,15 @@ fn returned_after_tick(session_state: &str) -> (Value, Vec<Value>) {
             .result
             .expect("the tick finished the job")
     });
-    (doc["resources"].clone(), fake.sent(".state"))
-}
-
-/// runner tick 은 판정 직전에 provider 에 세션 상태를 물어, 열려 있는 세션을 id 로 돌려준다.
-#[test]
-fn the_tick_measures_the_session_and_returns_the_open_one() {
-    let (resources, asked) = returned_after_tick("idle");
-    assert_eq!(asked, vec![json!({ "surface_id": 42 })]);
-    assert_eq!(resources["worker"]["surface_id"], 42);
-    assert_eq!(resources["worker"]["expected"], true);
-    assert!(resources["worker"].get("info").is_none(), "{resources}");
-}
-
-/// 남을 예정이던 세션이 닫혀 있으면 그 이름에 오류 개체와 `info` 가 온다.
-#[test]
-fn the_tick_returns_an_error_for_an_expected_session_that_is_closed() {
-    let (resources, _) = returned_after_tick("exited");
-    assert_eq!(resources["worker"]["error"]["surface_id"], 42);
-    assert!(resources["worker"]["info"].is_string(), "{resources}");
+    assert_eq!(
+        doc["outputs"]["worker"],
+        json!({"provider": "claude", "surface_id": 42})
+    );
+    assert!(doc.get("resources").is_none(), "{doc}");
+    assert!(
+        fake.sent(".state").is_empty(),
+        "판정은 세션 상태를 묻지 않는다"
+    );
 }
 
 /// 새 세션을 띄우는 agent task 는 spawn 이 답할 때까지 그 종류의 세션 몫을 예약에 함께 잡고, 답이

@@ -514,10 +514,12 @@ pub fn check_contract<'a>(
         provider,
         instruction,
         timeout_ms,
+        session,
         ..
     } = command
     {
         super::agent::check_command(provider, instruction, *timeout_ms).map_err(contract_error)?;
+        super::agent::check_session_input(contract, session).map_err(contract_error)?;
     }
     if let TaskCommand::HumanInput {
         prompt,

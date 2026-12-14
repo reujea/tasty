@@ -45,6 +45,91 @@ pub enum AgentSession {
     /// 다른 agent task 가 쓴 세션에 지시를 보낸다. surface 는 dispatch 때 그 task 의 마지막 회차
     /// 기록에서 읽는다([`session_of`]).
     FromTask { task: String },
+    /// 입력 값에 든 세션에 지시를 보낸다. `pointer` 는 입력 안에서 세션 값
+    /// (`{provider, surface_id}`, [`session_schema`])이 있는 위치다. 세션 값은 binding 이 다른 task 의
+    /// 세션(`read: session`)이나 앞 job 의 결과 문서에서 가져온다.
+    FromInput { pointer: String },
+}
+
+/// 세션 값의 타입. agent task 가 쓴 세션을 다른 task 가 값으로 받을 때의 모양이다.
+pub fn session_schema() -> super::types::TypeSchema {
+    use super::types::{FieldSchema, TypeKind, TypeSchema};
+    let field = |schema| FieldSchema {
+        schema,
+        optional: false,
+        default: None,
+    };
+    TypeSchema::new(TypeKind::Object {
+        fields: [
+            (report::PROVIDER.to_string(), field(TypeSchema::string())),
+            (report::SURFACE_ID.to_string(), field(TypeSchema::int64())),
+        ]
+        .into(),
+    })
+}
+
+/// agent task 의 마지막 회차가 쓴 세션을 값으로 낸다. 세션에 닿지 못한 task 는 `None` 이다.
+/// 값은 Tasty 가 그 task 에 연결한 surface 하나뿐이고, 세션이 따로 연 것은 담지 않는다.
+pub fn session_value(task: &super::Task) -> Option<serde_json::Value> {
+    let super::TaskCommand::Agent { provider, .. } = &task.command else {
+        return None;
+    };
+    session_of(task).map(
+        |surface| serde_json::json!({ report::PROVIDER: provider, report::SURFACE_ID: surface }),
+    )
+}
+
+/// 입력에서 읽은 세션 값의 surface. provider 가 이 task 의 것과 다르면 오류다.
+pub fn session_from_input(
+    input: &serde_json::Value,
+    pointer: &str,
+    provider: &str,
+) -> Result<u32, String> {
+    let value = if pointer.is_empty() {
+        Some(input)
+    } else {
+        input.pointer(pointer)
+    }
+    .ok_or_else(|| format!("session from_input: the input has nothing at '{pointer}'"))?;
+    let found = value.get(report::PROVIDER).and_then(|p| p.as_str());
+    if found != Some(provider) {
+        return Err(format!(
+            "session from_input: the session belongs to provider '{}', not '{provider}'",
+            found.unwrap_or("?")
+        ));
+    }
+    value
+        .get(report::SURFACE_ID)
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|s| u32::try_from(s).ok())
+        .filter(|s| *s != 0)
+        .ok_or_else(|| "session from_input: the session value has no surface_id".to_string())
+}
+
+/// `from_input` 세션의 pointer 를 생성 때 검사한다. 입력 타입의 그 위치가 세션 값이어야 한다.
+pub(crate) fn check_session_input(
+    contract: &super::TaskContract,
+    session: &AgentSession,
+) -> Result<(), String> {
+    let AgentSession::FromInput { pointer } = session else {
+        return Ok(());
+    };
+    let defs = contract.defs();
+    let (found, may_be_absent) =
+        super::binding::schema_at(&defs, &contract.input_schema(), pointer)
+            .map_err(|e| format!("session from_input '{pointer}': {e}"))?;
+    if may_be_absent {
+        return Err(format!(
+            "session from_input '{pointer}': the input value may be absent there"
+        ));
+    }
+    super::types::check_assignable(
+        &defs,
+        &found,
+        &super::types::TypeDefs::default(),
+        &session_schema(),
+    )
+    .map_err(|e| format!("session from_input '{pointer}' is not a session value: {e}"))
 }
 
 /// agent task 의 마지막 회차가 쓴 세션(surface). 회차의 세션 연결이 먼저이고, 없으면 결과 원본의
