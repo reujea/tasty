@@ -185,7 +185,7 @@ fn the_fallback_picker_ends_its_run_when_cancelled_replaced_or_dropped() {
             FileTarget::new("/same/unknown.zzz"),
             None,
             None,
-            policy(FileDispatchOrigin::PluginUnverified, run),
+            policy(FileDispatchOrigin::User, run),
         );
         assert!(crate::adapters::ui::popup::file_handler_picker::opened_picker(state).is_some());
     };
@@ -215,7 +215,7 @@ fn the_fallback_picker_ends_its_run_when_cancelled_replaced_or_dropped() {
         DispatchTarget::File(FileTarget::new("/same/unknown.zzz")),
         FileHandlerPickerResult::Cancelled,
         None,
-        policy(FileDispatchOrigin::PluginUnverified, guard.take()),
+        policy(FileDispatchOrigin::User, guard.take()),
     );
     drop(guard);
     assert_eq!(

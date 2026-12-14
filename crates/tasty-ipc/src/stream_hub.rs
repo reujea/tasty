@@ -60,7 +60,7 @@ pub struct PumpOutcome {
     /// Input and receipt boundaries in wire order, including across input kinds.
     pub input_events: Vec<(StreamClientId, InputEvent)>,
     /// 원격 구조 변경 요청. 메인 루프가 holder를 확인하고 도메인 함수를 호출한다.
-    /// origin은 이미 ForwardOrigin::of_wire로 해석됐으며 생략은 User다.
+    /// origin은 이미 ForwardOrigin::of_wire로 해석됐으며 생략은 Agent다.
     pub structural_ops: Vec<(
         StreamClientId,
         u64,

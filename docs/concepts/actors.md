@@ -8,7 +8,7 @@ Tasty는 한 인스턴스를 여러 주체가 동시에 사용하도록 설계�
 
 ## AI Agent (에이전트)
 
-에이전트는 IPC·CLI로 대상을 ID로 지정해 자기 작업을 수행한다. 여러 에이전트가 동시에 동작하더라도 사용자의 포커스·닫은 항목 히스토리·선택을 바꾸지 않는다. `surface.send`·`surface.read`처럼 점유 없이 요청할 수 있으며 필요하면 soft 또는 hard 점유를 사용한다. `terminal` 명령이 만든 child-terminal의 soft 점유가 한 예다([Attach 메커니즘](../dev-guide/attach-behavior.md)).
+요청 주체는 입력 경로로 판정한다. 사람이 실행한 CLI와 사용자 조작을 확인할 수 없는 플러그인 요청도 에이전트 요청이다. 에이전트는 IPC·CLI로 대상을 ID로 지정해 자기 작업을 수행한다. 여러 에이전트가 동시에 동작하더라도 사용자의 포커스·닫은 항목 히스토리·선택을 바꾸지 않는다. `surface.send`·`surface.read`처럼 점유 없이 요청할 수 있으며 필요하면 soft 또는 hard 점유를 사용한다. `terminal` 명령이 만든 child-terminal의 soft 점유가 한 예다([Attach 메커니즘](../dev-guide/attach-behavior.md)).
 
 ## 원격 접속 사용자 (Remote user)
 

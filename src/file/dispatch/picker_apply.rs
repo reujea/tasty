@@ -38,8 +38,7 @@ pub(crate) fn apply_identify_result(
     if handlers.is_empty()
         && policy.dispatch_origin == crate::file::dispatch::FileDispatchOrigin::Agent
     {
-        // 외부 IPC 요청은 사용자 화면에 picker를 띄우지 않는다. 사용자 입력을 증명하지 못한 plugin 중계 요청은
-        // 사용자 클릭일 수 있어 fallback picker를 연다.
+        // 사용자 입력을 확인할 수 없는 요청에는 선택창을 열지 않는다.
         tracing::warn!(target = %target.display(), "no file handler matches this file; not executed");
         crate::file::dispatch::fail_run(
             run,

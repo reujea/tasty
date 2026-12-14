@@ -38,7 +38,7 @@ URL 대상의 picker 헤더에는 **URL 전용 형태가 따로 없다** — det
 | `System` | `file://` URI 로 OS opener | 원문 그대로 OS opener |
 | `Ipc` | plugin 에 `{"path": 경로}` | 받지 않음 |
 
-`System` 의 OS 열기가 실패하면 `execute_handler_action` 은 false 를 돌려주고(picker 선택이면 Recent 에 기록하지 않는다), 출처가 사용자(`FileDispatchOrigin::User`)일 때만 창 범위 실패 토스트(`toast.open_system_failed`)를 띄운다. Agent·PluginUnverified 출처는 `open_uri` 의 warn 로그만 남기고 사용자 화면에는 띄우지 않는다([토스트 트리거 정책](../../design/systems/toast.md#트리거-정책-critical)).
+`System` 의 OS 열기가 실패하면 `execute_handler_action` 은 false 를 돌려주고(picker 선택이면 Recent 에 기록하지 않는다), 출처가 사용자(`FileDispatchOrigin::User`)일 때만 창 범위 실패 토스트(`toast.open_system_failed`)를 띄운다. Agent 출처는 `open_uri` 의 warn 로그만 남기고 사용자 화면에는 띄우지 않는다([토스트 트리거 정책](../../design/systems/toast.md#트리거-정책-critical)).
 
 ### 열 수 없는 자리
 
@@ -46,7 +46,7 @@ URL 대상의 picker 헤더에는 **URL 전용 형태가 따로 없다** — det
 
 - 열 수 없는 자리: 로컬 파일을 mirror workspace 에 여는 경우(입력이 정한 pane 이 mirror 의 pane 이거나, 자리를 정하지 않은 요청에서 활성 workspace 가 mirror), 받은 파일(받기를 요청한 자리가 mirror), 자리를 정하지 않은 요청에서 선택 pane 이 없는 경우(workspace 가 없음 등), 자리를 정하지 않은 요청에서 탭이 아닌 생성(분할)의 attach 대기 초안을 골라 둔 경우다. 입력이 정한 pane 이 살아 있으면 선택 pane·초안과 상관없이 그 pane 의 workspace 만 본다(mirror 면 로컬 파일은 새 workspace, 아니면 그 pane). mirror 의 탭은 원격으로 forward 되어 로컬 경로를 원격이 열게 되므로 로컬 파일만 해당한다. URL 은 mirror 만으로는 해당하지 않는다.
 - 새 workspace 는 일반 workspace 다. 이름은 자동 이름이고 cwd 는 파일의 상위 폴더(URL 이면 없음)다. 상대 경로는 Tasty 프로세스의 작업 폴더 기준으로 절대화해 surface 인자와 cwd 에 함께 쓴다. 절대화에 실패하면(작업 폴더를 읽지 못하는 등) workspace 생성을 요청하지 않고 run 을 `failed` 로 끝내며 `result` 에 실패 이유를 싣는다(`code` 는 없다). mirror 와 원격 서버는 그대로 둔다.
-- 요청 출처를 그대로 싣는다. 사용자 요청은 생성이 끝날 때 새 workspace 로 선택을 옮긴다(그 사이 요청한 창이 교체됐거나 그 창에서 사용자가 선택을 바꿨으면 옮기지 않는 공통 완료 규칙을 따른다). Agent·PluginUnverified 요청은 workspace 만 만들고 사용자 선택을 유지한다([포커스 정책](../../design/policies/focus.md)).
+- 요청 출처를 그대로 싣는다. 사용자 요청은 생성이 끝날 때 새 workspace 로 선택을 옮긴다(그 사이 요청한 창이 교체됐거나 그 창에서 사용자가 선택을 바꿨으면 옮기지 않는 공통 완료 규칙을 따른다). Agent 요청은 workspace 만 만들고 사용자 선택을 유지한다([포커스 정책](../../design/policies/focus.md)).
 - 판정은 핸들러를 실행할 때 한다. picker 를 거치는 요청(아래 [Picker + Recent](#picker--recent)의 fallback picker, 연결 동작)은 picker 를 지금 자리에서 먼저 띄우고, 고른 핸들러가 탭 핸들러일 때 판정한다. `System`(외부 앱)과 `Ipc`(plugin 이 자리를 정함) 핸들러는 workspace 를 만들지 않는다.
 - origin 을 준 요청과 입력이 정한 pane 이 사라진 요청은 이 규칙을 쓰지 않는다. 지금처럼 실패하거나 버리고 다른 곳에 열지 않는다([Origin 소유권과 비동기 완료](#origin-소유권과-비동기-완료)).
 
@@ -55,14 +55,14 @@ URL 대상의 picker 헤더에는 **URL 전용 형태가 따로 없다** — det
 `origin_surface_id` 가 mirror workspace 의 surface 이면 경로는 원격 호스트의 파일이다. 입구는 mirror explorer 의 더블클릭, mirror 터미널의 파일 경로 링크 수식키 클릭, mirror origin 을 준 `file_handler.dispatch` 다. 터미널 링크 우클릭의 "연결 동작"은 아래 picker 전용 경로를 쓴다.
 
 - 식별은 요청한 깊이와 관계없이 Name 으로 한다. client 에 같은 경로의 파일·디렉터리가 있어도 읽지 않는다. CLI `--depth` 도 무시된다. `file_handler.dispatch` 응답의 `depth` 는 요청값을 그대로 돌려주므로 실제 식별 방식을 나타내지 않는다.
-- 한계: 확장자·파일명으로 정해지지 않는 형식(magic·MIME 으로만 식별되는 파일)은 매칭되지 않는다. Name 은 대상을 항상 파일로 보므로 디렉터리 경로는 `$directory` 에 매칭되지 않는다. 탐색기는 원격 목록이 파일이라고 알려 준 항목만 보내지만 IPC 입구는 이를 보장하지 않는다. 두 경우 모두 Agent(외부 IPC) 요청은 `accepted:true` 응답 뒤 run 이 `failed` 로 끝나고, 사용자 요청과 PluginUnverified 요청은 아래의 다운로드 후 실행 대화상자로 묻는다(run 이 있으면 같은 실패를 기록한다).
+- 한계: 확장자·파일명으로 정해지지 않는 형식(magic·MIME 으로만 식별되는 파일)은 매칭되지 않는다. Name 은 대상을 항상 파일로 보므로 디렉터리 경로는 `$directory` 에 매칭되지 않는다. 탐색기는 원격 목록이 파일이라고 알려 준 항목만 보내지만 IPC 입구는 이를 보장하지 않는다. 두 경우 모두 Agent 요청은 `accepted:true` 응답 뒤 run 이 `failed` 로 끝나고, 사용자 요청은 아래의 다운로드 후 실행 대화상자로 묻는다(run 이 있으면 같은 실패를 기록한다).
 - 원격에 열 수 있는 핸들러는 `OpenSurface` 이면서 client 에 plugin 이 등록한 그 kind 가 `mirror_content` 를 선언했거나 egui-mesh 인 것이다. 지금은 번들 markdown 과 egui-mesh kind 전부(plugin ID 무관)가 해당한다. `remote_http_serve` 를 선언한 kind(지금은 번들 html)는 origin surface 가 속한 mirror workspace 의 연결이 HTML entry viewer 를 협상했을 때만 해당한다. kind 이름이나 plugin ID 로는 정하지 않는다. 선언 키는 [플러그인 제작 가이드](../../dev-guide/plugin-development.md)에 있다. 협상하지 않은 연결에서는 placeholder 라 제외한다. 원격에 같은 kind 가 없으면 원격의 새 탭 생성이 실패한다.
 - 1순위 핸들러가 원격에 열 수 있으면 로컬과 같이 바로 실행한다.
-- 1순위가 원격에 열 수 없고 다른 후보가 있으면 사용자 요청과 PluginUnverified 요청은 기존 핸들러 picker 를 띄운다. 후보와 최근 목록에는 원격에 열 수 있는 핸들러만 남기고, 1순위가 목록에 없으므로 기본 핸들러 표시는 두지 않는다. fallback 표시(전체 핸들러 그룹·1 회성 띠)도 쓰지 않는다. picker 에서 고른 핸들러도 같은 조건을 다시 확인한 뒤 원격 새 탭으로 실행한다.
-- Agent(외부 IPC) 요청은 로컬과 마찬가지로 사용자 화면에 picker 를 띄우지 않는다. 우선순위 순서로 원격에 열 수 있는 첫 핸들러를 실행한다.
+- 1순위가 원격에 열 수 없고 다른 후보가 있으면 사용자 요청은 기존 핸들러 picker 를 띄운다. 후보와 최근 목록에는 원격에 열 수 있는 핸들러만 남기고, 1순위가 목록에 없으므로 기본 핸들러 표시는 두지 않는다. fallback 표시(전체 핸들러 그룹·1 회성 띠)도 쓰지 않는다. picker 에서 고른 핸들러도 같은 조건을 다시 확인한 뒤 원격 새 탭으로 실행한다.
+- Agent 요청은 로컬과 마찬가지로 사용자 화면에 picker 를 띄우지 않는다. 우선순위 순서로 원격에 열 수 있는 첫 핸들러를 실행한다.
 - "다운로드 후 실행"으로 받은 파일은 로컬 파일이라 origin 없이 연다. 실행할 핸들러(1순위나 picker 선택)가 `OpenSurface` 이면 받기를 요청한 자리가 mirror 이므로 늘 새 로컬 workspace 에 연다. 받는 동안 활성 workspace 를 로컬로 옮겼어도 같다([다운로드 후 실행](../remote-attach/index.md#원격-파일-다운로드-후-실행), 아래 [열 수 없는 자리](#열-수-없는-자리)).
-- 실행한 `CreateTab` 은 원격 `StructuralOp::NewTab` 으로 forward 된다. 이 forward 는 실패가 아니며 `file_dispatch CreateTab failed` 경고를 남기지 않는다. 사용자 요청은 client 가 새 탭을 선택하고, 원격(서버)은 자기 선택을 유지한다(공통 forward 경로가 서버 쪽 선택을 바꾸지 않는다). Agent 와 PluginUnverified 요청은 client 선택도 유지하고 원격 실패를 warn 로그로만 남긴다.
-- 원격에 열 수 있는 핸들러가 하나도 없으면(`System`·`Ipc` 뿐, 허용되지 않은 kind, 매칭 없음) picker 를 띄우지 않는다. 사용자 요청과 PluginUnverified 요청은 입구(경로 링크·이름으로 연 경로)와 관계없이 [다운로드 후 실행](../remote-attach/index.md#원격-파일-다운로드-후-실행) 대화상자로 묻는다. PluginUnverified 요청의 대화상자는 picker 와 같이 에이전트 출처로 열리고, 다운로드는 사용자가 Download and run 을 누를 때만 시작한다. Agent(외부 IPC) 요청은 사용자 화면에 팝업을 만들지 않으므로 warn 로그로 끝난다.
+- 실행한 `CreateTab` 은 원격 `StructuralOp::NewTab` 으로 forward 된다. 이 forward 는 실패가 아니며 `file_dispatch CreateTab failed` 경고를 남기지 않는다. 사용자 요청은 client 가 새 탭을 선택하고, 원격(서버)은 자기 선택을 유지한다(공통 forward 경로가 서버 쪽 선택을 바꾸지 않는다). Agent 요청은 client 선택도 유지하고 원격 실패를 warn 로그로만 남긴다.
+- 원격에 열 수 있는 핸들러가 하나도 없으면(`System`·`Ipc` 뿐, 허용되지 않은 kind, 매칭 없음) picker 를 띄우지 않는다. 사용자 요청은 입구(경로 링크·이름으로 연 경로)와 관계없이 [다운로드 후 실행](../remote-attach/index.md#원격-파일-다운로드-후-실행) 대화상자로 묻는다. 다운로드는 사용자가 Download and run 을 누를 때만 시작한다. Agent 요청은 사용자 화면에 팝업을 만들지 않으므로 warn 로그로 끝난다.
 - 원격 경로는 로컬 최근 목록에 기록하지 않는다.
 - 터미널 링크 우클릭의 "연결 동작"(`file::dispatch::remote::open_remote_link_picker`)은 식별·자동 실행 없이 원격에 열 수 있는 핸들러 전체를 picker 로 연다. 로컬 링크의 "연결 동작"이 전체 핸들러를 보여 주는 것과 같다. 최근 목록도 같은 조건으로 거르고 기본 핸들러 표시는 두지 않는다. 그런 핸들러가 하나도 없으면 빈 picker 대신 같은 "다운로드 후 실행" 대화상자로 묻는다.
 - 파일 선택 창(원격 경로 복사)은 이 경로를 쓰지 않는다. 판정은 `file::dispatch::remote` 한 곳에 있다. 근거 [원격 attach (Remote attach)](../remote-attach/index.md).
@@ -173,7 +173,6 @@ picker에서 고른 핸들러는 이번 한 번만 실행한다. 형식별 기�
 | `markdown.navigate` | 변환 journal 완료로 `succeeded`(같은 `surface_id`). 접수 뒤 대상 surface가 사라지는 등 변환 오류는 `failed`(오류 문장, `code`) |
 | mirror 대상(원격 `NewTab`·변환 forward) | 원격 큐 접수(`forwarded`)는 결과가 아니다. run은 보낸 연결과 op_id로 원격 `StructuralResult`를 기다린다(`src/app/attach_client/op_runs.rs`). 원격 성공은 `succeeded`이며 원격이 알린 `created_surface_id`를 다음 delta에서 로컬 ID로 바꿔 `surface_id`(로컬)·`remote_surface_id`로 싣는다. 그 delta에 없는 surface는 로컬 ID 없이 끝낸다. 원격 실패는 `failed`("the remote could not apply the change: <원격 사유>")이며 사유 원문을 `remote_reason` 에도 싣는다(사유가 없거나 비면 싣지 않는다). 원격이 없는 파일로 markdown surface 를 바꾸려는 변환을 거절하면(사유 `path not found: <경로>`) 결과에 `reason_code: "not_found"` 를 함께 싣는다. 호출자는 문구를 해석하지 않고 이 값으로 파일 없음을 구분한다. 보내기 전에 연결이나 매핑이 바뀌면 `cancelled`, 보내기 전에 journal이 멈추면 `failed`("the remote change was not sent because the journal stopped: <원인>"), 보낸 뒤 결과 전에 연결이 끝나면(재연결 포함) 원격 적용 여부를 모르므로 `unknown`이다 |
 | 실행 전 실패 | 맞는 핸들러 없음(Agent), 접수 뒤 origin pane 소멸, 원격에서 열 수 없음, 핸들러가 대상을 받지 않음, 식별 worker 없음, picker에서 고른 핸들러가 사라짐, origin 없는 요청의 식별이 끝났을 때 포커스된 창이 없음(마지막 창 park·닫힘 등, "no window was focused to open the file in")은 모두 `failed`와 그 이유다 |
-| fallback picker(PluginUnverified) | 선택하면 그 실행의 결과다. 취소·설정 열기는 `cancelled`, 같은 범위의 새 picker로 대체되면 `cancelled`("replaced by a newer file handler picker"), picker 상태가 결과 없이 사라지면(창 닫힘 등) `cancelled`. 창이 park되면 picker 상태는 복원용으로 남지만 그것을 보여 주던 View가 사라졌으므로 park 시점에 `cancelled`("the window showing the file handler picker was closed")로 끝낸다. 복원한 창의 picker는 그대로 쓸 수 있고 그 선택은 결과를 남기지 않는다 |
 
 - 실행한 핸들러는 결과의 `handler`와 `action`(`open_surface`·`ipc`·`system`)에 실린다.
 - 대용량 markdown 확인은 plugin이 surface를 만든 뒤 하므로 host에는 크기 상한 거절 경로가 없다. surface가 만들어지면 `succeeded`다.
@@ -201,13 +200,10 @@ origin이 있으면 origin pane, 없으면 처리할 때의 선택 pane에 연�
 
 탭 선택 여부는 별도 FileDispatchOrigin으로 결정한다.
 사용자 Explorer 더블클릭·terminal link·drop·picker 확인·연결 동작 메뉴는 User라 결과를 선택한다.
-Agent 요청과 사용자 입력을 증명하지 못한 plugin 중계 요청(PluginUnverified)은 기존 탭과 surface 선택을 유지한다.
+사용자 입력을 증명하지 못한 plugin 중계도 Agent 요청으로 처리하며 기존 탭과 surface 선택을 유지한다.
 origin 생략도 같은 원인 규칙을 적용한다.
-외부 IPC(CLI·에이전트 세션) 요청인 Agent는 로컬·원격 모두 사용자 화면에 picker 를 띄우지 않는다. 로컬에서 매칭 핸들러가 없으면
+Agent 요청에는 로컬·원격 모두 사용자 화면에 picker 를 띄우지 않는다. 로컬에서 매칭 핸들러가 없으면
 fallback picker 대신 warn 로그를 남기고 실행하지 않으며 run 을 `failed`("no file handler matches <경로>")로 끝낸다.
-PluginUnverified는 사용자 클릭일 수 있어 아무 반응 없이 끝나지 않게 한다. 로컬에서 매칭 핸들러가 없으면 fallback picker 를 열고,
-mirror 에서 1순위를 원격에 열 수 없으면 원격 picker 를 열며, 원격에 열 수 있는 핸들러가 없으면 다운로드 후 실행 대화상자로 묻는다.
-그 picker 에서 확정해도 요청 출처는 그대로라 결과 탭을 선택하지 않는다.
 현재 focus로 사용자 여부를 추측하지 않는다.
 
 plugin이 중계한 IPC를 User로 인정하는 근거는 두 가지다.
@@ -218,14 +214,14 @@ plugin이 중계한 IPC를 User로 인정하는 근거는 두 가지다.
 | user_navigation_url | origin webview의 최신 적격 navigation을 같은 plugin에 통지했고 URL이 일치한다 | 성공한 한 호출이 소비. 부적격 navigation과 webview 제거는 이전 기록 삭제 |
 
 webview 적격 조건은 native 엔진의 user gesture와 현재 페이지를 작성한 소유 plugin이다.
-외부 caller가 같은 key를 보내면 거절 대신 Agent로 처리한다. plugin caller의 근거가 부족하면 PluginUnverified로 처리한다.
+외부 caller가 같은 key를 보내면 거절 대신 Agent로 처리한다. plugin caller의 근거가 부족하면 Agent로 처리한다.
 작성자가 외부에서 소유 plugin으로 바뀐 첫 drain 프레임은 이전 페이지 클릭과 혼동할 수 있어 인정하지 않는다.
 표지는 시도를 모두 처리한 뒤 지운다. 이전 클릭이 그 프레임 이후에 늦게 도착하는 경우까지 막는다고 보장하지 않는다.
 
 macOS는 동등한 공개 gesture 판정이 없어 WebView가 OS에서 받은 클릭 뒤 1초 안의 main frame 탐색을 gesture로 본다([WebView 탐색](../../design/systems/webview.md#탐색-상태와-실행-소유)). 실제 클릭 결과는 측정하지 않았다.
 Linux의 실행 확인과 Windows의 코드·컴파일 확인은 구별한다.
-같은 프레임의 앞 클릭이나 재로드가 끼어든 정당 클릭도 PluginUnverified가 될 수 있다.
-사용자 원인은 적용 실패 toast에도 쓰고 Agent·PluginUnverified 실패는 로그로 알린다(원격에 열 수 없을 때의 다운로드 후 실행 대화상자는 위 예외).
+같은 프레임의 앞 클릭이나 재로드가 끼어든 정당 클릭도 Agent가 될 수 있다.
+사용자 원인은 적용 실패 toast에도 쓰고 Agent 실패는 로그로 알린다(원격에 열 수 없을 때의 다운로드 후 실행 대화상자는 사용자 요청에만 표시).
 이 규칙은 파일 열기에 한정하며 plugin의 임의 사용자 선언을 신뢰하는 API가 아니다.
 
 ## 인터페이스

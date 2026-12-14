@@ -224,7 +224,7 @@ fn a_dispatch_without_a_popup_requests_background_creation() {
         json!({ "path": "/tmp/a.md" }),
         false,
     );
-    assert_eq!(got, (FileDispatchOrigin::PluginUnverified, false, false));
+    assert_eq!(got, (FileDispatchOrigin::Agent, false, false));
 }
 
 #[test]
@@ -246,13 +246,13 @@ fn a_plugin_cannot_claim_another_plugins_popup() {
         popup_params(),
         false,
     );
-    assert_eq!(got, (FileDispatchOrigin::PluginUnverified, false, false));
+    assert_eq!(got, (FileDispatchOrigin::Agent, false, false));
 }
 
 #[test]
 fn an_untouched_popup_is_not_a_user_action() {
     let got = dispatch_then_selection(&plugin_caller(PLUGIN), None, popup_params(), false);
-    assert_eq!(got, (FileDispatchOrigin::PluginUnverified, false, false));
+    assert_eq!(got, (FileDispatchOrigin::Agent, false, false));
 }
 
 // 대상 pane을 명시해도 사용자 여부는 팝업 입력으로 판정한다.
@@ -275,7 +275,7 @@ fn an_origin_surface_without_a_popup_requests_background_creation() {
         json!({ "path": "/tmp/a.md" }),
         true,
     );
-    assert_eq!(got, (FileDispatchOrigin::PluginUnverified, false, false));
+    assert_eq!(got, (FileDispatchOrigin::Agent, false, false));
 }
 
 const NAV_URL: &str = "about:blank#tasty-nav:link:%2Ftmp%2Fa.md";
@@ -388,7 +388,7 @@ fn a_link_the_user_clicked_in_the_plugins_webview_requests_activation_of_the_new
 #[test]
 fn a_navigation_the_engine_did_not_see_as_a_gesture_is_not_a_user_action() {
     let got = link_then_selection(&plugin_caller(PLUGIN), &[gesture(false)], link_params());
-    assert_eq!(got, (FileDispatchOrigin::PluginUnverified, false, false));
+    assert_eq!(got, (FileDispatchOrigin::Agent, false, false));
 }
 
 /// 뒤따른 비사용자 navigation이 이전 클릭 기록을 지워야 한다.
@@ -404,7 +404,7 @@ fn a_non_gesture_attempt_after_an_unused_click_leaves_the_dispatch_unverified() 
             &[gesture(true), later],
             link_params(),
         );
-        assert_eq!(got, (FileDispatchOrigin::PluginUnverified, false, false));
+        assert_eq!(got, (FileDispatchOrigin::Agent, false, false));
     }
 }
 
@@ -416,13 +416,13 @@ fn a_click_on_a_page_the_owner_did_not_write_is_not_a_user_action() {
         owner_wrote_page: false,
     };
     let got = link_then_selection(&plugin_caller(PLUGIN), &[on_agents_page], link_params());
-    assert_eq!(got, (FileDispatchOrigin::PluginUnverified, false, false));
+    assert_eq!(got, (FileDispatchOrigin::Agent, false, false));
 }
 
 #[test]
 fn a_plugin_cannot_claim_a_navigation_that_never_happened() {
     let got = link_then_selection(&plugin_caller(PLUGIN), &[], link_params());
-    assert_eq!(got, (FileDispatchOrigin::PluginUnverified, false, false));
+    assert_eq!(got, (FileDispatchOrigin::Agent, false, false));
 }
 
 #[test]
@@ -431,14 +431,9 @@ fn an_external_caller_cannot_claim_a_webview_navigation() {
     assert_eq!(got, (FileDispatchOrigin::Agent, false, false));
 }
 
-/// 입구 판정부터 식별 결과 적용까지 이어서 본다. 매칭 핸들러가 없을 때 fallback picker는
-/// 증명하지 못한 plugin 중계 요청에만 열리고 외부 IPC 요청에는 열리지 않는다.
 #[test]
-fn only_an_unverified_plugin_request_opens_the_fallback_picker() {
-    for (caller, opens) in [
-        (plugin_caller(PLUGIN), true),
-        (CallerContext::local(), false),
-    ] {
+fn unverified_plugin_and_external_requests_do_not_open_the_fallback_picker() {
+    for caller in [plugin_caller(PLUGIN), CallerContext::local()] {
         let mut core = crate::adapters::ipc::handler::cli_entry_tests::test_core();
         let (mut state, mut engine_session) = source_fixture();
         let mut engine = engine_session.borrow_mut();
@@ -478,9 +473,9 @@ fn only_an_unverified_plugin_request_opens_the_fallback_picker() {
                 result_place: Default::default(),
             },
         );
-        assert_eq!(
-            crate::adapters::ui::popup::file_handler_picker::opened_picker(&mut state).is_some(),
-            opens,
+        assert_eq!(dispatch_origin, FileDispatchOrigin::Agent);
+        assert!(
+            crate::adapters::ui::popup::file_handler_picker::opened_picker(&mut state).is_none(),
             "{caller:?}"
         );
     }
@@ -506,7 +501,7 @@ fn a_plugin_cannot_claim_another_plugins_webview_navigation() {
         &[gesture(true)],
         link_params(),
     );
-    assert_eq!(got, (FileDispatchOrigin::PluginUnverified, false, false));
+    assert_eq!(got, (FileDispatchOrigin::Agent, false, false));
 }
 
 /// 같은 프레임에 페이지 작성자가 바뀌면 navigation 기록을 버린다. 다음 프레임의 클릭은 허용한다.

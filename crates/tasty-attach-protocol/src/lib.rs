@@ -293,7 +293,7 @@ pub enum StreamControl {
         op_id: u64,
         op: StructuralOp,
         /// 사용자 또는 에이전트 요청인지 구분한다. 서버의 복원 기록과 탭 선택에 사용한다.
-        /// 이전 client와의 호환을 위해 필드 생략은 User다. 새 client는 항상 보낸다.
+        /// 필드 생략은 Agent다. 새 client는 항상 보낸다.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         origin: Option<ForwardOrigin>,
     },
@@ -555,7 +555,7 @@ pub enum StructuralOp {
 }
 
 /// 전달된 구조 변경의 호출 주체. 서버의 복원 기록과 사용자 탭 선택에 사용한다.
-/// 생략/null은 옛 client와 같은 User다. 모르는 값은 프레임을 거절하지 않고 Agent로 읽어
+/// 생략·null·모르는 값은 프레임을 거절하지 않고 Agent로 읽어
 /// 사용자 상태를 변경하는 권한을 주지 않는다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -578,11 +578,9 @@ impl<'de> Deserialize<'de> for ForwardOrigin {
 }
 
 impl ForwardOrigin {
-    /// The origin a received op stands for. Absence is `User` because that is
-    /// what every client before the field meant — see the field's doc on
-    /// [`StreamControl::StructuralOp`].
+    /// Only an explicit user origin represents a manual action.
     pub fn of_wire(field: Option<ForwardOrigin>) -> ForwardOrigin {
-        field.unwrap_or(ForwardOrigin::User)
+        field.unwrap_or(ForwardOrigin::Agent)
     }
 }
 

@@ -113,8 +113,7 @@ pub(crate) fn ask(
     // 핸들러 picker와 같은 출처 규칙이다. 다운로드는 대화상자의 버튼을 누를 때만 시작한다.
     state.dispatch_intent(match origin {
         crate::file::dispatch::FileDispatchOrigin::User => intent.from_user_menu("download_run"),
-        crate::file::dispatch::FileDispatchOrigin::Agent
-        | crate::file::dispatch::FileDispatchOrigin::PluginUnverified => intent.from_agent_ipc(),
+        crate::file::dispatch::FileDispatchOrigin::Agent => intent.from_agent_ipc(),
     });
 }
 

@@ -111,7 +111,7 @@ impl IntentOutbox {
             FileDispatchOrigin::User => crate::intent::IntentOrigin::User {
                 source: crate::intent::UserSource::Menu("plugin_popup"),
             },
-            FileDispatchOrigin::Agent | FileDispatchOrigin::PluginUnverified => Self::agent(),
+            FileDispatchOrigin::Agent => Self::agent(),
         }
     }
 

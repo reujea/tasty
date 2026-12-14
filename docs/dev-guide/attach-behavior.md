@@ -615,7 +615,7 @@ mirror workspace의 split/new-tab/close/move/convert/restore는 로컬 journal�
   - 서버 `inbound.rs`의 `check_inherit_cwd`는 원본이 점유 workspace에 있고 anchor(또는 대상 surface)와 같은 pane인지 확인한다. 원본을 명시한 요청은 서버의 `inherit_cwd` 설정으로 막지 않고 서버 View의 선택을 읽지 않는다. 기준 없음이면 서버 View의 선택과 서버 설정을 쓴다(`create_spec.rs`의 `CwdSource`).
   - 서버는 descriptor `stream_capabilities`에 `ipc.stream.inherit-cwd`를 싣는다. handshake 판(`remote_link::PROTO`, 지금 2)은 두 쪽이 같은 값인지만 비교하므로, `inherit_cwd`를 이해하는지는 이 capability로 판단한다. 필드를 모르는 옛 서버는 무시하므로 기준 없음과 같은 결과가 되고 `"none"`만 지켜지지 않는다. client는 capability가 없어도 보내고, `"none"`을 보낼 때 info 로그를 남긴다.
 - source와 target을 함께 갖는 move는 둘 다 같은 세션 mapping으로 원격 ID를 해소한다. local↔mirror 또는 다른 mirror workspace 사이 이동은 로컬 번호를 원격 번호처럼 보내지 않는다.
-- user/agent origin은 요청과 함께 전달한다. origin이 없으면 옛 client의 user 동작을 유지하고, 모르는 값은 agent로 처리한다. 원격 user 표지가 로컬 View 포커스를 바꿀 권한을 주지는 않는다. 사용자 요청의 실패는 해당 View 정책에 따른 표시, 에이전트 실패는 로그로 처리한다.
+- user/agent origin은 요청과 함께 전달한다. 명시적인 user만 사용자 조작이다. 생략·null·알 수 없는 값은 agent로 처리하므로 이전 client가 출처 없이 닫은 항목은 사용자 복원 기록에 남지 않는다. 원격 user 표지가 로컬 View 포커스를 바꿀 권한을 주지는 않는다. 사용자 요청의 실패는 해당 View 정책에 따른 표시, 에이전트 실패는 로그로 처리한다.
 - 원격 RestoreClosedItem은 anchor workspace의 서버 복원 기록만 사용한다. 비어 있다고 로컬 스택으로 fallback하지 않는다. 서버 로컬 복원의 전역 LIFO와 원격 workspace 범위는 구분한다.
 - mirror 파일 경로는 원격 경로다. 로컬 존재 검사나 로컬 recent-file 기록으로 바꾸지 않는다. markdown.navigate의 accepted 응답 등 개별 비동기 API의 접수 의미는 실제 원격 실행 성공과 구별한다.
 - headless attach client는 지원하지 않는다. 원격 서버로서 명령을 받는 headless와 GUI mirror를 연결해 외부 서버로 보내는 client를 혼동하지 않는다.

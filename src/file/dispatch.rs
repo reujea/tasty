@@ -341,7 +341,7 @@ pub(crate) fn open_picker_adjusted(
     );
     state.dispatch_intent(match dispatch_origin {
         FileDispatchOrigin::User => intent.from_user_menu("file_dispatch"),
-        FileDispatchOrigin::Agent | FileDispatchOrigin::PluginUnverified => intent.from_agent_ipc(),
+        FileDispatchOrigin::Agent => intent.from_agent_ipc(),
     });
 }
 
@@ -647,9 +647,7 @@ pub(crate) fn open_surface_tab(
             state.dispatch_intent(
                 match dispatch_origin {
                     FileDispatchOrigin::User => intent.from_user_menu("file_dispatch"),
-                    FileDispatchOrigin::Agent | FileDispatchOrigin::PluginUnverified => {
-                        intent.from_agent_ipc()
-                    }
+                    FileDispatchOrigin::Agent => intent.from_agent_ipc(),
                 }
                 .with_completion(run),
             );
@@ -679,9 +677,7 @@ pub(crate) fn open_surface_tab(
             state.dispatch_intent(
                 match dispatch_origin {
                     FileDispatchOrigin::User => intent.from_user_menu("file_dispatch"),
-                    FileDispatchOrigin::Agent | FileDispatchOrigin::PluginUnverified => {
-                        intent.from_agent_ipc()
-                    }
+                    FileDispatchOrigin::Agent => intent.from_agent_ipc(),
                 }
                 .with_completion(run),
             );
@@ -753,9 +749,7 @@ fn open_in_new_local_workspace(
     state.dispatch_intent(
         match dispatch_origin {
             FileDispatchOrigin::User => intent.from_user_menu("file_dispatch"),
-            FileDispatchOrigin::Agent | FileDispatchOrigin::PluginUnverified => {
-                intent.from_agent_ipc()
-            }
+            FileDispatchOrigin::Agent => intent.from_agent_ipc(),
         }
         .with_completion(run),
     );
@@ -843,11 +837,7 @@ mod tests {
     #[cfg(feature = "gui")]
     #[test]
     fn only_a_users_failed_system_open_gets_a_toast_message() {
-        for origin in [
-            FileDispatchOrigin::User,
-            FileDispatchOrigin::Agent,
-            FileDispatchOrigin::PluginUnverified,
-        ] {
+        for origin in [FileDispatchOrigin::User, FileDispatchOrigin::Agent] {
             assert_eq!(system_open_feedback(true, origin, "/tmp/a.pdf"), None);
             let failed = system_open_feedback(false, origin, "/tmp/a.pdf");
             assert_eq!(

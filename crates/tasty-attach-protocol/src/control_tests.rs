@@ -344,9 +344,9 @@ fn stream_control_structural_op_all_kinds_roundtrip() {
     }
 }
 
-/// origin을 보내지 않는 client의 close도 User로 읽어 기존 복원 동작을 유지한다.
+/// 출처가 빠진 닫기 요청은 사용자 복원 기록을 만들지 않는다.
 #[test]
-fn a_structural_op_without_origin_is_a_users_op() {
+fn a_structural_op_without_origin_is_an_agent_op() {
     let raw = r#"{"event":"structural_op","op_id":5,"op":{"kind":"close_surface","surface_id":3}}"#;
     let StreamControl::StructuralOp { op_id, op, origin } =
         serde_json::from_str::<StreamControl>(raw).unwrap()
@@ -358,7 +358,7 @@ fn a_structural_op_without_origin_is_a_users_op() {
         (5, StructuralOp::CloseSurface { surface_id: 3 })
     );
     assert_eq!(origin, None);
-    assert_eq!(ForwardOrigin::of_wire(origin), ForwardOrigin::User);
+    assert_eq!(ForwardOrigin::of_wire(origin), ForwardOrigin::Agent);
 }
 
 /// 알려진 variant의 새 필드는 구 parser가 무시하되 프레임 전체를 버리지 않는다.
@@ -378,7 +378,7 @@ fn the_origin_field_is_spelled_and_ignored_as_documented() {
     assert!(serde_json::from_str::<StreamControl>(unknown_key).is_ok());
 }
 
-/// 모르는 origin은 Agent, 생략/null은 User로 읽는다.
+/// 모르는 origin은 Agent, 생략/null도 Agent로 읽는다.
 #[test]
 fn an_unknown_origin_keeps_the_frame_and_reads_as_agent() {
     let with = |origin: &str| {
@@ -397,10 +397,10 @@ fn an_unknown_origin_keeps_the_frame_and_reads_as_agent() {
     assert_eq!(origin_of(&with(r#"{"by":"x"}"#)), ForwardOrigin::Agent);
     assert_eq!(origin_of(&with(r#""user""#)), ForwardOrigin::User);
     assert_eq!(origin_of(&with(r#""agent""#)), ForwardOrigin::Agent);
-    assert_eq!(origin_of(&with("null")), ForwardOrigin::User);
+    assert_eq!(origin_of(&with("null")), ForwardOrigin::Agent);
     let absent =
         r#"{"event":"structural_op","op_id":9,"op":{"kind":"close_surface","surface_id":3}}"#;
-    assert_eq!(origin_of(absent), ForwardOrigin::User);
+    assert_eq!(origin_of(absent), ForwardOrigin::Agent);
 }
 
 /// `wire_kind` is a second spelling of the serde tag — it must not drift.

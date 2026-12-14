@@ -48,7 +48,7 @@ pub fn handle_navigate(
         None,
         None,
     ) {
-        crate::file::dispatch::FileDispatchOrigin::PluginUnverified
+        crate::file::dispatch::FileDispatchOrigin::Agent
             if picked_by_user(caller, req.picker_request_id, &req.path) =>
         {
             crate::file::dispatch::FileDispatchOrigin::User

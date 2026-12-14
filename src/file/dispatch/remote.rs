@@ -65,8 +65,8 @@ fn mirrors_content(engine: &EngineRead<'_>, kind: &str, origin: Option<u32>) -> 
 }
 
 /// mirror origin의 식별 결과를 적용한다. 로컬 핸들러 전체 picker는 띄우지 않는다.
-/// 1순위가 원격에 열 수 있으면 바로 실행한다. 아니면 사용자 요청과 사용자 입력을 증명하지 못한 plugin 중계 요청에는
-/// 원격에 열 수 있는 핸들러만 담은 picker를 띄우고, 외부 IPC 요청은 사용자 화면에 팝업을 만들지 않도록
+/// 1순위가 원격에 열 수 있으면 바로 실행한다. 아니면 사용자 요청에는
+/// 원격에 열 수 있는 핸들러만 담은 picker를 띄우고, 에이전트 요청은 사용자 화면에 팝업을 만들지 않도록
 /// 그중 첫 핸들러를 실행한다.
 pub(crate) fn apply_remote_identify_result(
     core: &mut AppServices,
@@ -253,8 +253,8 @@ fn mirror_workspace(engine: &EngineRead<'_>, origin_surface_id: u32) -> Option<u
         .map(|workspace| workspace.id)
 }
 
-/// 원격에 열 핸들러가 없다. 사용자 요청과 사용자 입력을 증명하지 못한 plugin 중계 요청은 진입 경로와
-/// 관계없이 "다운로드 후 실행" 대화상자로 묻는다(핸들러 picker를 띄우는 범위와 같다). 외부 IPC 요청은
+/// 원격에 열 핸들러가 없다. 사용자 요청은 진입 경로와
+/// 관계없이 "다운로드 후 실행" 대화상자로 묻는다(핸들러 picker를 띄우는 범위와 같다). 에이전트 요청은
 /// 사용자 화면에 팝업을 만들지 않으므로 로그로 끝낸다.
 fn report_unsupported(
     state: &mut RequestContext,

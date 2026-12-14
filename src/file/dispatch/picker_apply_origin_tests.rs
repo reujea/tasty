@@ -479,10 +479,8 @@ fn agent_dispatch_without_a_matching_handler_opens_no_picker() {
     assert_eq!(state.file_handler_recent.list().len(), recent_before);
 }
 
-/// 사용자 입력을 증명하지 못한 plugin 중계 요청은 사용자 클릭일 수 있어 무매칭이면 fallback picker를 연다.
-/// 확정해도 출처는 그대로라 결과 탭으로 선택을 옮기지 않는다.
 #[test]
-fn an_unverified_plugin_dispatch_without_a_matching_handler_opens_the_fallback_picker() {
+fn user_dispatch_without_a_matching_handler_opens_the_fallback_picker() {
     use tasty_plugin_protocol::host_port::FileHandlerRegistryPort;
     let (mut core, _) = build_test_core();
     let (mut state, mut engine_session) = fixture();
@@ -508,15 +506,15 @@ fn an_unverified_plugin_dispatch_without_a_matching_handler_opens_the_fallback_p
             detector,
             Some(sid),
             crate::file::dispatch::FileDispatchPolicy {
-                dispatch_origin: FileDispatchOrigin::PluginUnverified,
+                dispatch_origin: FileDispatchOrigin::User,
                 ignore_size_limit: false,
                 run: None,
                 result_place: Default::default(),
             },
         );
-        let picker = take_picker_open_request(&mut state, true);
+        let picker = take_picker_open_request(&mut state, false);
         assert!(picker.candidates_are_fallback);
-        assert_eq!(picker.dispatch_origin, FileDispatchOrigin::PluginUnverified);
+        assert_eq!(picker.dispatch_origin, FileDispatchOrigin::User);
         assert_eq!(picker.origin_surface_id, Some(sid));
     }
 
@@ -542,18 +540,18 @@ fn an_unverified_plugin_dispatch_without_a_matching_handler_opens_the_fallback_p
         FileHandlerPickerResult::Selected(picked.id),
         Some(sid),
         crate::file::dispatch::FileDispatchPolicy {
-            dispatch_origin: FileDispatchOrigin::PluginUnverified,
+            dispatch_origin: FileDispatchOrigin::User,
             ignore_size_limit: false,
             run: None,
             result_place: Default::default(),
         },
     );
-    take_creation(&mut state, pane_id, false);
+    take_creation(&mut state, pane_id, true);
     let after = engine.find_pane_by_id(pane_id).unwrap();
     assert_eq!(after.tabs.len(), count, "생성은 App에 요청한다");
     assert_eq!(
         after.tabs[state.navigation.tab_index(after)].id,
         selected_id,
-        "증명하지 못한 요청의 결과는 사용자 선택을 옮기지 않는다"
+        "생성 요청만으로 선택을 옮기지 않는다"
     );
 }

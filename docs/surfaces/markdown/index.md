@@ -78,7 +78,7 @@
   | `surface_id` 있음 | `markdown.navigate {surface_id,path,owner_popup_instance}`로 해당 surface를 제자리 변환. host는 로컬 surface이면 로컬 파일 존재를 확인하고, mirror surface이면 원격 경로로 보고 확인 없이 원격에 전달한다. 원격은 그 경로에 파일이 없으면 변환하지 않고 `path not found: <경로>` 로 거절한다. 응답 `{accepted, run}`의 `run`으로 `run.result`가 변환 결과를 돌려준다([파일 핸들러](../../features/file-handler/index.md#접수-뒤-최종-결과)). |
   | `surface_id` 없음 | `file_handler.dispatch {path,depth:"deep",owner_popup_instance}`로 새 탭 열기. 활성 workspace 가 mirror 면 새 로컬 workspace 에 연다([파일 핸들러의 열 수 없는 자리](../../features/file-handler/index.md#열-수-없는-자리)) |
 
-  두 확정 요청의 `owner_popup_instance`도 file-open 자신의 인스턴스다. host는 `file_handler.dispatch`와 같은 규칙으로 사용자가 조작한 팝업의 요청임을 확인한다. 사용자 요청이면 새 탭을 선택하고, mirror 제자리 변환의 원격 실패를 toast로 알린다. 빠지면 제스처를 증명하지 못한 plugin 요청(PluginUnverified)으로 처리한다. 새 탭을 선택하지 않고 원격 실패도 warn 로그로만 남기지만, 새 탭 요청에 매칭 핸들러가 없으면 fallback picker 를 연다([파일 핸들러 (File handler)](../../features/file-handler/index.md)).
+  두 확정 요청의 `owner_popup_instance`도 file-open 자신의 인스턴스다. host는 `file_handler.dispatch`와 같은 규칙으로 사용자가 조작한 팝업의 요청임을 확인한다. 사용자 요청이면 새 탭을 선택하고, mirror 제자리 변환의 원격 실패를 toast로 알린다. 빠지면 에이전트 요청으로 처리한다. 새 탭을 선택하지 않고 원격 실패도 warn 로그로만 남긴다. 매칭 핸들러가 없어도 fallback picker 를 열지 않는다([파일 핸들러 (File handler)](../../features/file-handler/index.md)).
 
   주소창 이동은 팝업이 없으므로 `markdown.navigate`에 `owner_popup_instance`를 싣지 않는다. 주소창 폴더 버튼은 대신 피커 요청 번호(`picker_request_id`)를 싣는다. 외부 CLI·IPC의 `markdown.navigate`는 plugin이 host로 다시 보내는데, 이때 사용자 출처 증명 필드(`owner_popup_instance`·`picker_request_id`·`user_navigation_url`·`origin_surface_id`)를 모두 제거한다. host는 이 요청의 호출자를 plugin으로 보므로, 필드를 남기면 외부 요청이 사용자 요청으로 판정될 수 있다.
 

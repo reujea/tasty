@@ -411,45 +411,10 @@ fn an_agent_open_with_an_unopenable_first_handler_runs_the_first_remote_one() {
     assert!(!queued_creates(&state)[0].origin.is_user());
 }
 
-/// 사용자 입력을 증명하지 못한 plugin 중계 요청도 사용자 클릭일 수 있어 원격 picker를 연다.
-/// 확정 뒤에도 같은 출처로 실행하도록 picker에 전달된 출처를 싣는다.
-#[test]
-fn an_unverified_plugin_open_with_an_unopenable_first_handler_shows_the_remote_picker() {
-    let (mut core, mut state, mut engine_session, sid) = mirror_with_ipc_first();
-    let mut engine = engine_session.borrow_mut();
-    apply_identify_result(
-        &mut core,
-        &mut state,
-        &mut engine,
-        FileTarget::new("/remote/doc.md"),
-        Some(DetectorId::new("remote-test")),
-        Some(sid),
-        crate::file::dispatch::FileDispatchPolicy {
-            dispatch_origin: FileDispatchOrigin::PluginUnverified,
-            ignore_size_limit: false,
-            run: None,
-            result_place: Default::default(),
-        },
-    );
-    assert!(queued_creates(&state).is_empty());
-    assert!(state.pending_handler_ipc.is_empty());
-    let picker = crate::adapters::ui::popup::file_handler_picker::opened_picker(&mut state)
-        .expect("unverified plugin open shows the remote picker");
-    assert_eq!(picker.dispatch_origin, FileDispatchOrigin::PluginUnverified);
-    assert_eq!(picker.origin_surface_id, Some(sid));
-    assert!(picker.default_handler.is_none());
-    assert_eq!(state.toasts.len(), 0);
-}
-
 /// 원격에 열 수 없으면 이름으로 연 원격 경로도 경로 링크와 같이 "다운로드 후 실행" 대화상자로 묻는다.
-/// 사용자 입력을 증명하지 못한 plugin 중계 요청도 picker와 같이 묻고 출처를 보존한다. 외부 IPC 요청은 로그로 끝낸다.
 #[test]
 fn an_unopenable_remote_file_opened_by_name_asks_unless_an_agent_opened_it() {
-    for origin in [
-        FileDispatchOrigin::User,
-        FileDispatchOrigin::PluginUnverified,
-        FileDispatchOrigin::Agent,
-    ] {
+    for origin in [FileDispatchOrigin::User, FileDispatchOrigin::Agent] {
         let (mut core, _) = build_test_core();
         let (mut state, mut engine_session) = crate::state::tests::test_mirror_state();
         let mut engine = engine_session.borrow_mut();
@@ -1085,10 +1050,8 @@ fn a_local_file_opened_on_an_active_mirror_goes_to_a_new_local_workspace() {
 #[test]
 fn an_agent_open_on_an_active_mirror_does_not_move_focus() {
     let local = || fixture_dir().join("agent.md");
-    for origin in [
-        FileDispatchOrigin::Agent,
-        FileDispatchOrigin::PluginUnverified,
-    ] {
+    let origin = FileDispatchOrigin::Agent;
+    {
         let pending = open_locally(true, local, origin);
         assert!(!opens_tab(&pending), "{origin:?} {pending:?}");
         let (request, ..) = created_workspace(&pending).expect("a new workspace");
