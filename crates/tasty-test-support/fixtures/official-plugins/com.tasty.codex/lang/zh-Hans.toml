@@ -44,6 +44,9 @@ missing = "缺少必需参数 '{key}'"
 missing_target_surface = "缺少必需参数 'surface'（或 'surface_id'）"
 not_a_number = "'{key}' 的值无效：{raw}。使用 32 位无符号整数。为避免选中其他目标，超出范围的值会被拒绝。"
 surface_conflict = "'surface' 和 'surface_id' 选择了不同目标（surface={surface}, surface_id={surface_id}）。指定一个字段，或为两个字段使用相同的值。"
+parent_external_invalid = "'parent_external' 必须是以 'run:' 或 'task:' 开头的键"
+parent_conflict = "'surface' 和 'parent_external' 只能指定一个。"
+parent_external_remote = "目标 workspace 或 pane 属于通过 attach 连接的 Tasty 时，不能使用 'parent_external'。"
 invalid_choice = "'{flag}' 的值 '{value}' 无效（应为以下值之一：{valid}）"
 full_auto_conflict = "'full_auto' 不能与 'approval'/'sandbox' 组合使用——它已绕过这两项"
 invalid_setting = "{key} 设置为 {value}，codex-cli 不接受该值（应为以下值之一：{valid}）。请修改设置或指定 {flag}。"
@@ -88,6 +91,8 @@ missing_child_surface_id = "宿主 terminal.spawn 响应缺少 'child_surface_id
 
 [codex.respawn]
 missing_child_surface_id = "宿主 terminal.respawn 响应缺少 'child_surface_id'：{resp}"
+no_child = "在此父实例下未找到 index 为 {child} 的子实例，因此没有重启任何实例"
+child_changed = "重启期间该 index 的子实例发生了变化（查询到的 surface {expected}，重启的 surface {actual}）。未启动 Codex"
 
 [codex.install]
 read_failed = "无法读取 Codex 配置：{detail}"
@@ -161,6 +166,9 @@ help = "沙箱模式（read-only|workspace-write|danger-full-access）。仅在�
 [codex.cli.arg.launch_args.full_auto]
 help = "完全绕过批准和沙箱（--dangerously-bypass-approvals-and-sandbox）。不能与 --approval/--sandbox 同时使用"
 
+[codex.cli.arg.launch_args.account]
+help = "此会话的 Codex 账户 ID；system 表示 shell 的 Codex 主目录。省略时使用默认账户"
+
 [codex.cli.arg.parent_args.surface]
 help = "要查询父实例的子 Codex Surface ID（默认为调用方的 TASTY_SURFACE_ID）"
 
@@ -205,6 +213,9 @@ help = "沙箱模式（read-only|workspace-write|danger-full-access）。仅在�
 
 [codex.cli.arg.spawn_args.full_auto]
 help = "完全绕过批准和沙箱（--dangerously-bypass-approvals-and-sandbox）。不能与 --approval/--sandbox 同时使用"
+
+[codex.cli.arg.spawn_args.account]
+help = "此子实例的 Codex 账户 ID；system 表示 shell 的 Codex 主目录。省略时使用默认账户"
 
 [codex.cli.arg.children_args.surface]
 help = "父 Surface ID（默认为调用方的 TASTY_SURFACE_ID；未设置时，若恰有一个父实例则使用该实例）"
@@ -353,6 +364,21 @@ help = "辅助程序恢复的线程 UUID"
 [codex.cli.arg.session_open_args.tui_args]
 help = "传给 TUI 的策略和模型参数的 JSON 数组"
 
+[codex.cli.arg.session_open_args.account]
+help = "helper 命令行中的账户 ID 或 system；省略时以 shell 的 Codex 主目录运行"
+
+[codex.cli.arg.session_open_args.account_default]
+help = "由 shell 集成函数包装的运行；使用默认账户打开"
+
+[codex.cli.arg.session_open_args.system_home]
+help = "helper 根据自身环境确定的 Codex 主目录绝对路径，记录在 system 会话中"
+
+[codex.cli.arg.session_open_args.helper_pid]
+help = "打开会话的 helper 的进程 ID，在其他会话请求该对话时检查"
+
+[codex.cli.arg.session_open_args.helper_start]
+help = "helper 进程的启动时间，避免将重用的进程 ID 视为该 helper"
+
 [codex.cli.arg.hook_args.gen]
 help = "Tasty 会话辅助程序设置的会话代次。忽略不属于当前代次的钩子。"
 
@@ -369,6 +395,7 @@ help = "轮次 ID。从 stdin JSON 的 'turn_id' 自动填充。用于确保每�
 no_data_dir = "插件数据目录不可用，无法存储 Codex 会话和返回的结果"
 
 [codex.session]
+thread_busy = "对话 {thread} 正在另一个 Codex 会话（surface {surface}）中运行。请先关闭该会话。"
 bad_args = "tasty codex session：参数无效：{detail}"
 not_in_tasty = "tasty codex session 必须在 Tasty 终端中运行（未设置 {detail}）"
 open_failed = "tasty codex session：无法向 Tasty 注册会话：{detail}"
@@ -418,3 +445,73 @@ conflict = "auto_bypass 已开启，但同时设置了 {keys}。bypass 已关闭
 rejected = "插件进程找到的 codex（{path}）拒绝了它：{line}。PATH 找到其他 codex 的终端结果可能不同。"
 accepted = "插件进程找到的 codex（{path}）接受了它。PATH 找到其他 codex 的终端结果可能不同。"
 unchecked = "无法用已安装的 codex 确认：{reason}"
+
+[codex.cli.sub.account-list]
+description = "列出 Codex 账户：默认账户、每个账户的状态、其主目录是否共享 Tasty 钩子配置，以及是否已在该账户中审核钩子"
+
+[codex.cli.sub.account-add]
+description = "添加 Codex 账户：在新的账户主目录中运行官方 codex login 并返回任务 ID。只有登录成功后账户才会出现在 account-list 中"
+
+[codex.cli.sub.account-reauth]
+description = "重新登录 Codex 账户。只有新的登录成功时凭据才会改变。返回任务 ID"
+
+[codex.cli.sub.account-login-status]
+description = "显示账户登录任务的状态：signing_in、cancelled、failed 或 done"
+
+[codex.cli.sub.account-login-cancel]
+description = "取消账户登录任务。登录进程结束，不会添加或更改任何内容"
+
+[codex.cli.sub.account-default]
+description = "设置新会话的默认 Codex 账户（账户 ID，或使用 shell 的 Codex 主目录的 system）"
+
+[codex.cli.sub.account-delete]
+description = "删除 Codex 账户及其凭据。默认账户不能删除。共享的技能、设置和对话会保留"
+
+[codex.cli.sub.account-resume-targets]
+description = "显示 surface 中 Codex 会话的账户，以及恢复时可选择的账户（system 和所有已添加的账户）"
+
+[codex.cli.sub.account-resume]
+description = "使用其他账户恢复 Codex surface 的对话：像 reboot 一样重启 Codex，并用所选账户打开同一对话"
+
+[codex.cli.arg.account_resume_targets_args.surface]
+help = "Codex surface ID（默认：调用方的 TASTY_SURFACE_ID）"
+
+[codex.cli.arg.account_resume_args.surface]
+help = "Codex surface ID（默认：调用方的 TASTY_SURFACE_ID）"
+
+[codex.cli.arg.account_resume_args.account]
+help = "用于恢复的账户 ID；使用 shell 的 Codex 主目录时为 system"
+
+[codex.cli.arg.account_resume_args.delay]
+help = "停止 Codex 前等待的秒数（默认：5）"
+
+[codex.cli.arg.account_add_args.name]
+help = "新账户的显示名称"
+
+[codex.cli.arg.account_reauth_args.account]
+help = "要重新登录的账户 ID"
+
+[codex.cli.arg.account_job_args.job]
+help = "account-add 或 account-reauth 返回的登录任务 ID"
+
+[codex.cli.arg.account_select_args.account]
+help = "账户 ID，或使用 shell 的 Codex 主目录的 system"
+
+[codex.accounts]
+missing = "没有该 ID 的 Codex 账户。用 tasty codex account-list 查看。"
+bad_account = "请给出 tasty codex account-list 中的账户 ID 或 system。"
+store_failed = "无法读取或写入 Codex 账户存储：{detail}"
+system_not_deletable = "system 不是账户，而是 shell 的 Codex 主目录，不能删除。"
+default_blocked = "默认账户不能删除。请先用 tasty codex account-default 选择其他默认账户。"
+delete_unknown = "不知道账户是否已从列表中删除。主目录已保留：{path}。用 tasty codex account-list 查看。"
+no_job = "此插件进程中没有该 ID 的登录任务。"
+no_share_root = "找不到与账户共享的 Codex 主目录（{detail}）。请为 Tasty 设置 CODEX_HOME 或 HOME。"
+store_unsupported = "账户只支持保存在文件中的凭据。Codex 设置或管理员设置选择了其他存储方式（cli_auth_credentials_store），因此未启动任何操作。"
+login_failed = "无法开始账户登录（{reason}）。未添加或更改任何内容。"
+name_empty = "请为账户指定名称。"
+name_duplicate = "同名账户已存在或正在添加。"
+login_params = "添加账户请给出 --name，重新登录请给出 --account。"
+run_title = "Codex 账户"
+run_failed = "未以账户 {account} 启动 Codex：{detail}"
+share_failed = "无法准备账户主目录：{detail}"
+required_failed = "账户共享的 Codex 配置尚未就绪（{reason}）。请运行 tasty codex install --codex-home '{root}'，在该账户中用 /hooks 审核钩子，然后重新启动 Codex"

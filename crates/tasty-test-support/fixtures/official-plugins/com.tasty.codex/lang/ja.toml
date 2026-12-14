@@ -44,6 +44,9 @@ missing = "必須パラメータ '{key}' がありません"
 missing_target_surface = "必須パラメータ 'surface'(または 'surface_id')がありません"
 not_a_number = "'{key}' の値 {raw} は無効です。符号なし32ビット整数を指定してください。別の対象を選ばないよう、大きすぎる値は切り捨てず拒否します。"
 surface_conflict = "'surface' と 'surface_id' が異なる対象を指定しています（surface={surface}, surface_id={surface_id}）。片方だけを指定するか、両方に同じ値を指定してください。"
+parent_external_invalid = "'parent_external' は 'run:' または 'task:' で始まるキーでなければなりません"
+parent_conflict = "'surface' と 'parent_external' はどちらか一方だけを指定してください。"
+parent_external_remote = "対象の workspace や pane が attach で接続した Tasty のものである場合、'parent_external' は使えません。"
 invalid_choice = "'{flag}' の値 '{value}' は不正です (指定可能: {valid})"
 full_auto_conflict = "'full_auto' は 'approval'/'sandbox' と併用できません — すでに両方を迂回します"
 invalid_setting = "{key} は {value} に設定されていますが、codex-cli はこの値を受け付けません (指定可能: {valid})。設定を変更するか {flag} を指定してください。"
@@ -88,6 +91,8 @@ missing_child_surface_id = "ホストの terminal.spawn 応答に 'child_surface
 
 [codex.respawn]
 missing_child_surface_id = "ホストの terminal.respawn 応答に 'child_surface_id' がありません: {resp}"
+no_child = "この親の下に index {child} の子が見つからなかったため、何も再起動していません"
+child_changed = "再起動の間にその index の子が変わりました（照会した surface {expected}、再起動した surface {actual}）。Codex は起動していません"
 
 [codex.install]
 read_failed = "Codex設定を読み取れません: {detail}"
@@ -161,6 +166,9 @@ help = "サンドボックスモード（read-only|workspace-write|danger-full-a
 [codex.cli.arg.launch_args.full_auto]
 help = "承認とサンドボックスを両方省略（--dangerously-bypass-approvals-and-sandbox）。--approval/--sandboxと併用不可"
 
+[codex.cli.arg.launch_args.account]
+help = "このセッションの Codex アカウント ID。system はシェルの Codex ホーム。省略すると既定のアカウント"
+
 [codex.cli.arg.parent_args.surface]
 help = "親を照会する子CodexサーフェスID（既定値：呼び出し元のTASTY_SURFACE_ID）"
 
@@ -205,6 +213,9 @@ help = "サンドボックスモード（read-only|workspace-write|danger-full-a
 
 [codex.cli.arg.spawn_args.full_auto]
 help = "承認とサンドボックスを両方省略（--dangerously-bypass-approvals-and-sandbox）。--approval/--sandboxと併用不可"
+
+[codex.cli.arg.spawn_args.account]
+help = "この子の Codex アカウント ID。system はシェルの Codex ホーム。省略すると既定のアカウント"
 
 [codex.cli.arg.children_args.surface]
 help = "親サーフェスID（既定値：呼び出し元のTASTY_SURFACE_ID、なければ親が一つだけのときその親）"
@@ -353,6 +364,21 @@ help = "helper が再開する thread UUID"
 [codex.cli.arg.session_open_args.tui_args]
 help = "TUI に渡すポリシー・モデル引数の JSON 配列"
 
+[codex.cli.arg.session_open_args.account]
+help = "helper 行のアカウント ID または system。なければシェルの Codex ホームで実行"
+
+[codex.cli.arg.session_open_args.account_default]
+help = "シェル統合の関数が包んだ実行。既定のアカウントで開く"
+
+[codex.cli.arg.session_open_args.system_home]
+help = "helper が自分の環境から決めた Codex ホームの絶対パス。system セッションの記録に使用"
+
+[codex.cli.arg.session_open_args.helper_pid]
+help = "セッションを開く helper のプロセス ID。別のセッションがその会話を求めたときに確認します"
+
+[codex.cli.arg.session_open_args.helper_start]
+help = "helper プロセスの開始時刻。再利用されたプロセス ID をその helper と見なさないために使用します"
+
 [codex.cli.arg.hook_args.gen]
 help = "Tasty セッション helper が設定したセッション世代。現在の世代でないフックは無視します。"
 
@@ -369,6 +395,7 @@ help = "ターン ID。stdin JSON の 'turn_id' から自動で設定します�
 no_data_dir = "プラグインのデータフォルダを使えないため、Codex セッションと返された結果を保存できません"
 
 [codex.session]
+thread_busy = "会話 {thread} は別の Codex セッション (surface {surface}) で実行中です。先にそのセッションを閉じてください。"
 bad_args = "tasty codex session: 引数が正しくありません: {detail}"
 not_in_tasty = "tasty codex session は Tasty のターミナルで実行する必要があります（{detail} が設定されていません）"
 open_failed = "tasty codex session: Tasty にセッションを登録できませんでした: {detail}"
@@ -418,3 +445,73 @@ conflict = "auto_bypass がオンですが、{keys} も設定されています�
 rejected = "プラグインプロセスで見つけた codex（{path}）が拒否しました: {line}。PATH が別の codex を見つける端末では結果が異なる場合があります。"
 accepted = "プラグインプロセスで見つけた codex（{path}）が受け付けました。PATH が別の codex を見つける端末では結果が異なる場合があります。"
 unchecked = "インストール済みの codex で確認できませんでした: {reason}"
+
+[codex.cli.sub.account-list]
+description = "Codex アカウントを一覧表示します。既定のアカウント、各アカウントの状態、そのホームが Tasty のフック設定を共有しているか、そのアカウントでフックを確認したかを示します"
+
+[codex.cli.sub.account-add]
+description = "Codex アカウントを追加します。新しいアカウントホームで公式の codex login を実行し、ジョブ ID を返します。アカウントはログインが成功した後にだけ account-list に表示されます"
+
+[codex.cli.sub.account-reauth]
+description = "Codex アカウントに再ログインします。認証は新しいログインが成功したときだけ変わります。ジョブ ID を返します"
+
+[codex.cli.sub.account-login-status]
+description = "アカウントのログインジョブの状態を表示します：signing_in、cancelled、failed、done"
+
+[codex.cli.sub.account-login-cancel]
+description = "アカウントのログインジョブを取り消します。ログインプロセスは終了し、何も追加・変更しません"
+
+[codex.cli.sub.account-default]
+description = "新しいセッションの既定の Codex アカウントを設定します（アカウント ID、またはシェルの Codex ホームを使う system）"
+
+[codex.cli.sub.account-delete]
+description = "Codex アカウントとその認証を削除します。既定のアカウントは削除できません。共有したスキル・設定・会話は残ります"
+
+[codex.cli.sub.account-resume-targets]
+description = "surface で実行中の Codex セッションのアカウントと、再開時に選べるアカウント (system と追加したすべてのアカウント) を表示します"
+
+[codex.cli.sub.account-resume]
+description = "Codex surface の会話を別のアカウントで再開します。reboot と同じように Codex を再起動し、選んだアカウントで同じ会話を開きます"
+
+[codex.cli.arg.account_resume_targets_args.surface]
+help = "Codex surface ID (既定: 呼び出し元の TASTY_SURFACE_ID)"
+
+[codex.cli.arg.account_resume_args.surface]
+help = "Codex surface ID (既定: 呼び出し元の TASTY_SURFACE_ID)"
+
+[codex.cli.arg.account_resume_args.account]
+help = "再開に使うアカウント ID。シェルの Codex ホームを使う場合は system"
+
+[codex.cli.arg.account_resume_args.delay]
+help = "Codex を停止するまでの待ち秒数 (既定: 5)"
+
+[codex.cli.arg.account_add_args.name]
+help = "新しいアカウントの表示名"
+
+[codex.cli.arg.account_reauth_args.account]
+help = "再ログインするアカウント ID"
+
+[codex.cli.arg.account_job_args.job]
+help = "account-add または account-reauth が返したログインジョブ ID"
+
+[codex.cli.arg.account_select_args.account]
+help = "アカウント ID、またはシェルの Codex ホームを使う system"
+
+[codex.accounts]
+missing = "その ID の Codex アカウントはありません。tasty codex account-list で確認してください。"
+bad_account = "tasty codex account-list のアカウント ID か system を指定してください。"
+store_failed = "Codex アカウントの保存先を読み書きできませんでした: {detail}"
+system_not_deletable = "system はアカウントではなくシェルの Codex ホームなので削除できません。"
+default_blocked = "既定のアカウントは削除できません。先に tasty codex account-default で別の既定を選んでください。"
+delete_unknown = "アカウントが一覧から削除されたか分かりません。ホームは残しました: {path}。tasty codex account-list で確認してください。"
+no_job = "このプラグインプロセスにその ID のログインジョブはありません。"
+no_share_root = "アカウントと共有する Codex ホームが見つかりませんでした（{detail}）。Tasty に CODEX_HOME か HOME を設定してください。"
+store_unsupported = "アカウントはファイルに保存した認証だけに対応します。Codex 設定または管理者設定が別の保存方式（cli_auth_credentials_store）を選んでいるため、何も開始しませんでした。"
+login_failed = "アカウントのログインを開始できませんでした（{reason}）。何も追加・変更していません。"
+name_empty = "アカウント名を指定してください。"
+name_duplicate = "同じ名前のアカウントがすでにあるか、追加中です。"
+login_params = "アカウントを追加するには --name を、再ログインするには --account を指定してください。"
+run_title = "Codex アカウント"
+run_failed = "アカウント {account} で Codex を起動しませんでした: {detail}"
+share_failed = "アカウントホームを準備できませんでした: {detail}"
+required_failed = "アカウントが共有する Codex 設定が整っていません（{reason}）。tasty codex install --codex-home '{root}' を実行し、そのアカウントで /hooks からフックを確認してから Codex を起動し直してください"

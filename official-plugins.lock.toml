@@ -4,8 +4,8 @@ schema = 1
 
 [release]
 repository = "tasty-terminal/tasty-official-plugins"
-tag = "v0.1.6"
-commit = "8c2180e0ac63e24756e1e498ad1bf8043bb6385e"
+tag = "v0.1.7"
+commit = "2a75def11441dff5a599505f1b9d2c505af6b8ad"
 tasty_rev = "a7972f360c46a019afafcc1945e7a58cd527835a"
 host_api_version = "1"
 protocol_version = "0.2.16"
@@ -15,315 +15,315 @@ epaint_patch_tree = "06bada4c7459a837904e9a5d99edb816c18d1739"
 
 [[plugin]]
 id = "com.tasty.agent-stream"
-version = "0.2.20"
+version = "0.2.22"
 bundle = false
 
   [[plugin.artifact]]
   platform = "macos-arm64"
-  file = "com.tasty.agent-stream-0.2.20-macos-arm64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.agent-stream-0.2.20-macos-arm64.tar.gz"
-  sha256 = "3e1ddcf0baf93920ecf27f86b87d377109c7b81e892d5febb12de76973e3a9bd"
+  file = "com.tasty.agent-stream-0.2.22-macos-arm64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.agent-stream-0.2.22-macos-arm64.tar.gz"
+  sha256 = "0e2e87f59da6d43bc60c2dd0b397602376c9c68c916e587f2c1d8624b1dd9bf3"
 
   [[plugin.artifact]]
   platform = "windows-x64"
-  file = "com.tasty.agent-stream-0.2.20-windows-x64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.agent-stream-0.2.20-windows-x64.tar.gz"
-  sha256 = "88c8ace848f75ac3272347b3ab55cfa492b7bb63822b57c5e273c8e740063e1b"
+  file = "com.tasty.agent-stream-0.2.22-windows-x64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.agent-stream-0.2.22-windows-x64.tar.gz"
+  sha256 = "49165eaae7d3c8555301a5f07e344043c4028984ea563e9452666e34458caa75"
 
   [[plugin.artifact]]
   platform = "windows-arm64"
-  file = "com.tasty.agent-stream-0.2.20-windows-arm64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.agent-stream-0.2.20-windows-arm64.tar.gz"
-  sha256 = "0141a23e981649d54f0d99c657f87939ea73052347f5677e86eff361d82876d1"
+  file = "com.tasty.agent-stream-0.2.22-windows-arm64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.agent-stream-0.2.22-windows-arm64.tar.gz"
+  sha256 = "7f5f0b2b5067e2d37246b4d5d3220d24e101ab067dd18bf6775c634c725fd68a"
 
   [[plugin.artifact]]
   platform = "linux-x64"
-  file = "com.tasty.agent-stream-0.2.20-linux-x64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.agent-stream-0.2.20-linux-x64.tar.gz"
-  sha256 = "796f9b85f662519c555c2de74505a75765f30345f1626388bf4d0e73605bb8fd"
+  file = "com.tasty.agent-stream-0.2.22-linux-x64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.agent-stream-0.2.22-linux-x64.tar.gz"
+  sha256 = "10ece08d921074fee8e8af11bbd20f3815ac61c42dad99d4606756a470afbaec"
 
   [[plugin.artifact]]
   platform = "linux-arm64"
-  file = "com.tasty.agent-stream-0.2.20-linux-arm64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.agent-stream-0.2.20-linux-arm64.tar.gz"
-  sha256 = "be741edc50928b99486b861d39c3a437b3727e4914e986017acc4b0bd319c90c"
+  file = "com.tasty.agent-stream-0.2.22-linux-arm64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.agent-stream-0.2.22-linux-arm64.tar.gz"
+  sha256 = "7576fd62d74a925367292d09b8a482b30fd9e6a4376c1e7bc2dba51b88ead666"
 
 [[plugin]]
 id = "com.tasty.claude"
-version = "0.3.60"
-bundle = true
-
-  [[plugin.artifact]]
-  platform = "macos-arm64"
-  file = "com.tasty.claude-0.3.60-macos-arm64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.claude-0.3.60-macos-arm64.tar.gz"
-  sha256 = "bd877b60a07a151f7bcdc28abf3ba17dbfb288d4856af631e0b681c55d5ae09d"
-
-  [[plugin.artifact]]
-  platform = "windows-x64"
-  file = "com.tasty.claude-0.3.60-windows-x64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.claude-0.3.60-windows-x64.tar.gz"
-  sha256 = "15e5e8b646b58cefbffa0d587b8cd73267c125436c4f8e0c2466be0f28d27580"
-
-  [[plugin.artifact]]
-  platform = "windows-arm64"
-  file = "com.tasty.claude-0.3.60-windows-arm64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.claude-0.3.60-windows-arm64.tar.gz"
-  sha256 = "e66a178f56fb1535b16727cec693e4d74cceb43f15eb020116cf38d51dc7fedf"
-
-  [[plugin.artifact]]
-  platform = "linux-x64"
-  file = "com.tasty.claude-0.3.60-linux-x64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.claude-0.3.60-linux-x64.tar.gz"
-  sha256 = "367e0cf2af29f7a17b8d36abfbfb73eae0a2c2b5440dc363b4de7a061b4b81c1"
-
-  [[plugin.artifact]]
-  platform = "linux-arm64"
-  file = "com.tasty.claude-0.3.60-linux-arm64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.claude-0.3.60-linux-arm64.tar.gz"
-  sha256 = "d8d10c56c4528474e57ddf3a763aab48a7c8b6533cd300f4b28bda7c218178be"
-
-[[plugin]]
-id = "com.tasty.clipboard-viewer"
-version = "0.2.20"
-bundle = true
-
-  [[plugin.artifact]]
-  platform = "macos-arm64"
-  file = "com.tasty.clipboard-viewer-0.2.20-macos-arm64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.clipboard-viewer-0.2.20-macos-arm64.tar.gz"
-  sha256 = "9840bbb2619f4470c76873720d11e72dc3b6dcf4e17c80b73e26a04f112b2724"
-
-  [[plugin.artifact]]
-  platform = "windows-x64"
-  file = "com.tasty.clipboard-viewer-0.2.20-windows-x64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.clipboard-viewer-0.2.20-windows-x64.tar.gz"
-  sha256 = "f5f9fa3c763eb9f4bc753a053998e3992ced7bda1f76dfcc0fb08767f315c638"
-
-  [[plugin.artifact]]
-  platform = "windows-arm64"
-  file = "com.tasty.clipboard-viewer-0.2.20-windows-arm64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.clipboard-viewer-0.2.20-windows-arm64.tar.gz"
-  sha256 = "119273099ffeb19d30c83961d8fcd181c76b7d400319aedbda3e9a9aa8ac204a"
-
-  [[plugin.artifact]]
-  platform = "linux-x64"
-  file = "com.tasty.clipboard-viewer-0.2.20-linux-x64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.clipboard-viewer-0.2.20-linux-x64.tar.gz"
-  sha256 = "9afaef0ecd1685de0e1a89dc6675f273a7754bca2938fffe230e716cd7a8e0f8"
-
-  [[plugin.artifact]]
-  platform = "linux-arm64"
-  file = "com.tasty.clipboard-viewer-0.2.20-linux-arm64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.clipboard-viewer-0.2.20-linux-arm64.tar.gz"
-  sha256 = "8150a268751c6afb35bd1f8fd80a9dd85bce93002a4ccac501d1cc97032980bc"
-
-[[plugin]]
-id = "com.tasty.codex"
 version = "0.3.67"
 bundle = true
 
   [[plugin.artifact]]
   platform = "macos-arm64"
-  file = "com.tasty.codex-0.3.67-macos-arm64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.codex-0.3.67-macos-arm64.tar.gz"
-  sha256 = "74b06e03f5af7ee2b7ef84548925a901093690a1c50f572956d3e74af3b0e550"
+  file = "com.tasty.claude-0.3.67-macos-arm64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.claude-0.3.67-macos-arm64.tar.gz"
+  sha256 = "ead963343e3bf09e7d9f3e4c805bfb0a114915e2a3cb31bf4a059f74a424b6b8"
 
   [[plugin.artifact]]
   platform = "windows-x64"
-  file = "com.tasty.codex-0.3.67-windows-x64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.codex-0.3.67-windows-x64.tar.gz"
-  sha256 = "ef9288b14c3619b75de3612956c72cfbfb88ec4dcae8fa663a0e727d3a9b79ee"
+  file = "com.tasty.claude-0.3.67-windows-x64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.claude-0.3.67-windows-x64.tar.gz"
+  sha256 = "4de37285298065a26433c708daa729baf6d993d5ca91a2d4e5e12359ebf97614"
 
   [[plugin.artifact]]
   platform = "windows-arm64"
-  file = "com.tasty.codex-0.3.67-windows-arm64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.codex-0.3.67-windows-arm64.tar.gz"
-  sha256 = "f7b857c7b037a35bcedcbf59efb06a66029e2018318517dcb948939df7a04172"
+  file = "com.tasty.claude-0.3.67-windows-arm64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.claude-0.3.67-windows-arm64.tar.gz"
+  sha256 = "a386df631baeecb0ca1944dfc088882ee7e52c6afc4b6b20b9e377dfaae8e1e5"
 
   [[plugin.artifact]]
   platform = "linux-x64"
-  file = "com.tasty.codex-0.3.67-linux-x64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.codex-0.3.67-linux-x64.tar.gz"
-  sha256 = "dfef46ed476bdee792e2c8996b280228200c85ba593f77155eeaa6779efcb247"
+  file = "com.tasty.claude-0.3.67-linux-x64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.claude-0.3.67-linux-x64.tar.gz"
+  sha256 = "c0a1d741c51c2c51741fc2a929f9da988e7022ae0acdde27046dc5fa0f0c6232"
 
   [[plugin.artifact]]
   platform = "linux-arm64"
-  file = "com.tasty.codex-0.3.67-linux-arm64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.codex-0.3.67-linux-arm64.tar.gz"
-  sha256 = "f1caa68a2306d5508b19217b7fc1c4ace0a090a57051a6ddfafeb0f7480e45c7"
+  file = "com.tasty.claude-0.3.67-linux-arm64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.claude-0.3.67-linux-arm64.tar.gz"
+  sha256 = "d30f7578c468f7357372a9accf35283dd5bc1736dce47515d4e4e69af167edc6"
 
 [[plugin]]
-id = "com.tasty.git-viewer"
-version = "0.2.31"
-bundle = true
-
-  [[plugin.artifact]]
-  platform = "macos-arm64"
-  file = "com.tasty.git-viewer-0.2.31-macos-arm64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.git-viewer-0.2.31-macos-arm64.tar.gz"
-  sha256 = "13b6c7ccdc3efeb219fb3fc0ecda4e31249def7f2b5bf4285d452b9da112f099"
-
-  [[plugin.artifact]]
-  platform = "windows-x64"
-  file = "com.tasty.git-viewer-0.2.31-windows-x64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.git-viewer-0.2.31-windows-x64.tar.gz"
-  sha256 = "a3bb65db7c935a8e2c48be02dcb6ee14cc337b4081a4c30a9ecf74e49667edad"
-
-  [[plugin.artifact]]
-  platform = "windows-arm64"
-  file = "com.tasty.git-viewer-0.2.31-windows-arm64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.git-viewer-0.2.31-windows-arm64.tar.gz"
-  sha256 = "e365bc4cdbbbff52bccc46614916790b0e78db517c142e4aee927b358ca519be"
-
-  [[plugin.artifact]]
-  platform = "linux-x64"
-  file = "com.tasty.git-viewer-0.2.31-linux-x64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.git-viewer-0.2.31-linux-x64.tar.gz"
-  sha256 = "4127907ecaa0ee0a511f359d0d38fd1694d492d6a4281355d465d882bc1333a3"
-
-  [[plugin.artifact]]
-  platform = "linux-arm64"
-  file = "com.tasty.git-viewer-0.2.31-linux-arm64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.git-viewer-0.2.31-linux-arm64.tar.gz"
-  sha256 = "0a71407135929a96086900043366febfff65f518abb9c16c2a03c4e9af4f2f8b"
-
-[[plugin]]
-id = "com.tasty.html"
+id = "com.tasty.clipboard-viewer"
 version = "0.2.22"
 bundle = true
 
   [[plugin.artifact]]
   platform = "macos-arm64"
-  file = "com.tasty.html-0.2.22-macos-arm64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.html-0.2.22-macos-arm64.tar.gz"
-  sha256 = "75b392e33bac19b6057c192945f727b602b9f38f65c2c1a606fb09a5785b750d"
+  file = "com.tasty.clipboard-viewer-0.2.22-macos-arm64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.clipboard-viewer-0.2.22-macos-arm64.tar.gz"
+  sha256 = "a348bef7c4d64b7d8a7e719d2ff1aeacd9b1d4b6f5088f503a255d942c6ec07b"
 
   [[plugin.artifact]]
   platform = "windows-x64"
-  file = "com.tasty.html-0.2.22-windows-x64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.html-0.2.22-windows-x64.tar.gz"
-  sha256 = "da25c8cfcc69dbcd45eb29fa690196d9fa9acb7d56ba954b57a7f8a3e9bda8cb"
+  file = "com.tasty.clipboard-viewer-0.2.22-windows-x64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.clipboard-viewer-0.2.22-windows-x64.tar.gz"
+  sha256 = "0dc2fc5db53842f787196d5edee8a671843c962c865d0015071aa5980d55f5b1"
 
   [[plugin.artifact]]
   platform = "windows-arm64"
-  file = "com.tasty.html-0.2.22-windows-arm64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.html-0.2.22-windows-arm64.tar.gz"
-  sha256 = "f62ffab15abf1438e86a8d740f2cb84ba07197ed3c8973279890f07fbcbd24b5"
+  file = "com.tasty.clipboard-viewer-0.2.22-windows-arm64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.clipboard-viewer-0.2.22-windows-arm64.tar.gz"
+  sha256 = "e2b0fa0a7ea5cee822e68fbd1677e1af9a655ae374dcffeca3b1b1ec0bfb20d5"
 
   [[plugin.artifact]]
   platform = "linux-x64"
-  file = "com.tasty.html-0.2.22-linux-x64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.html-0.2.22-linux-x64.tar.gz"
-  sha256 = "75d3928e6cf2be0780db9a016082bb3ec06c92ed3ee252fa8dc19988c89ce25f"
+  file = "com.tasty.clipboard-viewer-0.2.22-linux-x64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.clipboard-viewer-0.2.22-linux-x64.tar.gz"
+  sha256 = "2994583e058794ba96bd4d0340fa76565bd1edf3935b726e6d1341284a24df6a"
 
   [[plugin.artifact]]
   platform = "linux-arm64"
-  file = "com.tasty.html-0.2.22-linux-arm64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.html-0.2.22-linux-arm64.tar.gz"
-  sha256 = "54e9280cd9a2c33419ad44107e03a14dee942d25ca9c5f1eafff70a9ec7848cf"
+  file = "com.tasty.clipboard-viewer-0.2.22-linux-arm64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.clipboard-viewer-0.2.22-linux-arm64.tar.gz"
+  sha256 = "ebca4802211783c1fdd65952ea19a9b8f0d1eb41ce55e37444feec8ee38782af"
 
 [[plugin]]
-id = "com.tasty.image"
+id = "com.tasty.codex"
+version = "0.3.77"
+bundle = true
+
+  [[plugin.artifact]]
+  platform = "macos-arm64"
+  file = "com.tasty.codex-0.3.77-macos-arm64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.codex-0.3.77-macos-arm64.tar.gz"
+  sha256 = "a3b2f357b2d31731a4b5aeba574068398532effc5f77001ec66a2de22950aeb7"
+
+  [[plugin.artifact]]
+  platform = "windows-x64"
+  file = "com.tasty.codex-0.3.77-windows-x64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.codex-0.3.77-windows-x64.tar.gz"
+  sha256 = "fe459771927cdd1b26688aadaab20ceb716d6da552e82f17dccb0fceb028a74e"
+
+  [[plugin.artifact]]
+  platform = "windows-arm64"
+  file = "com.tasty.codex-0.3.77-windows-arm64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.codex-0.3.77-windows-arm64.tar.gz"
+  sha256 = "fe3b8462c8c959c6f30d7ee51a2354bd8151614c8c5ad5bf3014e116aabd906e"
+
+  [[plugin.artifact]]
+  platform = "linux-x64"
+  file = "com.tasty.codex-0.3.77-linux-x64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.codex-0.3.77-linux-x64.tar.gz"
+  sha256 = "22446c78f196439ae34e0c885d76cac83f23caa9005320136e1a555f0244d7d9"
+
+  [[plugin.artifact]]
+  platform = "linux-arm64"
+  file = "com.tasty.codex-0.3.77-linux-arm64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.codex-0.3.77-linux-arm64.tar.gz"
+  sha256 = "1e03ba9a328fd32ee50822e404198e570baab62d7893978b9b5d1558f62161fd"
+
+[[plugin]]
+id = "com.tasty.git-viewer"
+version = "0.2.33"
+bundle = true
+
+  [[plugin.artifact]]
+  platform = "macos-arm64"
+  file = "com.tasty.git-viewer-0.2.33-macos-arm64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.git-viewer-0.2.33-macos-arm64.tar.gz"
+  sha256 = "75e3dc939e9f5d65adb39a80728425d94b50ff9050f19ea9dbf60f088cd53658"
+
+  [[plugin.artifact]]
+  platform = "windows-x64"
+  file = "com.tasty.git-viewer-0.2.33-windows-x64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.git-viewer-0.2.33-windows-x64.tar.gz"
+  sha256 = "d7d76627791b3fee38d948bbf0a531df28bac9c27d9ce8bf45cbc69075b836fe"
+
+  [[plugin.artifact]]
+  platform = "windows-arm64"
+  file = "com.tasty.git-viewer-0.2.33-windows-arm64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.git-viewer-0.2.33-windows-arm64.tar.gz"
+  sha256 = "505cbf3cc99fff5f6ac6c835696e21fb0b446df3b5a21507183f606e2744178c"
+
+  [[plugin.artifact]]
+  platform = "linux-x64"
+  file = "com.tasty.git-viewer-0.2.33-linux-x64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.git-viewer-0.2.33-linux-x64.tar.gz"
+  sha256 = "f4dafbb2580a6fb92fc244bede1e71607783fba5d937f9f1628efda8253f2ee4"
+
+  [[plugin.artifact]]
+  platform = "linux-arm64"
+  file = "com.tasty.git-viewer-0.2.33-linux-arm64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.git-viewer-0.2.33-linux-arm64.tar.gz"
+  sha256 = "77c3a6759d642dff48f3bae3efdf81dcb812b545420f08503dd4a11ca2115ec5"
+
+[[plugin]]
+id = "com.tasty.html"
 version = "0.2.24"
 bundle = true
 
   [[plugin.artifact]]
   platform = "macos-arm64"
-  file = "com.tasty.image-0.2.24-macos-arm64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.image-0.2.24-macos-arm64.tar.gz"
-  sha256 = "a5264f8249ca529efdc6fc2704f4c6b6ce300c8facf9eb306347d426a52f4075"
+  file = "com.tasty.html-0.2.24-macos-arm64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.html-0.2.24-macos-arm64.tar.gz"
+  sha256 = "173b03f744c2823a6552a6d2afb2b51004587002b14c7f358f7eade9f0e2e988"
 
   [[plugin.artifact]]
   platform = "windows-x64"
-  file = "com.tasty.image-0.2.24-windows-x64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.image-0.2.24-windows-x64.tar.gz"
-  sha256 = "abb91f9e28c8280fd1a96769a5f4d71b3bad5a7337f68bd1f15d226a9f9ab84b"
+  file = "com.tasty.html-0.2.24-windows-x64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.html-0.2.24-windows-x64.tar.gz"
+  sha256 = "521dfe59198813550d8ca646bc77aae2adb8566a096f8c39c5bdd21543293674"
 
   [[plugin.artifact]]
   platform = "windows-arm64"
-  file = "com.tasty.image-0.2.24-windows-arm64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.image-0.2.24-windows-arm64.tar.gz"
-  sha256 = "704c4d3fffae267daa85f7f3613f1ed2083f12a319251c79a138328527fb06d4"
+  file = "com.tasty.html-0.2.24-windows-arm64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.html-0.2.24-windows-arm64.tar.gz"
+  sha256 = "082ed95db1d3bd598ed65f368586acc1c6e8a9a1aaa3cdeecc83040552809f2e"
 
   [[plugin.artifact]]
   platform = "linux-x64"
-  file = "com.tasty.image-0.2.24-linux-x64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.image-0.2.24-linux-x64.tar.gz"
-  sha256 = "f5629f4c66746cd6c882ed77201cf87ec76691648fb0e136d8bd583c6c2431d1"
+  file = "com.tasty.html-0.2.24-linux-x64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.html-0.2.24-linux-x64.tar.gz"
+  sha256 = "008d76046b6dfee8e60d314b52e553a1010eeb06a71680239c5c4154b8e9c824"
 
   [[plugin.artifact]]
   platform = "linux-arm64"
-  file = "com.tasty.image-0.2.24-linux-arm64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.image-0.2.24-linux-arm64.tar.gz"
-  sha256 = "8ccf73e9dc7f6796c3b14ddf8164307394f093c99992e49a061654b4a0f9c620"
+  file = "com.tasty.html-0.2.24-linux-arm64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.html-0.2.24-linux-arm64.tar.gz"
+  sha256 = "5740474efcd4d61f75d634cd03c684fe5626cea138b17ce9ebd4b6424bc3d528"
 
 [[plugin]]
-id = "com.tasty.markdown"
-version = "0.2.28"
+id = "com.tasty.image"
+version = "0.2.27"
 bundle = true
 
   [[plugin.artifact]]
   platform = "macos-arm64"
-  file = "com.tasty.markdown-0.2.28-macos-arm64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.markdown-0.2.28-macos-arm64.tar.gz"
-  sha256 = "f3fb0e0828545339f35d00f266e43844b69ed9c4c416728b40d95ed5055b0cbc"
+  file = "com.tasty.image-0.2.27-macos-arm64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.image-0.2.27-macos-arm64.tar.gz"
+  sha256 = "0a237bfe6ead387980b0268a8e374eccc032e9d1c7e4d80002df7c3b35e591e6"
 
   [[plugin.artifact]]
   platform = "windows-x64"
-  file = "com.tasty.markdown-0.2.28-windows-x64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.markdown-0.2.28-windows-x64.tar.gz"
-  sha256 = "0b0664598d55d5f7560dacb5120fe7c2d3ab6d311b7742652674c94c20711c1c"
+  file = "com.tasty.image-0.2.27-windows-x64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.image-0.2.27-windows-x64.tar.gz"
+  sha256 = "42068e860fbf7cb9f0c18a919b2adcbf735e4be1220dc5ea75508c017b4329c5"
 
   [[plugin.artifact]]
   platform = "windows-arm64"
-  file = "com.tasty.markdown-0.2.28-windows-arm64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.markdown-0.2.28-windows-arm64.tar.gz"
-  sha256 = "96524316cabae13d86c43cf60f27e889d4421a32395c19f96e8ef4cf6a5f78c4"
+  file = "com.tasty.image-0.2.27-windows-arm64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.image-0.2.27-windows-arm64.tar.gz"
+  sha256 = "c342c7aa712db561f5f3cd12af13ecc5dad3224ecd77717f93cef62662bcf39a"
 
   [[plugin.artifact]]
   platform = "linux-x64"
-  file = "com.tasty.markdown-0.2.28-linux-x64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.markdown-0.2.28-linux-x64.tar.gz"
-  sha256 = "4599072c3c78f99e1a5bd3361b53c8ca0f9e6794461d8d4f5a531a31436e4b43"
+  file = "com.tasty.image-0.2.27-linux-x64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.image-0.2.27-linux-x64.tar.gz"
+  sha256 = "16891b86fdb36585c9950d55bc9719a26bde3f4dc836575101ea913b559266c2"
 
   [[plugin.artifact]]
   platform = "linux-arm64"
-  file = "com.tasty.markdown-0.2.28-linux-arm64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.markdown-0.2.28-linux-arm64.tar.gz"
-  sha256 = "b0d0ba34a8173daceda3b13218fb1a15dfc55bc369598172f466194c03554572"
+  file = "com.tasty.image-0.2.27-linux-arm64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.image-0.2.27-linux-arm64.tar.gz"
+  sha256 = "668656fe7a3a3bdb2ff34b57b73421fb26bb71d49b95c1b98fc2f6db96414bcb"
+
+[[plugin]]
+id = "com.tasty.markdown"
+version = "0.2.30"
+bundle = true
+
+  [[plugin.artifact]]
+  platform = "macos-arm64"
+  file = "com.tasty.markdown-0.2.30-macos-arm64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.markdown-0.2.30-macos-arm64.tar.gz"
+  sha256 = "54fb39600bc093c8f04ef1ed4ca7e2f39f2f0e17a7b276c049d24a054b82d74d"
+
+  [[plugin.artifact]]
+  platform = "windows-x64"
+  file = "com.tasty.markdown-0.2.30-windows-x64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.markdown-0.2.30-windows-x64.tar.gz"
+  sha256 = "f3e9c238b36fee6f05fa65f2622f53c41407314c13ca0da8bd07bbd0dbf55d12"
+
+  [[plugin.artifact]]
+  platform = "windows-arm64"
+  file = "com.tasty.markdown-0.2.30-windows-arm64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.markdown-0.2.30-windows-arm64.tar.gz"
+  sha256 = "de5446feed3a3f5ac20091dbc834535e1b97a1b55e53da75966c2e6ef2c5c511"
+
+  [[plugin.artifact]]
+  platform = "linux-x64"
+  file = "com.tasty.markdown-0.2.30-linux-x64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.markdown-0.2.30-linux-x64.tar.gz"
+  sha256 = "863ef02257b4676a1a217a27da992ea2987c21f991501f2cf03bb396d49414cf"
+
+  [[plugin.artifact]]
+  platform = "linux-arm64"
+  file = "com.tasty.markdown-0.2.30-linux-arm64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.markdown-0.2.30-linux-arm64.tar.gz"
+  sha256 = "72745ba07df3a75a0e55ce8f885ecc25e7eb9faf3ba0843dd28a1442f83818b7"
 
 [[plugin]]
 id = "com.tasty.pi"
-version = "0.1.50"
+version = "0.1.52"
 bundle = false
 
   [[plugin.artifact]]
   platform = "macos-arm64"
-  file = "com.tasty.pi-0.1.50-macos-arm64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.pi-0.1.50-macos-arm64.tar.gz"
-  sha256 = "43af0c1bf7b8c6f0145eab255b0806b20871f00804ef2342391465244a048907"
+  file = "com.tasty.pi-0.1.52-macos-arm64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.pi-0.1.52-macos-arm64.tar.gz"
+  sha256 = "77760baa48ab2a63736b12c3869960b1740611d28b3a3f149624477d37d8919c"
 
   [[plugin.artifact]]
   platform = "windows-x64"
-  file = "com.tasty.pi-0.1.50-windows-x64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.pi-0.1.50-windows-x64.tar.gz"
-  sha256 = "4a02d76345a095fc8ae0400d460f45ecae22379a92cbbc6f6d3c76da4d71a752"
+  file = "com.tasty.pi-0.1.52-windows-x64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.pi-0.1.52-windows-x64.tar.gz"
+  sha256 = "5b3fb98bc186612352dd9aebe92d3da695fb2428a7090f3f682fad602f79b7ee"
 
   [[plugin.artifact]]
   platform = "windows-arm64"
-  file = "com.tasty.pi-0.1.50-windows-arm64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.pi-0.1.50-windows-arm64.tar.gz"
-  sha256 = "5f58bef323e8981f69db6e59f1a9c49114763990b7487cc8335fa3cd8359ff64"
+  file = "com.tasty.pi-0.1.52-windows-arm64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.pi-0.1.52-windows-arm64.tar.gz"
+  sha256 = "2e0c66304d8fb5caa3a68a2aced5d3662ceea334091098e238b69ac2239ab9fb"
 
   [[plugin.artifact]]
   platform = "linux-x64"
-  file = "com.tasty.pi-0.1.50-linux-x64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.pi-0.1.50-linux-x64.tar.gz"
-  sha256 = "8e85ca3c14401e1abce204d061a6c34d9ebc34c8e2c0f0a235160708446971b7"
+  file = "com.tasty.pi-0.1.52-linux-x64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.pi-0.1.52-linux-x64.tar.gz"
+  sha256 = "6ce94d44e35f7f0f57be70dea49039acf1d43e99c93c6f61a856f5bab34c93d9"
 
   [[plugin.artifact]]
   platform = "linux-arm64"
-  file = "com.tasty.pi-0.1.50-linux-arm64.tar.gz"
-  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.6/com.tasty.pi-0.1.50-linux-arm64.tar.gz"
-  sha256 = "f472057ed674aebdea9f3cd163e9a61096f1f05bff064cb4dc158ffe6b1949cc"
+  file = "com.tasty.pi-0.1.52-linux-arm64.tar.gz"
+  url = "https://github.com/tasty-terminal/tasty-official-plugins/releases/download/v0.1.7/com.tasty.pi-0.1.52-linux-arm64.tar.gz"
+  sha256 = "d9d9109edd003bbe98212e1516cc7894ff6861db8e596c886d4b0b366049e2ae"

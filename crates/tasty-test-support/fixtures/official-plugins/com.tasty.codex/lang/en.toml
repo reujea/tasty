@@ -44,6 +44,9 @@ missing = "Missing required '{key}' parameter"
 missing_target_surface = "Missing required 'surface' (or 'surface_id') parameter"
 not_a_number = "Invalid '{key}' value: {raw}. Use an unsigned integer that fits in 32 bits. Larger values are rejected to avoid selecting a different target."
 surface_conflict = "'surface' and 'surface_id' select different targets (surface={surface}, surface_id={surface_id}). Specify one field, or use the same value in both."
+parent_external_invalid = "'parent_external' must be a key that starts with 'run:' or 'task:'"
+parent_conflict = "Pass either 'surface' or 'parent_external', not both."
+parent_external_remote = "'parent_external' cannot be used when the target workspace or pane belongs to an attached Tasty."
 invalid_choice = "invalid '{flag}' value '{value}' (expected one of: {valid})"
 full_auto_conflict = "'full_auto' cannot be combined with 'approval'/'sandbox' — it already bypasses both"
 invalid_setting = "{key} is set to {value}, which codex-cli does not accept (expected one of: {valid}). Change the setting or pass {flag}."
@@ -88,6 +91,8 @@ missing_child_surface_id = "host terminal.spawn response is missing 'child_surfa
 
 [codex.respawn]
 missing_child_surface_id = "host terminal.respawn response is missing 'child_surface_id': {resp}"
+no_child = "No child with index {child} was found under this parent, so nothing was restarted"
+child_changed = "The child at that index changed while it was being restarted (looked up surface {expected}, restarted surface {actual}); Codex was not started"
 
 [codex.install]
 read_failed = "Cannot read Codex configuration: {detail}"
@@ -161,6 +166,9 @@ help = "Sandbox mode (read-only|workspace-write|danger-full-access). Overrides t
 [codex.cli.arg.launch_args.full_auto]
 help = "Bypass approvals and sandbox entirely (--dangerously-bypass-approvals-and-sandbox). Cannot be combined with --approval/--sandbox"
 
+[codex.cli.arg.launch_args.account]
+help = "Codex account id for this session, or system for the Codex home of the shell. Defaults to the default account"
+
 [codex.cli.arg.parent_args.surface]
 help = "Child Codex surface ID to look up the parent of (defaults to caller's TASTY_SURFACE_ID)"
 
@@ -205,6 +213,9 @@ help = "Sandbox mode (read-only|workspace-write|danger-full-access). Overrides t
 
 [codex.cli.arg.spawn_args.full_auto]
 help = "Bypass approvals and sandbox entirely (--dangerously-bypass-approvals-and-sandbox). Cannot be combined with --approval/--sandbox"
+
+[codex.cli.arg.spawn_args.account]
+help = "Codex account id for this child, or system for the Codex home of the shell. Defaults to the default account"
 
 [codex.cli.arg.children_args.surface]
 help = "Parent surface ID (defaults to caller's TASTY_SURFACE_ID; without it, the only parent when exactly one exists)"
@@ -353,6 +364,21 @@ help = "Thread UUID the helper resumes"
 [codex.cli.arg.session_open_args.tui_args]
 help = "JSON array of policy and model arguments passed to the TUI"
 
+[codex.cli.arg.session_open_args.account]
+help = "Account id or system from the helper line; without it the session runs with the Codex home of the shell"
+
+[codex.cli.arg.session_open_args.account_default]
+help = "The run was wrapped by the shell integration function; it opens with the default account"
+
+[codex.cli.arg.session_open_args.system_home]
+help = "Absolute Codex home the helper resolved from its environment, recorded for system sessions"
+
+[codex.cli.arg.session_open_args.helper_pid]
+help = "Process ID of the helper that opens the session, checked when another session asks for its conversation"
+
+[codex.cli.arg.session_open_args.helper_start]
+help = "Start time of the helper process, so a reused process ID is not taken for it"
+
 [codex.cli.arg.hook_args.gen]
 help = "Session generation set by the Tasty session helper. Hooks without the current generation are ignored."
 
@@ -369,6 +395,7 @@ help = "Turn ID. Auto-populated from stdin JSON 'turn_id'. Used so that one turn
 no_data_dir = "The plugin data directory is not available, so Codex sessions and returned results cannot be stored"
 
 [codex.session]
+thread_busy = "Conversation {thread} is running in another Codex session (surface {surface}). Close it there first."
 bad_args = "tasty codex session: invalid arguments: {detail}"
 not_in_tasty = "tasty codex session must run in a Tasty terminal ({detail} is not set)"
 open_failed = "tasty codex session: could not register the session with Tasty: {detail}"
@@ -418,3 +445,73 @@ conflict = "auto_bypass is on while {keys} is set. The bypass already turns off 
 rejected = "the codex found from the plugin process ({path}) rejected it: {line}. A terminal whose PATH finds another codex may differ."
 accepted = "accepted by the codex found from the plugin process ({path}). A terminal whose PATH finds another codex may differ."
 unchecked = "could not check with the installed codex: {reason}"
+
+[codex.cli.sub.account-list]
+description = "List Codex accounts: the default account, each account's status, whether its home shares the Tasty hook configuration, and whether the hooks were reviewed for that account"
+
+[codex.cli.sub.account-add]
+description = "Add a Codex account: runs the official codex login in a new account home and returns a job id. The account appears in account-list only after the login succeeds"
+
+[codex.cli.sub.account-reauth]
+description = "Sign in to a Codex account again. Its credentials change only when the new login succeeds; returns a job id"
+
+[codex.cli.sub.account-login-status]
+description = "Show the state of an account login job: signing_in, cancelled, failed or done"
+
+[codex.cli.sub.account-login-cancel]
+description = "Cancel an account login job. The login process ends and nothing is added or changed"
+
+[codex.cli.sub.account-default]
+description = "Set the default Codex account for new sessions (an account id, or system for the Codex home of the shell)"
+
+[codex.cli.sub.account-delete]
+description = "Delete a Codex account and its credentials. The default account cannot be deleted; shared skills, settings and conversations stay"
+
+[codex.cli.sub.account-resume-targets]
+description = "Show the account of the Codex session in a surface and the accounts it can be resumed with (system and every added account)"
+
+[codex.cli.sub.account-resume]
+description = "Resume the conversation of a Codex surface with another account: restarts Codex like reboot and opens the same conversation with the chosen account"
+
+[codex.cli.arg.account_resume_targets_args.surface]
+help = "Codex surface ID (defaults to caller's TASTY_SURFACE_ID)"
+
+[codex.cli.arg.account_resume_args.surface]
+help = "Codex surface ID (defaults to caller's TASTY_SURFACE_ID)"
+
+[codex.cli.arg.account_resume_args.account]
+help = "Account id to resume with, or system for the Codex home of the shell"
+
+[codex.cli.arg.account_resume_args.delay]
+help = "Seconds to wait before stopping Codex (default: 5)"
+
+[codex.cli.arg.account_add_args.name]
+help = "Display name of the new account"
+
+[codex.cli.arg.account_reauth_args.account]
+help = "Account id to sign in again"
+
+[codex.cli.arg.account_job_args.job]
+help = "Login job id returned by account-add or account-reauth"
+
+[codex.cli.arg.account_select_args.account]
+help = "Account id, or system for the Codex home of the shell"
+
+[codex.accounts]
+missing = "No Codex account has that id. List them with tasty codex account-list."
+bad_account = "Give an account id from tasty codex account-list, or system."
+store_failed = "The Codex account store could not be read or written: {detail}"
+system_not_deletable = "system is the Codex home of the shell, not an account, and cannot be deleted."
+default_blocked = "The default account cannot be deleted. Choose another default first with tasty codex account-default."
+delete_unknown = "It is not known whether the account was removed from the list. Its home was kept: {path}. Run tasty codex account-list to check."
+no_job = "No login job has that id in this plugin process."
+no_share_root = "The Codex home to share with accounts could not be found ({detail}). Set CODEX_HOME or HOME for Tasty."
+store_unsupported = "Accounts support only credentials stored in files. The Codex settings or an administrator setting choose another store (cli_auth_credentials_store), so nothing was started."
+login_failed = "The account login could not start ({reason}). Nothing was added or changed."
+name_empty = "Give the account a name."
+name_duplicate = "An account with that name already exists or is being added."
+login_params = "Give --name to add an account or --account to sign in to one again."
+run_title = "Codex account"
+run_failed = "Codex did not start with account {account}: {detail}"
+share_failed = "the account home could not be prepared: {detail}"
+required_failed = "the shared Codex configuration is not ready for accounts ({reason}). Run tasty codex install --codex-home '{root}', review the hooks with /hooks in that account, then start Codex again"

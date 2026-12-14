@@ -865,10 +865,19 @@ fn bundled_codex_plugin_manifest_validates() {
     assert_eq!(ctx.id_env, "CODEX_THREAD_ID");
     assert_eq!(ctx.id_format, crate::CallerIdFormat::Uuid);
     assert_eq!(ctx.id_field, "thread_id");
-    assert_eq!(ctx.path_env.len(), 1);
+    // 계정별 home 을 가리려고 CODEX_HOME 과 사용자 홈 두 가지를 함께 받는다.
+    let paths: Vec<_> = ctx
+        .path_env
+        .iter()
+        .map(|p| (p.env.as_str(), p.field.as_str()))
+        .collect();
     assert_eq!(
-        (ctx.path_env[0].env.as_str(), ctx.path_env[0].field.as_str()),
-        ("CODEX_HOME", "codex_home")
+        paths,
+        [
+            ("CODEX_HOME", "codex_home"),
+            ("HOME", "home"),
+            ("USERPROFILE", "userprofile")
+        ]
     );
     assert_eq!(ctx.executable.as_deref(), Some("codex"));
     assert!(ctx.suppress_env_surface);
