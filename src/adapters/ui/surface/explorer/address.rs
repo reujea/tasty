@@ -77,8 +77,7 @@ pub fn resolve(
 }
 
 /// 로컬 입력을 절대 경로로 확정한다. 파일시스템은 보지 않는다.
-/// `~`·`~/…`는 홈, 상대 경로는 `current` 기준이다. 드라이브만 있는 Windows 입력(`C:`, `C:dir`)은
-/// 프로세스의 드라이브별 현재 폴더가 아니라 그 드라이브의 루트 기준으로 본다.
+/// `~`·`~/…`는 홈, 상대 경로는 `current` 기준이다. Windows의 다른 드라이브는 시작할 때 고정한 폴더를 쓴다.
 /// `.`과 `..`는 글자 그대로 정리한다. 링크를 풀지 않으므로 링크 폴더 안의 `..`는 링크의 부모다.
 fn local_path(
     input: &str,
@@ -88,19 +87,17 @@ fn local_path(
     let raw = if let Some(rest) = home_relative(input) {
         home.ok_or(AddressRejection::NoHome)?.join(rest)
     } else {
-        let path = PathBuf::from(input);
-        let mut parts = path.components();
-        match (parts.next(), parts.next()) {
-            (Some(Component::Prefix(prefix)), second) if second != Some(Component::RootDir) => {
-                let mut rooted = PathBuf::from(prefix.as_os_str());
-                rooted.push(std::path::MAIN_SEPARATOR_STR);
-                rooted.extend(second);
-                rooted.extend(parts);
-                rooted
-            }
-            _ if path.is_absolute() || path.has_root() => path,
-            _ => current.join(path),
+        #[cfg(windows)]
+        {
+            tasty_utils::path_resolve::resolve_path_against(input, current).map_err(|error| {
+                AddressRejection::Unreadable {
+                    path: input.into(),
+                    reason: error.to_string(),
+                }
+            })?
         }
+        #[cfg(not(windows))]
+        current.join(input)
     };
     Ok(normalize(&raw))
 }
@@ -242,9 +239,23 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn windows_drive_and_unc_inputs_are_rooted() {
-        assert_eq!(local(r"C:", r"D:\work"), Ok(r"C:\".into()));
-        assert_eq!(local(r"C:dir", r"D:\work"), Ok(r"C:\dir".into()));
+    fn windows_addresses_use_the_current_folder_and_the_fixed_drive_table() {
+        use tasty_utils::path_resolve::{
+            DriveDirs, pop_drive_dirs_override, push_drive_dirs_override,
+        };
+        let drives = DriveDirs::from_pairs(&[('C', r"C:\saved")]).with_unknown('Z', "unknown");
+        push_drive_dirs_override(drives);
+        let other = local(r"C:dir", r"D:\work");
+        let same = local(r"C:dir", r"C:\work");
+        let bare = local("C:", r"D:\work");
+        let missing = local("Z:dir", r"D:\work");
+        pop_drive_dirs_override();
+        assert_eq!(other, Ok(r"C:\saved\dir".into()));
+        assert_eq!(same, Ok(r"C:\work\dir".into()));
+        assert_eq!(bare, Ok(r"C:\saved".into()));
+        assert!(matches!(missing, Err(AddressRejection::Unreadable { .. })));
+        assert_eq!(local(r"\dir", r"D:\work"), Ok(r"D:\dir".into()));
+        assert_eq!(local("/c/dir", r"D:\work"), Ok(r"C:\dir".into()));
         assert_eq!(local(r"C:\dir\..\x", r"D:\work"), Ok(r"C:\x".into()));
         assert_eq!(
             local(r"\\server\share\dir", r"D:\work"),
