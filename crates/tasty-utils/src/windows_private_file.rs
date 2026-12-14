@@ -98,7 +98,9 @@ struct Descriptor(Vec<u64>);
 impl Descriptor {
     fn of(file: &File) -> io::Result<Self> {
         let handle = file.as_raw_handle();
-        let flags = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+        let flags = OWNER_SECURITY_INFORMATION
+            | DACL_SECURITY_INFORMATION
+            | windows_sys::Win32::Security::GROUP_SECURITY_INFORMATION;
         let mut length = 0;
         // SAFETY: the borrow keeps the handle live for this call; a null buffer of length 0 asks
         // for the required capacity, which the call stores in length.
@@ -385,6 +387,68 @@ fn private_dacl(sid: &Sid) -> io::Result<Vec<u32>> {
         return Err(io::Error::last_os_error());
     }
     Ok(buf)
+}
+
+/// Check both kinds of creation against the directory ACL. The eventual write must still
+/// handle sharing, read-only media, network errors and changes to the ACL.
+pub fn can_create_children(path: &Path) -> io::Result<bool> {
+    use windows_sys::Win32::{
+        Security::{
+            AccessCheck, DuplicateToken, GENERIC_MAPPING, PRIVILEGE_SET, SecurityImpersonation,
+            TOKEN_DUPLICATE,
+        },
+        Storage::FileSystem::{
+            FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ,
+            FILE_GENERIC_WRITE,
+        },
+    };
+    let file = OpenOptions::new()
+        .access_mode(READ_CONTROL)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    let descriptor = Descriptor::of(&file)?;
+    let mut primary = ptr::null_mut();
+    // SAFETY: GetCurrentProcess has no preconditions.
+    let process = unsafe { GetCurrentProcess() };
+    // SAFETY: the process handle is valid and primary is writable.
+    if unsafe { OpenProcessToken(process, TOKEN_DUPLICATE | TOKEN_QUERY, &mut primary) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let primary = Token(primary);
+    let mut client = ptr::null_mut();
+    // SAFETY: the token is live and the output is owned by this call.
+    if unsafe { DuplicateToken(primary.0, SecurityImpersonation, &mut client) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let client = Token(client);
+    let mapping = GENERIC_MAPPING {
+        GenericRead: FILE_GENERIC_READ,
+        GenericWrite: FILE_GENERIC_WRITE,
+        GenericExecute: FILE_GENERIC_EXECUTE,
+        GenericAll: FILE_ALL_ACCESS,
+    };
+    let mut privileges = std::mem::MaybeUninit::<PRIVILEGE_SET>::uninit();
+    let mut length = size_of::<PRIVILEGE_SET>() as u32;
+    let mut granted = 0;
+    let mut allowed = 0;
+    // SAFETY: the self-relative descriptor and impersonation token stay alive and all output
+    // buffers have the indicated sizes. No privilege data is read back.
+    let ok = unsafe {
+        AccessCheck(
+            descriptor.as_ptr(),
+            client.0,
+            FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY,
+            &mapping,
+            privileges.as_mut_ptr(),
+            &mut length,
+            &mut granted,
+            &mut allowed,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(allowed != 0)
 }
 
 #[cfg(test)]

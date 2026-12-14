@@ -218,19 +218,11 @@ fn can_write(path: &std::path::Path) -> bool {
     // SAFETY: c is a valid nul-terminated path for the duration of the call.
     unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 }
 }
-/// Ask for the same create rights as a local drop. Opening a directory has no side effects.
-/// Only an explicit denial disables the commands. Unavailable paths are reported on creation.
+/// A successful directory open can bypass a deny ACE with backup privileges.
+/// Disable creation only when AccessCheck actually returned a denial.
 #[cfg(windows)]
 fn can_write(path: &std::path::Path) -> bool {
-    use std::os::windows::fs::OpenOptionsExt;
-    use windows::Win32::Storage::FileSystem::{
-        FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_FLAG_BACKUP_SEMANTICS,
-    };
-    let opened = std::fs::OpenOptions::new()
-        .access_mode((FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY).0)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
-        .open(path);
-    !matches!(opened, Err(e) if e.kind() == io::ErrorKind::PermissionDenied)
+    tasty_utils::windows_private_file::can_create_children(path).unwrap_or(true)
 }
 
 #[cfg(all(test, windows))]
