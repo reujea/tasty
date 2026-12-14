@@ -18,6 +18,10 @@ const HOME_KEYS: &[&str] = &["\"TASTY_HOME\"", "\"HOME\""];
 /// 키의 런타임 값을 평가하는 검사는 아니다.
 const PRODUCTION_EXCEPTIONS: &[(&str, &str)] = &[
     (
+        "src/main.rs",
+        "스레드 시작 전에 GTK_IM_MODULE만 바꿔 WebKitGTK의 동기 XIM 협상을 피한다",
+    ),
+    (
         "src/boot/locale.rs",
         "프로덕션이 OS 로케일을 자식 프로세스로 넘긴다 — 홈 키가 아니라 로케일 키다",
     ),
@@ -92,6 +96,20 @@ fn tasty_home_is_only_changed_through_the_test_support_guard() {
             MUTATION.iter().any(|m| masked.contains(m)),
             "`{rel}`에 환경변수 변경이 없어졌다. 불필요해진 예외를 제거한다."
         );
+        if *rel == "src/main.rs" {
+            let changes: Vec<_> = masked
+                .lines()
+                .enumerate()
+                .filter(|(_, line)| MUTATION.iter().any(|m| line.contains(m)))
+                .collect();
+            assert_eq!(changes.len(), 1, "GUI 시작 시 입력 모듈 한 개만 설정한다");
+            assert!(
+                raw.lines()
+                    .nth(changes[0].0)
+                    .unwrap()
+                    .contains(r#"env::set_var("GTK_IM_MODULE","#)
+            );
+        }
         // 키 리터럴의 존재를 확인해야 하므로 원문을 읽는다.
         for key in HOME_KEYS {
             assert!(
