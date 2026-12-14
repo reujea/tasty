@@ -74,7 +74,7 @@ const RAISED: (Tok, Tok, Tok) = (Tok::SurfaceRaised, Tok::BorderFrame, Tok::Bord
 const PANEL: (Tok, Tok, Tok) = (Tok::BgPanel, Tok::BorderFrame, Tok::BorderFrame);
 const BY_CONTENT: (Tok, Tok, Tok) = (Tok::Transparent, Tok::Transparent, Tok::Transparent);
 
-/// 정의 34개와 설정 창의 단축키 충돌 팝업.
+/// 공통 정의와 Linux 전용 폴백 메뉴, 설정 창의 단축키 충돌 팝업.
 const EXPECTED: &[Row] = &[
     row("notifications", false, false, true, PANEL),
     row("convert_surface", true, false, false, PANEL),
@@ -122,6 +122,14 @@ const EXPECTED: &[Row] = &[
     row("apply_pane_preset", true, false, false, RAISED),
     row(
         "tools_menu",
+        false,
+        true,
+        false,
+        (Tok::SurfaceRaised, Tok::MenuBorder, Tok::BorderFrame),
+    ),
+    #[cfg(target_os = "linux")]
+    row(
+        "fallback_menu",
         false,
         true,
         false,
@@ -206,7 +214,11 @@ fn expected(id: &str) -> Row {
 #[test]
 fn the_table_covers_every_declared_popup_once() {
     let ids: Vec<&str> = declared().iter().map(|(id, _)| *id).collect();
-    assert_eq!(ids.len(), 35, "정의 34개와 설정 창의 단축키 충돌 확인");
+    assert_eq!(
+        ids.len(),
+        35 + usize::from(cfg!(target_os = "linux")),
+        "공통 정의와 Linux 전용 메뉴 및 설정 창의 단축키 충돌 확인"
+    );
     let mut sorted = ids.clone();
     sorted.sort_unstable();
     sorted.dedup();
@@ -315,6 +327,8 @@ const INPUT_EXPECTED: &[(&str, PopupKeyboard, PopupEscape, PopupOutsideClick, bo
         ("apply_tab_preset", Keys, EscClose, OutClose, true),
         ("apply_pane_preset", Keys, EscClose, OutClose, true),
         ("tools_menu", Keys, EscClose, OutClose, true),
+        #[cfg(target_os = "linux")]
+        ("fallback_menu", Keys, EscClose, OutClose, true),
         ("mouse_capture_banner_menu", Keys, EscClose, OutClose, true),
         ("confirm_delete_category", Keys, EscClose, OutClose, true),
         (
@@ -386,6 +400,8 @@ fn only_attached_menus_and_notices_leave_their_scope_uncovered() {
         bare,
         [
             "approval",
+            #[cfg(target_os = "linux")]
+            "fallback_menu",
             "modifier_hint",
             "mouse_capture_banner_menu",
             "notifications",
@@ -481,7 +497,7 @@ fn a_fresh_copy_keeps_the_declared_escape_and_keyboard() {
 /// 내용이 Esc 를 쓰고 닫지 않는 갈래가 없어 사건 시점 해제 뒤 포커스를 되돌리지 않는다. 연결 팝업(remote_row)은 열 때
 /// 덮을지 정하고 선언은 덮지 않는 모양이다.
 #[test]
-fn non_covering_popups_are_the_known_six() {
+fn non_covering_popups_match_the_known_set() {
     let mut ids: Vec<&str> = all_decls()
         .into_iter()
         .filter(|(_, d)| !d.covers_scope && d.keyboard != PopupKeyboard::None)
@@ -492,6 +508,8 @@ fn non_covering_popups_are_the_known_six() {
         ids,
         [
             "approval",
+            #[cfg(target_os = "linux")]
+            "fallback_menu",
             "mouse_capture_banner_menu",
             "notifications",
             "remote_row",

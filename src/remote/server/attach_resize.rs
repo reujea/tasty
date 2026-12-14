@@ -261,6 +261,7 @@ mod tests {
         );
         let mut capabilities = vec![
             "ipc.stream.resize-ack",
+            "mesh_edit_relay",
             "ipc.stream.input-ack",
             "ipc.stream.input-receipt",
             "ipc.stream.workspace-close",
@@ -310,6 +311,7 @@ mod tests {
         );
         let mut expected = vec![
             tasty_ipc::stream::RESIZE_ACK_CAPABILITY,
+            tasty_ipc::stream::MESH_EDIT_CAPABILITY,
             tasty_ipc::stream::INPUT_ACK_CAPABILITY,
             tasty_ipc::stream::INPUT_RECEIPT_CAPABILITY,
             tasty_ipc::stream::WORKSPACE_CLOSE_CAPABILITY,
