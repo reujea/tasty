@@ -1123,6 +1123,12 @@ Windows backend(`src/host_api/webview/windows.rs`)는 불투명 모드만 적용
   - 후보 2(CompositionController): 이 기기에서 만들어졌다. 같은 DirectComposition 트리에 wgpu DX12 비주얼을 올리면 `Opaque`라 투명 영역이 검정이었다. 미리 곱한 알파의 D3D11 composition swapchain을 올리면 띠가 섞이고 투명 영역에 페이지가 보였다. 이 경우 WebView2는 HWND 없이 그려지므로 모든 포인터가 호스트 창으로 오고 페이지 입력은 호스트가 전달해야 한다.
   - 두 후보 모두 투명을 내려면 wgpu surface가 아닌 새 그림 경로나 WebView2 호스팅 방식 변경이 필요하다. 그래서 Windows 기본은 불투명이다. 측정은 이 기기 한 대, 배율 1, 한 GPU 드라이버 조합이다.
 
+### Windows 소유 창 합성 실험
+
+Windows의 RTX 3060 Ti(드라이버 32.0.16.1088)에서 로컬 HTML을 표시한 Tasty 창을 소유자로 지정하고 최상위 layered 창을 올렸다. 페이지가 `#20AC2B`일 때 불투명 빨강은 `#FF0000`, 50% 검정 막은 `#105615`, 투명 부분은 원래 색으로 관측됐다. 표시 전후 전면 창은 같았다. 240×90 비트맵으로 `UpdateLayeredWindow`를 60번 호출한 평균은 0.027ms다. CPU에서 미리 만든 그림의 제출만 잰 값이다. GPU 읽기, 전체 창 크기, 첫 프레임, 이동과 크기 변경은 포함하지 않았다.
+
+이 경로는 별도의 픽셀 버퍼가 필요하다. 현재 wgpu-hal 24.0.4의 DX12 surface는 알파 모드로 `Opaque`만 제공한다. 제품은 WebView의 창 영역을 조절하는 기존 불투명 표시를 유지한다.
+
 ### macOS 측정 사실과 범위
 
 2026-10-22 측정이다. 환경은 Apple M2 Pro, macOS 27.0.1, 배율 2 디스플레이, wgpu Metal이다. 측정은 Tasty가 아니라 입력 없는 소유 probe가 했다. probe는 제품 host(`overlay_host/macos.rs`)와 mask 계산(`page_mask.rs`)을 그대로 가져다 쓰고, WKWebView는 Tasty와 같은 방식(winit 뷰에 `addSubview`)으로 붙였다. 앱은 Accessory 정책으로 띄웠고 activate하지 않았으며 창도 비활성으로 열었다. 받은 창 이벤트는 `Focused(false)`뿐이었다. 픽셀은 probe가 자기 창을 `CGWindowListCreateImage`로 읽었다. 화면 기록 권한이 없어 `screencapture`는 실패했고, 권한은 요청하지 않았다.
