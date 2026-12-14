@@ -82,6 +82,13 @@ git push origin release
    ### Fixed
    - `fix(...)`: ...
    ```
+
+   **이전 버전 보관** — 새 버전의 major 또는 minor가 직전 버전과 다를 때만 다음 작업을 같은 버전 갱신 커밋에 포함한다. patch 릴리스에서는 옮기지 않는다.
+
+   - 직전 minor의 모든 patch 절을 항목 순서 그대로 해당 버전 파일(예시  `docs/changelog/0.14.md`)에 옮긴다. 새 파일 맨 위에 제목, [최신 변경 기록](../../CHANGELOG.md)과 [과거 버전 목록](../changelog/index.md)으로 돌아가는 링크를 넣는다. 본문 링크의 `](docs/`는 `](../`로 바꾼다.
+   - 루트에는 빈 `[Unreleased]`, 새 버전과 과거 버전 목차를 남긴다. 두 목차의 맨 앞에 새 보관 파일을 연결한다. 옮긴 버전을 가리키는 문서와 코드 주석도 갱신한다.
+   - 변경과 새 파일을 모두 stage한 뒤 `git diff --cached --check`와 `cargo test --locked -p tasty-doc-guards`를 실행한다. 검사가 `git ls-files`로 새 파일을 읽는다. 이전 임계값이 현재 값으로 오인되면 `gate_thresholds_are_not_stale_copies.rs`에서 보고된 과거 기록만 `Kind::Dated`로 분류하고 쓸모없어진 예외는 지운 뒤 다시 검사한다.
+
 3. `README.md`·`README.ko.md` 의 Version 배지(`img.shields.io/badge/version-X.Y.Z-blue`, `CHANGELOG.md` 로 링크)를 `Cargo.toml` 과 같은 값으로 갱신한다. shields.io static badge 라 URL 에 값이 박혀 있어 어디서도 파생되지 않는다 — 이 단계가 빠지면 배지와 `Cargo.toml`의 버전이 달라진다. 배지 변경은 §3 의 bump 커밋에 함께 넣는다. **`crates/tasty-doc-guards/tests/readme_badge_parity.rs` 가 이 정합을 강제하고, `doc-guards.yml` 이 develop·release·main push · PR 마다 그것을 돌린다**([ci-gates](ci-gates.md)). **다만 자동 잡은 push 된 커밋만 본다 — 배지를 빠뜨린 bump 커밋은 push 전까지 통과한 것처럼 보이므로 아래 로컬 확인을 거르지 마라.** 로컬 확인:
    ```bash
    cargo test -p tasty-doc-guards --test readme_badge_parity

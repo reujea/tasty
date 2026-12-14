@@ -106,6 +106,8 @@ docs/features/<feature>/
 
 ### 작업을 끝낼 때
 
+사용자가 체감하는 변경은 [변경 기록 작성 규칙](../CHANGELOG.md)에 맞춰 미출시 절에 적는다.
+
 모든 작업을 끝낼 때 docs를 갱신한다.
 
 - 새 기능이 구현되면 `docs/features/`의 해당 카테고리 문서에 추가한다. 인덱스는 `docs/features/index.md`다.
