@@ -40,6 +40,8 @@ pre-commit은 Cargo를 부르지 않는다. 예전 pre-commit의 세 검사는 p
 
 ### lane 작업 트리의 플러그인 버전 증가
 
+아래 절차는 이 저장소에서 빌드하는 매니페스트 플러그인이 있을 때만 적용한다. 현재는 해당 크레이트가 없다. B.9는 `official-plugins.lock.toml`의 공식 ID와 시험용 매니페스트를 제외한다. 공식 플러그인은 [해당 저장소의 브랜치 규칙](https://github.com/tasty-terminal/tasty-official-plugins/blob/develop/docs/branching.md)을 따른다. 그곳의 `tasty.pluginBump` 설정은 해당 작업 트리의 P.1에만 적용된다. 이 저장소의 커밋 훅에는 P.1이 없다.
+
 `develop`에 반영된 커밋마다 플러그인 내용 변경과 그 patch 증가를 같은 커밋에 담는 정책은 그대로다. 여러 lane이 병렬로 작업해 병합 담당이 차례로 합치는 경우에는 증가를 병합 단계가 붙일 수 있다. 여러 lane이 같은 플러그인의 버전 줄을 각자 올리면 rebase 때마다 `Cargo.toml`·`tasty-plugin.toml`·`Cargo.lock`의 같은 줄에서 충돌하기 때문이다.
 
 lane은 플러그인 버전 줄을 건드리지 않고, 병합 담당이 아래 절차로 커밋마다 증가를 붙인다. 커밋 훅은 플러그인 버전을 검사하지 않으므로 lane 작업 트리에 따로 설정할 것은 없다.

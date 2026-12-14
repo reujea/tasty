@@ -184,7 +184,18 @@ mirror 이름·부제·설명·분류와 혼합 표시 순서는 비영속 App c
 `tasty-workflow`(분산 task 배치, 노드 수락 기록과 Git 인계. → agent/git-core/ipc/remote/utils) · `tasty-task-runtime`(TaskService/TaskScope·runner thread·작업 실행·완료 대기 hub/feed와 hook wait. task 원본은 tasty-agent/MemoryStorage이며 App/Core/View 의존 없음, → agent/memory/ipc/utils/workflow). App은 실제 completion registry resolver와 명시 workflow 대상 값을 주입한다. runner stop, task 취소, OS child 종료는 별개 계약이다.
 
 ### 번들 plugin
-이 레포에는 plugin 크레이트가 없다. 번들 플러그인(claude·codex·git-viewer·clipboard-viewer·image·html·markdown·agent-stream)은 [공식 플러그인 레포](https://github.com/tasty-terminal/tasty-official-plugins)의 릴리스 산출물을 잠금 파일(`official-plugins.lock.toml`)로 받는다. 플러그인을 만들 때 참고할 소스도 그 레포에 있다. — [concepts/plugins](../concepts/plugins.md)
+
+본체는 `official-plugins.lock.toml`로 [번들 플러그인](../concepts/plugins.md)의 릴리스 산출물을 받는다. 이 workspace에서 빌드하는 번들 플러그인은 없다. [공식 플러그인 저장소](https://github.com/tasty-terminal/tasty-official-plugins)의 `Cargo.toml`이 SDK·프로토콜·매니페스트와 공용 UI 등 필요한 크레이트를 같은 Tasty Git 커밋에 고정한다. 직접 의존하는 크레이트와 그 빌드에 필요한 의존성 전체가 두 저장소의 소스 공유 범위다. 별도 배포 버전으로 호환성을 보장하지 않으므로 공식 플러그인 쪽에서 기준 커밋을 옮길 때 함께 빌드하고 시험한다.
+
+이 빌드에는 Tasty 저장소 전체가 필요하다. 크레이트 디렉터리 밖에서도 다음 입력을 읽는다.
+
+| 읽는 크레이트 | 저장소 루트 기준 입력 |
+|---|---|
+| `tasty-i18n` | `lang/`의 내장 번역 |
+| `tasty-i18n`, `tasty-egui-theme` | `crates/tasty-font-assets/assets/D2Coding-ligature-Regular.ttf` |
+| `tasty-ui-widgets` | `assets/icons/icon_256.png` |
+
+`include_str!`, `include_bytes!`, `concat!` 또는 빌드 스크립트의 `rerun-if-changed`로 크레이트 밖의 입력을 추가하거나 옮기면 공식 플러그인 저장소의 [추가 입력 목록](https://github.com/tasty-terminal/tasty-official-plugins/blob/develop/scripts/lib/tasty-extra-inputs.txt)도 갱신한다. 제품 입력은 `use`, 시험 전용은 이유를 적고 `ignore`로 등록한다. 등록되지 않은 외부 입력을 발견하면 기준 커밋 변경에 따른 [버전 검사](https://github.com/tasty-terminal/tasty-official-plugins/blob/develop/docs/ci.md#plugin-version-check)가 중단된다.
 
 ### 도구 / standalone
 `tasty-tui-simulator`(E2E TUI 시뮬레이터, lib + `tasty-tui-sim` binary — 로직은 lib 공유, debug 빌드에선 `tasty debug sim` 으로도 노출) · `tasty-gallery`(ui-widgets 데모 바이너리, `cargo run -p tasty-gallery` — 본체 빌드와 분리)

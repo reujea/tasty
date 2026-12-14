@@ -95,6 +95,7 @@ gh run view <run-id> --json jobs
 다르므로 최종 통합 트리에서는 `--range <직전 push> HEAD`로 다시 검사한다.
 설치한 pre-push의 B.9도 Git이 전달한 원격·로컬 SHA로 이 검사를 수행한다.
 버전 선택과 여러 변경의 통합 방법은 [릴리스](release.md)를 따른다.
+공식 플러그인이 공유 크레이트의 기준 커밋을 옮기면 [공식 플러그인의 CI](https://github.com/tasty-terminal/tasty-official-plugins/blob/develop/docs/ci.md#plugin-version-check)가 이전 커밋과 새 커밋의 의존성과 외부 입력을 비교한다. 이 저장소의 B.9가 대상 0개로 끝나도 그 비교는 별도로 실행한다.
 
 빌드 캐시처럼 로컬 환경에 따라 입력이 달라지는 검사는 검사한 대상 수를 남긴다.
 CI에 해당 캐시가 없었다면 그 실행으로 캐시가 있는 환경까지 검증했다고 말할 수 없다.
