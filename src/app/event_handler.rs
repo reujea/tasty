@@ -1547,7 +1547,9 @@ impl App {
             main.state.reconcile_presentation(engine.core);
             engine.refresh_attach_presentation(&main.state.navigation);
             engine.push_structure_changes();
-            if engine.refresh_readonly_views(main.presentation.selection.mouse.as_ref()) {
+            if engine.refresh_readonly_views(main.presentation.selection.mouse.as_ref())
+                || engine.remote.mesh_mirror.needs_texture_redraw()
+            {
                 main.mark_dirty();
             }
         }

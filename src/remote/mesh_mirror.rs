@@ -145,6 +145,12 @@ impl MeshMirrorRegistry {
             .unwrap_or(false)
     }
 
+    #[cfg(any(feature = "gui", test))]
+    /// A quiet GUI host must wake up to relay a new subscription or recovery request.
+    pub(crate) fn needs_texture_redraw(&self) -> bool {
+        self.contexts.values().any(|ctx| ctx.need_full_textures)
+    }
+
     pub(crate) fn take_need_full_textures(&mut self, surface_id: u32) -> bool {
         self.contexts
             .get_mut(&surface_id)
@@ -232,8 +238,11 @@ mod tests {
             None,
             true,
         );
+        assert!(reg.needs_texture_redraw());
         assert!(reg.take_dirty(1));
+        assert!(reg.needs_texture_redraw());
         assert!(reg.take_need_full_textures(1));
+        assert!(!reg.needs_texture_redraw());
         assert!(!reg.take_dirty(1));
         assert!(!reg.take_need_full_textures(1));
     }
