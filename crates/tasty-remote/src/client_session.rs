@@ -82,7 +82,7 @@ pub enum MirrorEvent {
         volume: Option<u64>,
     },
     /// 재조립된 mesh frame. bytes는 서버가 footer를 제거한 payload다.
-    Mesh(u32, u64, u64, bool, Vec<u8>),
+    Mesh(u32, u64, u64, bool, Vec<u8>, Option<[f32; 4]>),
     /// git_query_result의 kind별 JSON은 호스트가 해석하지 않고 플러그인으로 전달한다.
     GitQueryResult {
         request_id: u64,
@@ -648,7 +648,7 @@ impl MirrorEvent {
             })
         }
         std::mem::size_of::<Self>().saturating_add(match self {
-            Self::Data(_, bytes, _) | Self::Mesh(_, _, _, _, bytes) => bytes.capacity(),
+            Self::Data(_, bytes, _) | Self::Mesh(_, _, _, _, bytes, _) => bytes.capacity(),
             Self::Cwd(_, value) | Self::Foreground(_, value) | Self::StructuralFailed(_, value) => {
                 text(value)
             }

@@ -313,12 +313,12 @@ pub(super) fn apply_one_mirror_event(
                 push_markdown_changed(plugin_manager, local);
             }
         }
-        MirrorEvent::Mesh(remote_id, generation, frame_seq, full, bytes) => {
+        MirrorEvent::Mesh(remote_id, generation, frame_seq, full, bytes, cursor) => {
             if let Some(&local) = sess.state.remote_to_local.get(&remote_id) {
                 host.engine
                     .remote
                     .attach_mesh_frames
-                    .update(local, bytes, generation, frame_seq, full);
+                    .update(local, bytes, generation, frame_seq, full, cursor);
             }
         }
     }

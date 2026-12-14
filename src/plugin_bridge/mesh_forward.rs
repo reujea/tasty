@@ -158,6 +158,30 @@ pub(crate) fn relay_mesh_frame_if_new(
     else {
         return;
     };
+    // 같은 구독·세대에서만 후보창 위치를 보낸다. 위치가 없으면 client가 새 프레임에서 지운다.
+    if engine
+        .remote
+        .mesh_mirror
+        .get(sid)
+        .is_some_and(|c| c.ime_cursor && c.focused)
+        && let Some(ime) = frame.ime_cursor.as_ref()
+    {
+        let r = &ime.cursor_rect;
+        let msg = crate::ipc::stream::StreamControl::MeshImeCursor {
+            surface_id: sid,
+            frame_id,
+            generation: frame.generation,
+            frame_seq: frame.frame_seq,
+            cursor_rect: [r.x, r.y, r.width, r.height],
+        };
+        if let Ok(payload) = serde_json::to_vec(&msg) {
+            let _result = stream_hub.push_bound(
+                client_id,
+                &binding,
+                StreamFrame::new(StreamTag::Control, payload),
+            );
+        }
+    }
     for payload in tasty_ipc::mesh_stream::split_mesh_frame(
         sid,
         frame_id,

@@ -79,6 +79,7 @@ impl EngineMut<'_> {
         pixels_per_point: f32,
         theme: Option<tasty_plugin_protocol::protocol::ThemeWire>,
         focused: bool,
+        ime_cursor: bool,
     ) -> bool {
         let Some(grant) = self.as_ref().attached_mesh_grant(surface_id, client_id) else {
             return false;
@@ -106,6 +107,9 @@ impl EngineMut<'_> {
             theme,
             focused,
         );
+        self.remote
+            .mesh_mirror
+            .set_ime_cursor(surface_id, ime_cursor);
         true
     }
 

@@ -538,6 +538,8 @@ raise에는 mirror 차단이 있고 clear에는 서버로 전달할 메시지 �
 
 ## mesh mirror 채널
 
+`MeshContext.ime_cursor`를 요청한 클라이언트에만 서버가 포커스된 편집기의 후보창 위치를 보낸다. `MeshImeCursor`는 다음 `MeshData`의 surface·frame ID·generation·frame_seq와 일치해야 한다. 본문 기준 논리 좌표를 현재 배율과 화면 위치에 맞게 바꾼다. 새 프레임에 위치가 없거나 청크가 유실되면 이전 위치를 쓰지 않는다. 구버전 클라이언트는 이 필드를 생략하고 구버전 서버는 무시한다. 이 메시지는 복사 텍스트나 편집 결과를 담지 않는다.
+
 egui-mesh surface(번들 image 와 커스텀 plugin 의 egui-mesh kind — 서버 등록부에서 같은 plugin 소유의 egui-mesh 로 확인된 것. markdown 은 WebView 본문을 사용해 대상이 아니다 — attach 시 mesh 가 아니라 아래 "markdown content 채널" 로 mirror 된다)가 mirror pane 에 뜨면, 원격의 실제 plugin 프로세스가 그리는 GPU mesh 프레임을 client 로 스트리밍해 렌더하고 client 입력을 원격으로 forward 한다. 개념·기능 범위는 [features/remote-attach](../features/remote-attach/index.md#surface-단위-vs-workspace-단위), 헤드리스 부트스트랩·로컬 egui-mesh 파이프라인 자체는 [egui-mesh-channel.md](egui-mesh-channel.md#attach-mesh-mirror-소비-경로), 여기엔 attach 프로토콜 전송 경로만 설명한다.
 
 - **구독 = `MeshContext` (별도 핸드셰이크 없음)**: client 가 mesh surface 를 그리기 시작하면 `StreamControl::MeshContext{surface_id, width_px, height_px, pixels_per_point, theme, focused}` 를 보내는 것 자체가 구독 신호를 겸한다 — capability negotiation 을 위한 별도 확인/ack 프레임이 없다. 서버 `MeshMirrorRegistry::upsert`(`src/remote/mesh_mirror.rs`)가 이 정보를 최초 수신 시점에 등록하고, 이후 값이 실제로 바뀔 때만(geometry/theme/focus 변경 시) client 가 재전송한다(`forward_attach_mesh_context`, `src/view/main/attach_mesh_input.rs`) — 매 프레임 재전송하지 않는다.

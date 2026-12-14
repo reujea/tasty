@@ -120,7 +120,7 @@ fn merge_survivor_mapping_cleans_up_stale_terminal_on_convert_to_mesh() {
     engine
         .remote
         .attach_mesh_frames
-        .update(local_10, vec![1, 2, 3], 1, 1, true);
+        .update(local_10, vec![1, 2, 3], 1, 1, true, None);
     engine.set_mirror_surface_foreground(local_10, Some("claude".to_string()));
 
     // 다음 병합이 이전 kind를 조회할 수 있도록 먼저 실제 트리에 반영한다.

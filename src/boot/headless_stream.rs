@@ -111,6 +111,7 @@ fn apply_input_events(app: &mut App, engine: &mut EngineMut<'_>, outcome: &mut P
                     context.pixels_per_point,
                     context.theme,
                     context.focused,
+                    context.ime_cursor,
                 ) {
                     push_mesh_error(app, client, context.surface_id);
                 }

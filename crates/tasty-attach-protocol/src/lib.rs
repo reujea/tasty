@@ -379,6 +379,9 @@ pub enum StreamControl {
         /// possibly differently-themed) server.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         theme: Option<tasty_plugin_protocol::protocol::ThemeWire>,
+        /// Client accepts a frame-bound caret in surface-local logical points.
+        #[serde(default)]
+        ime_cursor: bool,
         /// Whether the local mirror pane currently has keyboard focus.
         #[serde(default)]
         focused: bool,
@@ -393,6 +396,14 @@ pub enum StreamControl {
     /// 서버는 다음 set_context에 need_full_textures를 켠다. 별도 ack 대신
     /// 해당 surface의 full_textures=true인 MeshData가 도착했는지 확인한다.
     MeshFullResendRequest { surface_id: u32 },
+    /// Sent immediately before the matching mesh chunks, only for interested focused clients.
+    MeshImeCursor {
+        surface_id: u32,
+        frame_id: u64,
+        generation: u64,
+        frame_seq: u64,
+        cursor_rect: [f32; 4],
+    },
     /// 서버→클라이언트: surface 소유 인스턴스의 attention 상태. None은 해제를 뜻한다.
     /// mirror는 이 값을 AttentionStore에 반영한다. 서버는 바뀐 값만 보내므로
     /// 유실된 프레임이 다음 tick에 자동 재전송되거나 client의 임의 상태 변경이 복구되지는 않는다.

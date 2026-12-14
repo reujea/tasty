@@ -283,7 +283,7 @@ impl MainView {
         // Reconcile composition for every displayed content source, including
         // global PTY wakes, direct parser injection and attach mirrors.
         self.recalc_ime_preedit_anchor(engine);
-        self.update_ime_cursor_area(&engine.as_ref());
+        self.egui_mesh_ime_cursor_area = None;
         // 불변 차용 전에 plugin에 크기·배율·입력을 보내고 회신한 mesh를 합성한다.
         if let Some(mgr) = plugin_manager {
             self.forward_egui_mesh_context(engine, mgr);
@@ -291,6 +291,7 @@ impl MainView {
         // attach mesh mirror surface — 위와 동형이되 목적지가 원격이라
         // PluginManager 가 필요 없다(로컬에 plugin 프로세스가 없다).
         self.forward_attach_mesh_context(engine);
+        self.update_ime_cursor_area(&engine.as_ref());
     }
 
     pub(crate) fn prepare_surface_frame(

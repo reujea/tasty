@@ -197,6 +197,7 @@ impl App {
             height_px: ctx.height_px,
             pixels_per_point: ctx.pixels_per_point,
             theme: ctx.theme,
+            ime_cursor: true,
             focused: ctx.focused,
         })
         .unwrap_or_default();

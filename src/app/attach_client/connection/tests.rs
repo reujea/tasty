@@ -75,10 +75,14 @@ fn remove_mirror_workspace_clears_terminal_busy_and_mesh() {
     engine.set_mirror_surface_busy(local_surface, true);
     engine.set_mirror_surface_cwd(local_surface, Some("/srv/remote".to_string()));
     engine.set_mirror_surface_foreground(local_surface, Some("claude".to_string()));
-    engine
-        .remote
-        .attach_mesh_frames
-        .update(local_surface, vec![1, 2, 3], 0, 0, true);
+    engine.remote.attach_mesh_frames.update(
+        local_surface,
+        vec![1, 2, 3],
+        0,
+        0,
+        true,
+        Some([1., 2., 1., 16.]),
+    );
     state.set_active_workspace_index(&engine, engine.workspaces().len() - 1);
 
     let popup = open_mirror_popup(&mut state, &mut engine, local_surface);
@@ -179,10 +183,14 @@ fn cleanup_scans_all_parked_engines_for_the_mirror_workspace() {
             .terminals
             .insert(local_surface, Terminal::new_detached(80, 24), None);
         engine.set_mirror_surface_busy(local_surface, true);
-        engine
-            .remote
-            .attach_mesh_frames
-            .update(local_surface, vec![1, 2, 3], 0, 0, true);
+        engine.remote.attach_mesh_frames.update(
+            local_surface,
+            vec![1, 2, 3],
+            0,
+            0,
+            true,
+            Some([1., 2., 1., 16.]),
+        );
         state.set_active_workspace_index(engine.core, engine.workspaces().len() - 1);
         open_mirror_popup(state, &mut engine, local_surface)
     };

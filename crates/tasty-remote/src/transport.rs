@@ -10,6 +10,8 @@
 //! | writer: 큐 거절·쓰기 실패·Detach 쓰기 | 쓰기 실패는 `Lost`, 큐 거절은 sender가 `Lost`, Detach는 올리지 않음 | reader를 기다린 뒤 reader, 상한이면 writer가 `Lost`로(`drain_reader_then_settle`) |
 //! | writer: sender 전부 사라짐·panic | `Lost` | writer가 바로(`WriterExit`) |
 //! | heartbeat | 사유가 오르면 멈춘다 | 확정하지 않음 |
+mod mesh_cursor;
+
 use super::client_session::{FrameSender, MirrorEvent, MirrorOutbox};
 use super::transport_end::{EndReason, TransportEnd};
 use serde_json::Value;
@@ -947,6 +949,7 @@ pub fn spawn_attach_reader_thread(
             .as_ref()
             .map(|probe| ReaderEndStamp(probe.ended_at.clone()));
         let transport_end = &end.transport_end;
+        let mut cursor = mesh_cursor::Pending::default();
         let mut mesh_assembler = tasty_ipc::mesh_stream::MeshFrameAssembler::new();
         loop {
             #[cfg(test)]
@@ -989,9 +992,25 @@ pub fn spawn_attach_reader_thread(
                                 );
                                 break;
                             }
-                            if let Ok(StreamControl::InputProcessed { sequence }) =
-                                serde_json::from_slice(&frame.payload)
+                            let control = serde_json::from_slice(&frame.payload);
+                            if let Ok(StreamControl::MeshImeCursor {
+                                surface_id,
+                                frame_id,
+                                generation,
+                                frame_seq,
+                                cursor_rect,
+                            }) = control
                             {
+                                cursor.set(
+                                    surface_id,
+                                    frame_id,
+                                    generation,
+                                    frame_seq,
+                                    cursor_rect,
+                                );
+                                continue;
+                            }
+                            if let Ok(StreamControl::InputProcessed { sequence }) = control {
                                 frame_tx.input_processed(sequence);
                                 (wake)();
                                 continue;
@@ -1014,6 +1033,7 @@ pub fn spawn_attach_reader_thread(
                                     meta.frame_seq,
                                     meta.full_textures,
                                     bytes,
+                                    cursor.take(&meta),
                                 ))
                             {
                                 (wake)();

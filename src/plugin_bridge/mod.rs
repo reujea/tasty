@@ -61,12 +61,26 @@ pub(crate) fn mesh_ime_cursor_area(
     ime: &tasty_plugin_protocol::ImeCursorWire,
     pixels_per_point: f32,
 ) -> crate::model::PhysicalRect {
+    let r = &ime.cursor_rect;
+    mesh_cursor_area(
+        content_origin,
+        [r.x, r.y, r.width, r.height],
+        pixels_per_point,
+    )
+}
+
+#[cfg(feature = "gui")]
+pub(crate) fn mesh_cursor_area(
+    content_origin: crate::model::PhysicalRect,
+    [x, y, w, h]: [f32; 4],
+    pixels_per_point: f32,
+) -> crate::model::PhysicalRect {
     use crate::model::{LogicalPx, LogicalRect, PhysicalRect};
     let local = LogicalRect {
-        x: LogicalPx(ime.cursor_rect.x),
-        y: LogicalPx(ime.cursor_rect.y),
-        width: LogicalPx(ime.cursor_rect.width),
-        height: LogicalPx(ime.cursor_rect.height),
+        x: LogicalPx(x),
+        y: LogicalPx(y),
+        width: LogicalPx(w),
+        height: LogicalPx(h),
     }
     .to_physical(pixels_per_point);
     PhysicalRect {

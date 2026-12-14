@@ -10,6 +10,7 @@ pub(crate) struct AttachMeshFrame {
     pub(crate) generation: u64,
     pub(crate) frame_seq: u64,
     pub(crate) full_textures: bool,
+    pub(crate) cursor: Option<[f32; 4]>,
 }
 
 /// One live mirror in a presentation batch, including mirrors awaiting their first frame.
@@ -32,6 +33,7 @@ impl AttachMeshFrameStore {
         generation: u64,
         frame_seq: u64,
         full_textures: bool,
+        cursor: Option<[f32; 4]>,
     ) {
         self.frames.insert(
             surface_id,
@@ -40,6 +42,7 @@ impl AttachMeshFrameStore {
                 generation,
                 frame_seq,
                 full_textures,
+                cursor,
             }),
         );
     }
@@ -68,12 +71,22 @@ mod tests {
     #[test]
     fn update_then_get_round_trips() {
         let mut store = AttachMeshFrameStore::default();
-        store.update(1, vec![1, 2, 3], 5, 9, true);
+        store.update(1, vec![1, 2, 3], 5, 9, true, None);
         let f = store.get(1).unwrap();
         assert_eq!(f.bytes, vec![1, 2, 3]);
         assert_eq!(f.generation, 5);
         assert_eq!(f.frame_seq, 9);
         assert!(f.full_textures);
+    }
+
+    #[test]
+    fn caret_does_not_survive_a_frame_without_a_cursor() {
+        let mut store = AttachMeshFrameStore::default();
+        let cursor = Some([1., 2., 1., 16.]);
+        store.update(1, vec![], 1, 1, true, cursor);
+        assert_eq!(store.get(1).unwrap().cursor, cursor);
+        store.update(1, vec![], 2, 2, false, None);
+        assert_eq!(store.get(1).unwrap().cursor, None);
     }
 
     #[test]
@@ -85,8 +98,8 @@ mod tests {
     #[test]
     fn update_overwrites_previous_frame() {
         let mut store = AttachMeshFrameStore::default();
-        store.update(1, vec![1], 1, 1, true);
-        store.update(1, vec![2, 2], 2, 2, false);
+        store.update(1, vec![1], 1, 1, true, None);
+        store.update(1, vec![2, 2], 2, 2, false, None);
         let f = store.get(1).unwrap();
         assert_eq!(f.bytes, vec![2, 2]);
         assert_eq!(f.generation, 2);
@@ -97,9 +110,9 @@ mod tests {
         let mut store = AttachMeshFrameStore::default();
         let payload = vec![1, 2, 3];
         let allocation = payload.as_ptr();
-        store.update(4, payload, 5, 8, true);
+        store.update(4, payload, 5, 8, true, None);
         let displayed = Arc::clone(store.get(4).unwrap());
-        store.update(4, vec![9], 6, 9, false);
+        store.update(4, vec![9], 6, 9, false, None);
         assert_eq!(store.get(4).unwrap().frame_seq, 9);
         store.remove(4);
         assert_eq!(displayed.bytes.as_ptr(), allocation);
@@ -110,7 +123,7 @@ mod tests {
     #[test]
     fn remove_clears_entry() {
         let mut store = AttachMeshFrameStore::default();
-        store.update(1, vec![1], 1, 1, true);
+        store.update(1, vec![1], 1, 1, true, None);
         store.remove(1);
         assert!(store.get(1).is_none());
     }

@@ -18,6 +18,7 @@ pub(crate) struct AttachMeshForwardState {
     last_geom: Option<(u32, u32, u32)>,
     /// 마지막으로 보낸 focused 상태.
     last_focused: Option<bool>,
+    unfocused_frame: Option<(u64, u64)>,
     /// 마지막으로 보낸 Theme 스냅샷.
     last_theme: Option<ThemeWire>,
     /// 다음 forward 에 실어 보낼 누적 입력 이벤트(순서 보존).
@@ -145,6 +146,18 @@ impl MainView {
             let is_focused = crate::state::key_focus::told_focused(key_focus, sid);
 
             let st = self.attach_mesh_input.entry(sid).or_default();
+            let frame = engine.attach_mesh_frames.get(sid);
+            if !is_focused {
+                st.unfocused_frame = frame.map(|f| (f.generation, f.frame_seq));
+            }
+            if is_focused
+                && let Some(frame) = frame
+                && st.unfocused_frame != Some((frame.generation, frame.frame_seq))
+                && let Some(cursor) = frame.cursor
+            {
+                self.egui_mesh_ime_cursor_area =
+                    Some(crate::plugin_bridge::mesh_cursor_area(rect, cursor, ppp));
+            }
             let geom_changed = st.last_geom != Some(geom);
             let theme_changed = st.last_theme.as_ref() != Some(&current_theme);
             let focus_changed = crate::state::key_focus::focus_changed(st.last_focused, is_focused);

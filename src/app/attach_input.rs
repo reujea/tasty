@@ -33,6 +33,7 @@ impl App {
                             context.pixels_per_point,
                             context.theme.clone(),
                             context.focused,
+                            context.ime_cursor,
                         )
                     }) {
                         super::event_handler::reply_mesh_error(
