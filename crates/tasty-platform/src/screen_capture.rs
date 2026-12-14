@@ -435,6 +435,49 @@ mod linux_tests;
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn region_picker_maps_only_the_visible_selection_to_image_pixels() {
+        // Compile the production picker without starting its screen capture or UI.
+        let (picker, _) = include_str!("screen_capture/region.ps1")
+            .split_once("$style =")
+            .expect("picker entry point");
+        let checks = r#"
+function Point($x, $y) { [Drawing.Point]::new($x,$y) }
+function Size($w, $h) { [Drawing.Size]::new($w,$h) }
+function Check($actual,$x,$y,$w,$h) {
+    if ($actual -ne [Drawing.Rectangle]::new($x,$y,$w,$h)) {
+        throw "Unexpected rectangle $actual, expected $x $y $w $h"
+    }
+}
+Check ([RegionPicker]::Fit((Size 400 300),(Size 100 100))) 150 100 100 100
+$image = Size 5760 2160
+$box = [RegionPicker]::Fit((Size 1440 900),$image)
+Check $box 0 180 1440 540
+$box.Offset(-1440,-300)
+Check ([RegionPicker]::Crop($box,$image,(Point 44 700),(Point -1500 -200),4)) 0 0 5760 2160
+Check ([RegionPicker]::Crop($box,$image,(Point -100 300),(Point -120 -80),4)) 5280 160 80 1520
+foreach ($dpi in 96,120,144,192) {
+    $min = [RegionPicker]::ToPixels(4,$dpi)
+    if ($min -ne $dpi/24) { throw "Wrong minimum at $dpi DPI" }
+    $a = Point -200 0
+    Check ([RegionPicker]::Crop($box,$image,$a,(Point (-200+$min) $min),$min)) 4960 480 ($min*4) ($min*4)
+    Check ([RegionPicker]::Crop($box,$image,$a,(Point (-201+$min) $min),$min)) 0 0 0 0
+    Check ([RegionPicker]::Crop($box,$image,$a,(Point (-200+$min) ($min-1)),$min)) 0 0 0 0
+}
+"#;
+        let result = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-STA", "-Command"])
+            .arg(format!("{picker}{checks}"))
+            .output()
+            .expect("Windows PowerShell");
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+
     #[test]
     fn capture_interactive_dir_is_under_tasty_home() {
         // 경로 생성만 확인한다. 사용자 화면을 캡처하거나 대화형 OS 도구를 실행하지 않는다.

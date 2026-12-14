@@ -13,9 +13,10 @@ public sealed class RegionPicker : Form {
     readonly Bitmap picture;
     readonly string[] labels;
     readonly Color[] ink;
-    readonly int band, pad, border, minimum, gap;
-    readonly Font mono;
-    Rectangle source, target, picked;
+    readonly float[] dimensions;
+    int band, pad, border, minimum, gap;
+    Font mono, body;
+    Rectangle source, target, picked, result;
     Point? anchor;
     Point tip;
 
@@ -39,6 +40,7 @@ public sealed class RegionPicker : Form {
 
     RegionPicker(Bitmap image, string[] words, string[] colors, float[] dimensions) {
         picture = image;
+        this.dimensions = dimensions;
         labels = words;
         ink = Array.ConvertAll(colors, ColorTranslator.FromHtml);
         ink[6] = Color.FromArgb((int)Math.Round(dimensions[6]*255),ink[6]);
@@ -50,14 +52,40 @@ public sealed class RegionPicker : Form {
         WindowState = FormWindowState.Maximized;
         BackColor = ink[0];
         Text = Application.ProductName;
-        using (Graphics graphics = CreateGraphics()) {
-            float scale = graphics.DpiX / 96;
-            int[] px = Array.ConvertAll(dimensions, v => Math.Max(1,(int)Math.Round(v*scale)));
-            band=px[0]; pad=px[1]; border=px[2]; minimum=px[3]; gap=px[4];
-            Font = new Font(SystemFonts.MessageBoxFont.FontFamily,px[5],GraphicsUnit.Pixel);
-            mono = new Font(FontFamily.GenericMonospace,px[5],GraphicsUnit.Pixel);
-        }
+        using (Graphics graphics = CreateGraphics()) ApplyDpi(graphics.DpiX);
+    }
+    public static int ToPixels(float value, float dpi) {
+        return Math.Max(1,(int)Math.Round(value*dpi/96));
+    }
+    void ApplyDpi(float dpi) {
+        int[] px = Array.ConvertAll(dimensions, v => ToPixels(v,dpi));
+        band=px[0]; pad=px[1]; border=px[2]; minimum=px[3]; gap=px[4];
+        if (body!=null) body.Dispose();
+        if (mono!=null) mono.Dispose();
+        body = new Font(SystemFonts.MessageBoxFont.FontFamily,px[5],GraphicsUnit.Pixel);
+        mono = new Font(FontFamily.GenericMonospace,px[5],GraphicsUnit.Pixel);
         MinimumSize = new Size(band*9,band*6);
+        ResetStage();
+    }
+    void ResetStage() {
+        anchor=null;
+        target=source=picked=Rectangle.Empty;
+        if (Capture) Capture=false;
+        Invalidate();
+    }
+    protected override void WndProc(ref Message msg) {
+        const int WM_DPICHANGED = 0x02e0;
+        if (msg.Msg==WM_DPICHANGED && dimensions!=null)
+            ApplyDpi(msg.WParam.ToInt64() & 0xffff);
+        base.WndProc(ref msg);
+    }
+    protected override void OnClientSizeChanged(EventArgs e) {
+        base.OnClientSizeChanged(e);
+        if (!target.IsEmpty) ResetStage();
+    }
+    protected override void OnMouseCaptureChanged(EventArgs e) {
+        base.OnMouseCaptureChanged(e);
+        if (!Capture && anchor.HasValue) ResetStage();
     }
     void UpdatePick(Point point) {
         tip = point;
@@ -80,7 +108,9 @@ public sealed class RegionPicker : Form {
     protected override void OnMouseUp(MouseEventArgs e) {
         if (!anchor.HasValue || e.Button!=MouseButtons.Left) return;
         UpdatePick(e.Location);
-        DialogResult = picked.IsEmpty ? DialogResult.Cancel : DialogResult.OK;
+        anchor=null;
+        result = picked;
+        DialogResult = result.IsEmpty ? DialogResult.Cancel : DialogResult.OK;
     }
     protected override bool ProcessCmdKey(ref Message msg, Keys key) {
         if (key!=Keys.Escape) return base.ProcessCmdKey(ref msg,key);
@@ -114,16 +144,17 @@ public sealed class RegionPicker : Form {
         string size=picked.Width+" \u00d7 "+picked.Height;
         foreach(string label in new string[]{labels[2],"Esc",drag ? size : ""}) {
             if(label.Length==0) continue;
-            Font f=label==size ? mono : Font;
+            Font f=label==size ? mono : body;
             int width=TextRenderer.MeasureText(label,f).Width;
             x-=width;
             if(label=="Esc") using(var pen=new Pen(ink[5],border)) g.DrawRectangle(pen,x,border+pad/2,width,band-pad-2*border);
             TextRenderer.DrawText(g,label,f,new Rectangle(x,0,width,band),ink[3],flags);
             x-=gap;
         }
-        if(x>pad) TextRenderer.DrawText(g,labels[drag?1:0],Font,new Rectangle(pad,0,x-pad,band),ink[2],flags|TextFormatFlags.EndEllipsis);
+        if(x>pad) TextRenderer.DrawText(g,labels[drag?1:0],body,new Rectangle(pad,0,x-pad,band),ink[2],flags|TextFormatFlags.EndEllipsis);
     }
     protected override void Dispose(bool disposing) {
+        if(disposing && body!=null) body.Dispose();
         if(disposing && mono!=null) mono.Dispose();
         base.Dispose(disposing);
     }
@@ -134,7 +165,7 @@ public sealed class RegionPicker : Form {
             using(var g=Graphics.FromImage(image)) g.CopyFromScreen(bounds.Location,Point.Empty,bounds.Size);
             using(var form=new RegionPicker(image,words,colors,dimensions)) {
                 if (form.ShowDialog()!=DialogResult.OK) return false;
-                using(var crop=image.Clone(form.picked,image.PixelFormat)) crop.Save(path,ImageFormat.Png);
+                using(var crop=image.Clone(form.result,image.PixelFormat)) crop.Save(path,ImageFormat.Png);
                 return true;
             }
         }
