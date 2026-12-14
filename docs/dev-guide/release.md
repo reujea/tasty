@@ -69,7 +69,7 @@ fast-forward가 거부되면 `release`에 `develop`에 없는 커밋이 있는 �
 
 §1~§4의 버전 커밋은 `develop`에서 만든다. 버전 커밋은 `develop` 끝에 올라가므로 릴리스에는 그때까지 `develop`에 들어온 커밋이 모두 들어간다.
 
-`release` push는 평상시 검사와 함께 `.github/workflows/build-check.yml`의 패키징 빌드(`build-macos`·`build-windows`·`build-linux-x64`)도 시작한다. 배포 패키징 스크립트의 결함을 태그 전에 드러내기 위해서다. ARM64 패키징은 여기에 없고 태그 release에서만 돈다([ARM64 잡은 릴리스에서만](ci-gates.md#arm64-잡은-릴리스에서만)). 같은 `release`에 새 push가 오면 앞선 실행은 취소되고 최신 후보만 잰다.
+`release` push는 평상시 검사와 함께 `.github/workflows/build-check.yml`의 패키징 빌드(`build-macos`·`build-windows`·`build-linux-x64`)도 시작한다. 배포 패키징 스크립트의 결함을 태그 전에 드러내기 위해서다. ARM64 패키징은 여기에 없고 태그 release에서만 돈다([ARM64 잡은 릴리스에서만](ci-gates.md#arm64-잡은-릴리스에서만)). 같은 `release`에 새 push가 오면 앞선 실행은 취소되고 최신 후보만 잰다. 세 잡은 만든 패키지와 체크섬 파일을 워크플로 아티팩트로 7일 동안 남기고, 같은 커밋의 태그 실행이 그 아티팩트를 받아 Release에 올린다([Build Check 패키지 재사용](#build-check-패키지-재사용)).
 
 - 세 잡이 모두 성공해야 §1로 넘어간다. 러너가 offline이라 잡이 Queued로 남으면 결과가 나올 때까지 태그를 만들지 않는다.
 - 같은 조건을 태그 전 마지막 후보에도 적용한다. §5는 `release`를 버전 커밋으로 fast-forward해 먼저 push하고, 그 SHA의 세 잡이 성공한 뒤에 같은 SHA로 `main`과 태그를 push한다. 그 SHA는 §1~§4에서 바꾼 패키징 입력(공식 플러그인 잠금 파일과 픽스처 등)을 모두 담으므로, 태그 대상은 늘 이 성공 조건을 지난 최종 후보다.
@@ -163,7 +163,7 @@ git merge-base --is-ancestor origin/main origin/release \
   && git merge-base --is-ancestor origin/release develop && echo ff-ok   # ff-ok가 없으면 멈춘다
 ```
 
-버전 커밋을 `develop`에 push하고, `release`를 그 커밋으로 fast-forward해 push한다. 그 SHA를 변수에 남긴다. 그 SHA의 Build Check 세 잡(`build-macos`·`build-windows`·`build-linux-x64`)이 모두 성공할 때까지 기다린다([릴리스 단계](#릴리스-단계)).
+버전 커밋을 `develop`에 push하고, `release`를 그 커밋으로 fast-forward해 push한다. 그 SHA를 변수에 남긴다. 그 SHA의 Build Check 세 잡(`build-macos`·`build-windows`·`build-linux-x64`)이 모두 성공할 때까지 기다린다([릴리스 단계](#릴리스-단계)). 태그 실행은 이 세 잡이 남긴 패키지를 받아 올리므로 세 플랫폼을 다시 빌드하지 않는다. 아티팩트는 7일 뒤 만료된다. 그 뒤에 태그를 push하면 태그 실행이 세 플랫폼을 직접 빌드한다([Build Check 패키지 재사용](#build-check-패키지-재사용)).
 
 ```bash
 git push origin develop
@@ -208,8 +208,26 @@ hotfix에 별도 경로는 없다. 수정을 `develop`에 반영하고 `develop`
 ### 6. 워크플로 (release.yml)
 
 1. **create-release** — 태그 커밋이 `origin/main`의 조상인지 확인 → 버전 검증 → 릴리스 검사(`scripts/release-epaint-check.sh`, [계약 호환 가드](plugin-packaging.md#계약-호환-가드)) → 릴리스 노트 생성([§4](#4-커밋--body-로-릴리스-노트를-만든다)의 `scripts/release-notes.sh`) → draft release 생성(body = 릴리스 노트). `main`에 반영하지 않은 커밋의 태그이거나 릴리스 검사가 실패하면 여기서 멈추고 draft를 만들지 않는다.
-2. **build-macos / build-windows / build-windows-arm64 / build-linux-x64 / build-linux-arm64** — 각 빌드 스크립트가 로컬 키를 준비해(Linux·macOS 는 `ensure-sign-key.sh`, Windows 는 `build-windows.ps1` 이 직접) 잠금 파일의 공식 플러그인 받기(GitHub Releases, SHA-256 대조) → 빌드(`--profile dist`) → 매니페스트 서명 → GUI 패키징 → 헤드리스 압축 파일(아래 "헤드리스 산출물") → 아티팩트 업로드. GitHub Secret 관여 없음(배경은 [plugin-packaging](plugin-packaging.md) "영구 release 키를 두지 않는 이유").
+2. **build-macos / build-windows / build-windows-arm64 / build-linux-x64 / build-linux-arm64** — `build-macos`·`build-windows`·`build-linux-x64`는 먼저 같은 커밋의 Build Check 실행이 남긴 패키지를 찾고, 있으면 검증한 뒤 빌드 없이 Release에 올린다(아래 [Build Check 패키지 재사용](#build-check-패키지-재사용)). 없거나 검증에 실패하면, 그리고 두 ARM64 잡은 늘 다음 순서로 빌드한다. 각 빌드 스크립트가 로컬 키를 준비해(Linux·macOS 는 `ensure-sign-key.sh`, Windows 는 `build-windows.ps1` 이 직접) 잠금 파일의 공식 플러그인 받기(GitHub Releases, SHA-256 대조) → 빌드(`--profile dist`) → 매니페스트 서명 → GUI 패키징 → 헤드리스 압축 파일(아래 "헤드리스 산출물") → 아티팩트 업로드. GitHub Secret 관여 없음(배경은 [plugin-packaging](plugin-packaging.md) "영구 release 키를 두지 않는 이유").
 3. **publish-release** — draft를 해제해 공개한다. 파일을 올리지 않는다. 사이트 게시는 [8. 사이트 게시](#8-사이트-게시)에서 한다.
+
+#### Build Check 패키지 재사용
+
+태그는 Build Check 세 잡이 성공한 커밋에 붙이므로([5. 태그 + push](#5-태그--push)), 태그 실행은 그 실행이 만든 패키지를 다시 쓴다(2026-12-15 결정). 같은 커밋을 두 번 빌드하지 않기 위해서다. 판단은 잡마다 따로 한다. 한 플랫폼은 받아 올리고 다른 플랫폼은 빌드할 수 있다.
+
+- 남기는 쪽: `build-check.yml`의 세 잡은 빌드 뒤 `scripts/release-reuse-packages.sh stage <잡> dist`를 부른다. 이 스크립트는 `release.yml`에서 같은 이름 잡의 업로드 줄을 읽어 그 파일들만 `dist/release-packages/`로 옮기고, 파일 집합과 체크섬을 확인한다. 빌드가 그 이름의 파일을 만들지 않았으면 Build Check 잡이 실패한다. 옮긴 폴더는 아티팩트 `packages-macos-arm64`·`packages-windows-x64`·`packages-linux-x64`로 올라가고 7일 뒤 만료된다.
+- 받는 쪽: `release.yml`의 `build-macos`·`build-windows`·`build-linux-x64`는 태그 push에서 빌드 앞에 `scripts/release-reuse-packages.sh fetch <잡> <버전> dist`를 부른다. 스크립트는 다음을 차례로 본다.
+  1. `GET /repos/{owner}/{repo}/actions/workflows/build-check.yml/runs?head_sha=<태그 커밋>`으로 그 커밋의 Build Check 실행을 최신부터 읽는다.
+  2. 실행마다 `GET /repos/{owner}/{repo}/actions/runs/<id>/jobs?filter=latest`에서 자기와 이름이 같은 잡의 `conclusion`이 `success`인지 본다. 실행 전체의 결론은 보지 않는다. 다른 플랫폼 잡이 실패한 실행이어도 자기 플랫폼 잡이 성공했으면 쓴다. 잡이 실패·취소됐거나 아직 끝나지 않은 실행은 건너뛴다.
+  3. `GET /repos/{owner}/{repo}/actions/runs/<id>/artifacts?name=<아티팩트 이름>`에서 만료되지 않은(`expired: false`) 아티팩트가 있는지 본다.
+  4. 조건에 맞는 첫 실행의 아티팩트를 `gh run download <id> --name <아티팩트 이름>`으로 `dist` 옆 임시 폴더에 받는다.
+  5. 받은 폴더의 파일 이름 집합이 이 잡이 이 버전으로 올릴 이름과 정확히 같은지, 체크섬 파일이 나머지 파일을 빠짐없이 담는지, 각 파일의 SHA-256이 체크섬 파일의 값과 같은지 확인한다.
+- 다섯 단계를 모두 지나면 파일을 `dist/`로 옮기고 스텝 출력 `reused=true`를 낸다. 빌드 스텝은 건너뛰고, 업로드 스텝은 빌드했을 때와 같은 줄로 같은 이름의 파일을 올린다. 그래서 두 경로의 자산 이름은 같다.
+- 어느 단계에서든 조건에 맞지 않으면 `reused=false`를 내고 잡은 기존 순서대로 빌드한다. 검증(5번)에 실패한 파일은 `dist/`에 들어가지 않으므로 Release에 올라가지 않는다. 이때 잡 로그와 실행 요약에 `failed verification`과 사유를 담은 경고가 남는다. 조건에 맞는 실행이 없을 때는 `No Build Check run`으로 시작하는 알림이 남는다. 재사용 스텝 자체가 실패해도 잡은 빌드로 넘어간다.
+- 어느 경로였는지는 태그 실행의 잡 로그에서 `Reuse Build Check packages` 스텝의 `reused=` 줄과 빌드 스텝이 건너뛰어졌는지로 확인한다.
+- `release.yml`의 수동 실행(`workflow_dispatch`)은 재사용을 시도하지 않고 늘 빌드한다. 두 ARM64 잡은 Build Check에 없으므로 늘 빌드한다.
+- 권한: 다른 실행의 잡·아티팩트를 읽는 데는 `GITHUB_TOKEN`의 `actions: read`가 필요하다. `release.yml`은 워크플로 단위로 `actions: write`를 이미 갖고 있어 더한 권한은 없다.
+- 스크립트의 동작은 `scripts/tests/release-reuse-packages.sh`가 스텁 `gh`로 확인하고, `crates/tasty-doc-guards/tests/release_reuse_packages_script.rs`가 그 시험을 실행한다. 실제 아티팩트 올리기·받기는 이 시험이 보지 않는다.
 
 ### 7. 검증
 
@@ -275,6 +293,7 @@ GitHub Release 에 올리는 파일은 아래 표가 전부다. 사용자가 받
 - 문서·설정 예시 같은 부속 파일도 올리지 않는다. 사용자에게 필요한 내용은 사용자 가이드나 배포물 안에 둔다.
 - 심볼 파일도 자산으로 따로 올리지 않는다. Windows ZIP·헤드리스 ZIP·MSI 는 `tasty.exe` 옆에 짝이 맞는 `tasty.pdb` 를, `plugins\<id>\` 의 plugin exe 옆에 그 exe와 짝인 PDB 를 담고, macOS·Linux 실행 파일은 함수 이름 표를 안에 담는다([배포본의 심볼](crash-diagnostics.md#배포본의-심볼)).
 - 자산을 추가·삭제하려면 이 표, `.github/workflows/release.yml` 의 업로드 줄, 해당 빌드 스크립트, 사용자 가이드의 설치 파일 표를 같은 커밋에서 고친다.
+- `build-macos`·`build-windows`·`build-linux-x64` 의 자산은 태그 실행이 직접 빌드한 파일이거나 같은 커밋의 Build Check 실행이 빌드한 파일이다([Build Check 패키지 재사용](#build-check-패키지-재사용)). 어느 쪽이든 이름은 `release.yml` 의 업로드 줄이 정한다. Build Check 가 아티팩트에 담는 파일과 태그 실행이 받아서 확인하는 파일 이름도 그 업로드 줄에서 읽으므로, 업로드 줄은 `"dist/<이름>"` 꼴에 버전 자리 `${VERSION}` 만 쓴다.
 - `crates/tasty-doc-guards/tests/release_assets_match_the_guide.rs` 가 이 표와 `release.yml` 의 모든 `gh release upload` 대상을 이름과 잡 단위로 양방향 대조한다. glob·셸 변수처럼 이름을 펼칠 수 없는 업로드 대상도 표에 없는 자산으로 실패시킨다. 빌드 스크립트가 실제로 그 이름의 파일을 만드는지는 이 검사가 보지 않는다.
 
 Windows 빌드 스크립트는 태그 없는 `workflow_dispatch`에서도 cleanup 전에 PE·고지·체크섬·산출물 명부를 확인한다. 실제 Release 자산 업로드는 태그를 발행하는 릴리스 단계에서 별도로 확인한다.

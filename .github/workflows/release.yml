@@ -79,7 +79,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # 같은 커밋의 Build Check 실행에서 이 잡이 성공했고 패키지 아티팩트가 남아 있으면 받아서 검증한다.
+      # 검증을 지나면 dist에 두고 빌드를 건너뛴다. 없거나 검증에 실패하면, 또는 이 스텝이 실패하면 아래에서 빌드한다. 수동 실행은 늘 빌드한다.
+      # 기준: docs/dev-guide/release.md#build-check-패키지-재사용
+      - name: Reuse Build Check packages
+        id: reuse
+        if: github.event_name == 'push'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.create-release.outputs.version }}
+        run: bash scripts/release-reuse-packages.sh fetch build-macos "$VERSION" dist
+
       - name: Build DMG + headless tar.gz
+        if: steps.reuse.outputs.reused != 'true'
         run: bash scripts/build-macos-dmg.sh
 
       - name: Upload to release
@@ -125,8 +138,33 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "path=$worktree" >> $env:GITHUB_OUTPUT
 
+      # 같은 커밋의 Build Check 실행에서 이 잡이 성공했고 패키지 아티팩트가 남아 있으면 받아서 검증한다.
+      # 검증을 지나면 패키징 worktree의 dist에 두고 빌드를 건너뛴다. 없거나 검증에 실패하면, 또는 이 스텝이 실패하면 아래에서 빌드한다. 수동 실행은 늘 빌드한다.
+      # shell: bash는 잡의 PATH에서 bash를 찾는다. WSL bash가 잡히지 않도록 git 옆의 Git Bash를 직접 부른다.
+      # 기준: docs/dev-guide/release.md#build-check-패키지-재사용
+      - name: Reuse Build Check packages
+        id: reuse
+        if: github.event_name == 'push'
+        continue-on-error: true
+        shell: pwsh
+        working-directory: ${{ steps.package-tree.outputs.path }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.create-release.outputs.version }}
+        run: |
+          $gitRoot = Split-Path (Split-Path (Get-Command git -ErrorAction Stop).Source -Parent) -Parent
+          $bash = @(
+            (Join-Path $gitRoot 'bin\bash.exe'),
+            (Join-Path (Split-Path $gitRoot -Parent) 'bin\bash.exe'),
+            'C:\Program Files\Git\bin\bash.exe'
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $bash) { throw "Git Bash not found next to $gitRoot" }
+          & $bash scripts/release-reuse-packages.sh fetch build-windows $env:VERSION dist
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       # 빌드 스크립트가 cleanup 전에 PE 머신 타입·체크섬·산출물 명부를 확인하고 로그에 남긴다.
       - name: Build ZIP, MSI and headless ZIP (x64)
+        if: steps.reuse.outputs.reused != 'true'
         shell: pwsh
         working-directory: ${{ steps.package-tree.outputs.path }}
         run: ./scripts/build-windows.ps1 -Arch x64
@@ -197,7 +235,20 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
+      # 같은 커밋의 Build Check 실행에서 이 잡이 성공했고 패키지 아티팩트가 남아 있으면 받아서 검증한다.
+      # 검증을 지나면 dist에 두고 빌드를 건너뛴다. 없거나 검증에 실패하면, 또는 이 스텝이 실패하면 아래에서 빌드한다. 수동 실행은 늘 빌드한다.
+      # 기준: docs/dev-guide/release.md#build-check-패키지-재사용
+      - name: Reuse Build Check packages
+        id: reuse
+        if: github.event_name == 'push'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.create-release.outputs.version }}
+        run: bash scripts/release-reuse-packages.sh fetch build-linux-x64 "$VERSION" dist
+
       - name: Build tar.gz + deb + rpm + AppImage + headless tar.gz
+        if: steps.reuse.outputs.reused != 'true'
         run: bash scripts/build-linux.sh
 
       - name: Upload to release

@@ -281,6 +281,8 @@ GitHub Actions에서 headless 잡을 재실행하면 두 보조 잡도 다시 �
 Linux ARM64·Windows ARM64의 빌드·검사 잡은 `release.yml`에만 둔다. push·PR 워크플로와 수동 점검·릴리스 후보 패키징
 워크플로(`build-check.yml` 등)에는 ARM64 잡을 두지 않고, x64 러너에서 ARM64 타깃을 지정하는 교차 검사(`--target aarch64-*`)도
 두지 않는다. 그래서 ARM64에서만 깨지는 컴파일·패키징 회귀는 태그 release 실행(또는 release의 수동 실행)에서 처음 드러난다.
+같은 이유로 태그 실행이 Build Check 패키지를 받아 올리는 것은 x64·macOS 세 잡뿐이고 두 ARM64 잡은 늘 빌드한다
+([Build Check 패키지 재사용](release.md#build-check-패키지-재사용)).
 
 - 예외: 모바일 타깃 검사(`check-android`의 `--target aarch64-linux-android`)와 macOS arm64 플랫폼 검사(`check-macos`,
   build-check의 `build-macos`)는 평상시 CI에 남긴다.
@@ -362,6 +364,7 @@ self-hosted 잡들은 러너를 공유하므로 실행 대기와 빌드 시간�
 
 - macOS dist 빌드 잡(`build-macos`)은 다른 작업과 공유하지 않는 macOS 전용 러너에서 돈다. 전용 러너에서의 GH 실행 실측이 없어 이전 공유 러너에서 정한 180분을 쓴다. 전용 러너에서 첫 GH 실행 뒤 같은 규칙(실측 최대 × 배수)으로 다시 정한다. 참고값으로 같은 러너의 화면 세션에서 `build-macos-dmg.sh`를 직접 실행하면 17분 23초, check-macos 잡(cold)은 14.9분이 걸렸다. 두 값은 규칙의 실측·대리로 쓰지 않는다.
 - release `create-release`의 실측 최대 0.2분은 릴리스 검사 스텝(`scripts/release-epaint-check.sh`)을 넣기 전 값이다. 그 스텝의 러너 실측이 아직 없어, 빈 target 폴더로 같은 스크립트를 빌드 머신에서 돌린 시간 8초(2026-12-10, 1회)를 대리로 더한다. 더한 값 0.34분 × 3도 10분 아래라 상한은 그대로다. 첫 태그 실행이 끝나면 자기 실측으로 바꾼다.
+- release의 `build-macos`·`build-windows`·`build-linux-x64`가 Build Check 패키지를 받아 올리는 경로([Build Check 패키지 재사용](release.md#build-check-패키지-재사용))의 잡 시간은 미측정이다. 받지 못하면 빌드하므로 상한은 빌드 경로의 값을 그대로 둔다. build-check 세 잡의 실측은 아티팩트 올리기 스텝을 넣기 전 값이다.
 - release의 Linux ARM64 패키징 잡(`build-linux-arm64`, GitHub 호스트 러너 `ubuntu-24.04-arm`)은 그 러너의 release 실행이 아직 없어, 같은 스크립트·설치 스텝을 같은 러너 라벨에서 실행한 build-check 수동 실행 1회(46363813746, 2026-11-30, 시험 브랜치, 33.3분, 설치 스텝 포함)를 대리로 쓴다. 대리값에는 release의 자산 업로드가 들어 있지 않다. 첫 태그 실행이 끝나면 자기 실측으로 바꾼다.
 
 | 워크플로 | 잡 | 성공 | 실패 | 실측 최대(분) | 배수 | timeout-minutes |
@@ -556,7 +559,9 @@ self-hosted 러너에서 도는 일반 검사 잡은 이전 실행의 `target/`�
   작업 폴더를 통째로 지우고(로그 `Deleting the contents of …`) 다시 받는다. 그때도 `Removing target/` 줄 없이
   `target-absent`로 시작한다.
 - 처음부터 빌드하는 잡: `build-check.yml`(release push·수동 패키징)은 checkout에 `clean: true`를 적어 둔다. `release.yml`은
-  기본값(`clean: true`)으로 태그 push와 수동 실행 모두 `target`을 지운다. 패키징 스크립트가 이전 실행의 산출물을
+  기본값(`clean: true`)으로 태그 push와 수동 실행 모두 `target`을 지운다. 태그 push의 `build-macos`·`build-windows`·`build-linux-x64`는
+  같은 커밋의 Build Check 실행이 남긴 패키지가 있으면 빌드하지 않고 그 패키지를 올린다. 그 패키지도 처음부터 빌드한 것이다
+  ([Build Check 패키지 재사용](release.md#build-check-패키지-재사용)). 패키징 스크립트가 이전 실행의 산출물을
   고를 수 있어서다(`scripts/build-linux.sh`의 `ls -t target/debian/…`, `scripts/build-windows.ps1`의 DLL 수집).
   Windows x64 패키징 두 잡은 `windows-package/`에 체크아웃한다. 빌드는 러너 임시 폴더의 새 Git worktree에서
   실행해 패키징 checkout의 Cargo 설정을 적용한다. 각 실행 시도는 별도 경로를 쓰고 자기 worktree를 정리한다.
@@ -817,7 +822,7 @@ ASCII 중심 `strings`는 한글 이름을 놓친다. 로그에서 ignored와 �
 | Linux 기본 feature clippy | `cargo clippy --workspace --all-targets --locked -- -D warnings` (`check-linux-gui` 의 `cargo clippy (linux, gui)` 스텝과 같은 명령) | 해당 작업의 최종 검증. 패키지만 지정한 결과로 대신하지 않음 |
 | headless clippy | `cargo clippy --workspace --all-targets --no-default-features --locked -- -D warnings` (`check-windows`와 같은 선택 범위, Linux CI는 `--exclude tasty-gallery` 추가) | headless 경로나 `cfg(not(feature = "gui"))` 코드를 바꿨을 때. 그 코드는 위 기본 feature clippy 에 보이지 않는다. `-D warnings` 라 workspace 멤버의 rustc·Clippy lint 경고는 하나라도 실패다. Cargo 자체 메시지(future-incompat 보고, build script 의 `cargo:warning`)는 실패로 바뀌지 않는다. `let_underscore_must_use` 도 같다 — 사유를 주석으로만 남기면 lint 가 발동할 수 있고, 충족된 문장 단위 `expect` 는 그 진단을 억제한다([error-handling](error-handling.md)의 「`clippy::let_underscore_must_use` 는 무엇을 세는가」) |
 | headless release clippy | `cargo clippy --workspace --all-targets --no-default-features --release --locked -- -D warnings` (Linux CI는 `--exclude tasty-gallery` 추가) | debug 핸들러만 쓰는 정의나 `cfg(debug_assertions)` 경계를 바꿨을 때. 그 정의의 미사용 진단은 debug 조합의 clippy 에 보이지 않는다([headless 빌드 경계](headless-build-boundaries.md)). 판정 기준은 위 headless clippy 행과 같다 |
-| dist 빌드 | `bash scripts/build-macos-dmg.sh` · `./scripts/build-windows.ps1` · `bash scripts/build-linux.sh` | build-check.yml: release 브랜치 push(머리 커밋과 관계없이)와 수동 실행. 태그 push는 부르지 않는다. develop push·PR에서는 돌지 않는다([릴리스 단계](release.md#릴리스-단계)) |
+| dist 빌드 | `bash scripts/build-macos-dmg.sh` · `./scripts/build-windows.ps1` · `bash scripts/build-linux.sh` | build-check.yml: release 브랜치 push(머리 커밋과 관계없이)와 수동 실행. 태그 push는 부르지 않는다. develop push·PR에서는 돌지 않는다([릴리스 단계](release.md#릴리스-단계)). 세 잡은 만든 패키지를 아티팩트로 7일 동안 남기고 같은 커밋의 태그 실행이 받아 올린다([Build Check 패키지 재사용](release.md#build-check-패키지-재사용)) |
 
 ### 크레이트를 지목한 clippy 는 push 와 다른 feature 집합을 잰다
 
