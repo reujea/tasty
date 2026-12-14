@@ -7794,3 +7794,7 @@ show_full_tree_desc = "新しく開く子グラフのポップアップとサー
 
 [graph]
 remote_unsupported_hint_no_host = "グラフを表示するには、リモートの Tasty を更新してください。"
+
+[screenshot_region]
+hint_idle = "画像をドラッグして範囲を選択してください。"
+hint_dragging = "離すとこの範囲がコピーされます。"

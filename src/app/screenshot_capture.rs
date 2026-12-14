@@ -569,19 +569,59 @@ impl WorkerDestination {
     }
 }
 
+fn capture_region() -> Result<std::path::PathBuf, CaptureError> {
+    #[cfg(windows)]
+    {
+        let style = region_style().map_err(CaptureError::Tool)?;
+        crate::platform::screen_capture::capture_interactive(&style)
+    }
+    #[cfg(not(windows))]
+    crate::platform::screen_capture::capture_interactive()
+}
+
+/// 색과 번역은 스크립트 본문에 삽입하지 않고 자식 프로세스의 데이터로만 전달한다.
+#[cfg(any(windows, test))]
+fn region_style() -> anyhow::Result<String> {
+    use crate::i18n::t;
+    use tasty_design_tokens::{dtcg, generated::semantic};
+    let tokens = dtcg::parse(tasty_design_tokens::DTCG_JSON)?;
+    let theme = crate::theme::theme();
+    let mode = if theme.is_light {
+        dtcg::ThemeMode::Latte
+    } else {
+        dtcg::ThemeMode::Mocha
+    };
+    let dim = tokens.resolve("semantic.capture-dim-bg", mode)?;
+    let alpha = dim
+        .rsplit_once(',')
+        .ok_or_else(|| anyhow::anyhow!("invalid capture dim token"))?
+        .1
+        .trim_end_matches(')')
+        .trim()
+        .parse::<f32>()?;
+    let dark = tokens.resolve("semantic.capture-edge-dark", mode)?;
+    let light = tokens.resolve("semantic.capture-edge-light", mode)?;
+    let opaque = |c: tasty_type_appearance::color::HexColor| c.with_alpha(255).to_hex();
+    Ok(serde_json::json!({
+        "words":[t("screenshot_region.hint_idle").to_string(),t("screenshot_region.hint_dragging").to_string(),t("button.cancel").to_string()],
+        "colors":[opaque(theme.bg_app()),opaque(theme.bg_sidebar()),opaque(theme.text_primary()),opaque(theme.text_secondary()),opaque(theme.separator.unpremultiplied()),opaque(theme.border_frame()),dark,light,dark],
+        "dimensions":[theme.capture_band_height().value(),theme.capture_stage_inset().value(),theme.capture_edge_width().value(),theme.capture_min_drag().value(),semantic::SPACE_MD.value(),semantic::FONT_SIZE_BODY.value(),alpha]
+    }).to_string())
+}
+
 /// 캡처한 파일을 읽어 목적지에 맞게 준비한다. 큰 그림의 디코딩도 여기(워커)에서 한다.
 fn capture_and_maybe_read(destination: WorkerDestination) -> Result<CapturedFile, CaptureError> {
     let for_mirror = match destination {
         WorkerDestination::Local => false,
         WorkerDestination::Mirror => true,
         WorkerDestination::Queue(_) => {
-            let path = crate::platform::screen_capture::capture_interactive()?;
+            let path = capture_region()?;
             return prepare_queue_file(path);
         }
     };
     // 사용자가 영역을 고르는 동안 복사한 내용을 캡처 이전 상태로 잘못 기록하지 않게 먼저 읽는다.
     let clipboard_before = for_mirror.then(local_clipboard_fingerprint).flatten();
-    let path = crate::platform::screen_capture::capture_interactive()?;
+    let path = capture_region()?;
     // 캡처 뒤 파일 읽기 실패는 사용자 취소·캡처 권한 거절과 구별한다.
     let bytes = std::fs::read(&path).map_err(|e| CaptureError::Storage(e.into()))?;
     let payload = if for_mirror {

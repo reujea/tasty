@@ -7794,3 +7794,7 @@ show_full_tree_desc = "새로 여는 자식 그래프 팝업과 서피스의 전
 
 [graph]
 remote_unsupported_hint_no_host = "그래프를 보려면 원격 Tasty를 업데이트하세요."
+
+[screenshot_region]
+hint_idle = "이미지에서 드래그해 영역을 선택하세요."
+hint_dragging = "놓으면 이 영역이 복사됩니다."

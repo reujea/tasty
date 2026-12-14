@@ -270,3 +270,13 @@ fn a_pending_request_of_an_ended_session_does_not_start() {
         CaptureDestination::Clipboard
     ));
 }
+
+#[test]
+fn region_style_resolves_the_palette_and_scaled_drag_threshold() {
+    crate::i18n::init("en");
+    let style: serde_json::Value = serde_json::from_str(&region_style().unwrap()).unwrap();
+    assert_eq!(style["dimensions"][3], 4.0);
+    assert_eq!(style["dimensions"][6], 0.5);
+    assert_eq!(style["colors"].as_array().unwrap().len(), 9);
+    assert_eq!(style["words"].as_array().unwrap().len(), 3);
+}

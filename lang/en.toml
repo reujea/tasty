@@ -7884,3 +7884,7 @@ show_full_tree_desc = "Sets the initial full tree checkbox state in new child gr
 
 [graph]
 remote_unsupported_hint_no_host = "Update remote Tasty to view graphs."
+
+[screenshot_region]
+hint_idle = "Drag to select an area of the picture."
+hint_dragging = "Release to copy this area."

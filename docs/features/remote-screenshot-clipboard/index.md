@@ -22,7 +22,7 @@
 
 - **macOS**: `screencapture -i` (사용자가 영역 선택, Esc 로 취소 가능).
 - **Linux**: Wayland 는 `grim`+`slurp` → `gnome-screenshot -a` 순, X11 은 `gnome-screenshot -a` → `scrot -s` → ImageMagick `import` 순으로 시도한다. 후보는 `PATH` 에서 실행 가능한 파일을 찾아 고른다. `grim`+`slurp` 는 둘 다 있을 때만 후보가 되므로 `slurp` 만 있으면 선택 UI를 열지 않고 다음 후보로 넘어간다.
-- **Windows**: 인터랙티브 영역선택에 쓸 만한 OS 표준 동기 CLI 가 없어(Snipping Tool `ms-screenclip:` 은 파일이 아니라 클립보드 이미지로만 출력) PowerShell + `System.Drawing`/`System.Windows.Forms.SystemInformation.VirtualScreen` 로 **전체 가상화면**을 캡처한다(알려진 한계, 인터랙티브 영역선택 아님).
+- **Windows**에서는 PowerShell의 별도 STA에서 WinForms 선택 창을 띄운다. 가상 화면을 메모리로 복사하고 창보다 큰 그림은 비율을 유지해 축소한다. 두 축 모두 4 논리 픽셀 이상 끌고 놓으면 선택 영역만 원본 해상도로 저장한다. Esc, 창 닫기, 클릭, 기준보다 짧은 끌기는 클립보드와 파일을 바꾸지 않는다.
 - 저장 위치: `~/.tasty/screenshots/screenshot-<epoch_ms>.png`.
 
 ### 결과 분류
@@ -52,7 +52,7 @@
 | `gnome-screenshot -a` | 없음 | 정상 종료인데 파일 없음 | gnome-screenshot 41.0 실측: Esc 에 종료 코드 0과 파일 없음. 종료 상태로 취소와 실패를 구별할 수 없다 |
 | `import` | 없음 | 정상 종료인데 파일 없음 | 설치되지 않은 환경이라 실제 실행은 하지 않았다 |
 | `screencapture -i` (macOS) | 없음 | 파일 없음(종료 상태와 무관) | 취소의 종료 코드가 macOS 버전마다 달라 파일이 없으면 출력 없음으로 둔다. 실 기기 측정은 하지 않았다 |
-| PowerShell (Windows) | 없음(선택 UI 없음) | 없음 | 비정상 종료, 그리고 정상 종료인데 파일 없음은 모두 도구 실패다. 실 기기 측정은 하지 않았다 |
+| PowerShell (Windows) | 선택 창 종료 코드 20 | 없음 | 그 밖의 비정상 종료와 정상 종료 뒤 파일이 없는 경우는 도구 실패다. |
 
 ### 화면 기록 권한 (macOS)
 

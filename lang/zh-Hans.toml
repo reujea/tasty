@@ -8090,3 +8090,7 @@ show_full_tree_desc = "设置新打开的父子关系图弹窗和 Surface 中完
 
 [graph]
 remote_unsupported_hint_no_host = "请更新远程 Tasty 以查看图。"
+
+[screenshot_region]
+hint_idle = "拖动以选择图片区域。"
+hint_dragging = "松开以复制此区域。"
