@@ -2000,9 +2000,9 @@ mod tab_key_tests {
         }
     }
 
-    /// L2 목록의 마지막이 가져오기/내보내기이고, 그 행만 위에 구분선을 갖는다.
+    /// 마지막 묶음은 macOS에서 Alt 키로 시작하고 모든 OS에서 가져오기/내보내기로 끝난다.
     #[test]
-    fn import_export_is_the_separated_last_keybindings_section() {
+    fn keybindings_end_with_one_separated_group_and_import_export_last() {
         let mut st = SettingsUiState::new();
         st.active_tab = SettingsTab::Keybindings;
         let sections = build_l2_sections(&mut st);
@@ -2012,6 +2012,19 @@ mod tab_key_tests {
             L2Select::Keybindings(KeybindingsSubTab::ImportExport)
         ));
         assert_eq!(sections.iter().filter(|s| s.separated).count(), 1);
+        #[cfg(target_os = "macos")]
+        {
+            let [.., alt, _] = sections.as_slice() else {
+                panic!("missing Alt key section");
+            };
+            assert!(matches!(
+                alt.select,
+                L2Select::Keybindings(KeybindingsSubTab::AltKey)
+            ));
+            assert!(alt.separated);
+            assert!(!last.separated);
+        }
+        #[cfg(not(target_os = "macos"))]
         assert!(last.separated);
     }
 

@@ -496,14 +496,15 @@ Settings › Keybindings › **Import / Export** 는 위 [이식 번들](#이식
 Settings 의 Keybindings 탭은 액션을 서브탭으로 묶고, 그 순서는 **유비쿼터스 언어 계층**을 따른다. 서브탭 enum: `KeybindingsSubTab`(`src/view/settings/ui/keybindings_tab.rs`).
 
 ```
-General → Workspace → Pane → Tab → Surface → Clipboard → Zoom → Explorer → Scripts → Preset → Plugins ─ Import / Export
+General → Workspace → Pane → Tab → Surface → Clipboard → Zoom → Explorer → Scripts → Preset → Plugins ─ [Alt key (macOS)] → Import / Export
           \________ 계층 순서 ________/
 ```
 
 - **General / Clipboard / Zoom / Explorer**: 계층에 속하지 않는 전역·기능별 단축키.
 - **Workspace → Pane → Tab → Surface**: [구조 계층](../../concepts/hierarchy.md) 순서.
 - **Scripts / Preset / Plugins**: 스크립트 바인딩 · 프리셋 적용 · 플러그인 기여 단축키.
-- **Import / Export**: 구성 전량의 파일 이식(항상 맨 끝, 위에 separator). [가져오기 / 내보내기](#가져오기--내보내기).
+- **Alt key**는 macOS에서만 보인다. 구분선은 macOS에서 Alt key 위에, 다른 OS에서는 Import / Export 위에 하나만 둔다.
+- **Import / Export**는 항상 맨 끝에 있으며 단축키 구성을 파일로 옮긴다. [가져오기 / 내보내기](#가져오기--내보내기).
 
 각 서브탭 *내부* 항목 순서: **① 생성/분할 → ② 탐색(next/prev/focus) → ③ 수정(rename/convert) → ④ 닫기 → ⑤ 수식키(modifier, separator 로 구분)**.
 
