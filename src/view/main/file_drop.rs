@@ -1,5 +1,5 @@
 //! 외부 파일 드롭. hover 경로는 안내에, 완료 경로는 프레임 끝의 DispatchFile 처리에 사용한다.
-//! X11 DroppedFile에는 좌표가 없어 보관 중인 cursor_position으로 대상을 고른다.
+//! X11 DroppedFile에는 좌표가 없어 드래그 중 마지막으로 조회한 위치로 대상을 고른다.
 //! 네이티브 Wayland는 끄는 동안 포인터가 창을 떠난 것으로 보이므로 data device 좌표를 함께 넘긴다.
 
 use std::path::PathBuf;
@@ -76,6 +76,10 @@ fn explorer_drop(
 impl MainView {
     pub(crate) fn handle_hovered_file(&mut self, path: PathBuf) {
         let cursor = self.cursor_position.map(|p| (p.x as f32, p.y as f32));
+        #[cfg(target_os = "linux")]
+        if self.state.drop_hover.is_none() {
+            self.xdnd_pointer = super::x11_drop::Pointer::watch(&self.base.winit);
+        }
         self.hover_file_at(path, cursor);
     }
 
@@ -93,6 +97,10 @@ impl MainView {
     }
 
     pub(crate) fn handle_hovered_file_cancelled(&mut self) {
+        #[cfg(target_os = "linux")]
+        {
+            self.xdnd_pointer = None;
+        }
         crate::explorer_ui::view::drag::take_os_drop(&mut self.state.explorer_views);
         if self.state.drop_hover.take().is_some() {
             self.base.state.dirty = true;
@@ -142,6 +150,12 @@ impl MainView {
     }
 
     pub(crate) fn handle_dropped_file(&mut self, path: PathBuf) {
+        #[cfg(target_os = "linux")]
+        if let Some(pointer) = self.xdnd_pointer.take() {
+            self.state.pending_drop_position = pointer
+                .position()
+                .map(|(x, y)| (PhysicalPx(x), PhysicalPx(y)));
+        }
         self.state.pending_file_drops.push(path);
         // OS가 취소 이벤트를 보내지 않아도 hover 표시를 지운다.
         self.state.drop_hover = None;

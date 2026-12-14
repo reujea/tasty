@@ -35,6 +35,8 @@ mod shutdown;
 mod titlebar_press;
 pub(crate) mod vi_copy;
 mod vi_key_node;
+#[cfg(target_os = "linux")]
+mod x11_drop;
 
 pub(crate) mod ime;
 mod ime_owner;
@@ -66,6 +68,8 @@ pub struct MainView {
     /// 창 역할. 만들 때 정하고 바꾸지 않는다(`role.rs`).
     role: role::WindowRole,
     pub(crate) state: MainViewState,
+    #[cfg(target_os = "linux")]
+    xdnd_pointer: Option<std::sync::Arc<x11_drop::Pointer>>,
     pub(crate) cursor_position: Option<winit::dpi::PhysicalPosition<f64>>,
     /// 마지막 창 안 좌표. 창 밖에서 도착한 버튼 뗌에 쓴다.
     last_drag_position: Option<winit::dpi::PhysicalPosition<f64>>,
@@ -259,6 +263,8 @@ impl MainView {
             base,
             role: role::WindowRole::Main,
             state,
+            #[cfg(target_os = "linux")]
+            xdnd_pointer: None,
             cursor_position: None,
             last_drag_position: None,
             dragging_divider: None,
