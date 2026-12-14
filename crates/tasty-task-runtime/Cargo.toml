@@ -6,7 +6,6 @@ license = "MIT"
 description = "Task execution, runner lifecycle, hook completion, and engine task scopes"
 
 [dependencies]
-tasty-workflow = { path = "../tasty-workflow" }
 tasty-agent = { path = "../tasty-agent" }
 tasty-memory = { path = "../tasty-memory" }
 tasty-ipc = { path = "../tasty-ipc" }

@@ -442,9 +442,6 @@ fn format_task_get(result: &serde_json::Value) -> Result<()> {
     } else {
         outln!("state: {state}")?;
     }
-    if let Some(placement) = result.get("placement") {
-        outln!("placement: {placement}")?;
-    }
     for line in task_postprocess_lines(result) {
         outln!("{line}")?;
     }

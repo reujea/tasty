@@ -945,33 +945,3 @@ fn the_instruction_tells_how_to_ask_for_input() {
 
 #[path = "agent_session_tests.rs"]
 mod session;
-
-#[test]
-fn replaced_workflow_surface_never_receives_the_pending_instruction() {
-    let (_td, ctx) = fresh_ctx();
-    let fake = FakeProvider::install(&ctx, "active");
-    let mut exec = HostExecutor::new(ctx.clone());
-    let mut task = create(&ctx, existing(), v2());
-    task.metadata = json!({"workflow_generation":"test:1"});
-    ctx.with_store(|mem| {
-        TaskStore::new(mem, HOST_OWNER, ctx.agent_seq.as_ref())
-            .put(&task)
-            .unwrap()
-    });
-    ctx.budget
-        .session_opened(7, "test:1".into(), Some("claude".into()));
-    let h = dispatch(&mut exec, &ctx, &task);
-    assert!(
-        exec.verify_generation(task.workspace_id, &task.id, 7)
-            .is_ok()
-    );
-    assert!(matches!(exec.poll(&h), PollOutcome::Active));
-    ctx.budget.session_closed(7);
-    assert!(matches!(exec.poll(&h), PollOutcome::Failed(e) if e.contains("closed or replaced")));
-    ctx.budget
-        .session_opened(7, "test:2".into(), Some("claude".into()));
-    assert!(matches!(exec.poll(&h), PollOutcome::Failed(e) if e.contains("closed or replaced")));
-    fake.set("idle");
-    assert!(matches!(exec.poll(&h), PollOutcome::Failed(_)));
-    assert!(fake.sent(".tell").is_empty());
-}

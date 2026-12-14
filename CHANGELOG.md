@@ -34,11 +34,9 @@
 
 - **(BREAK) 플러그인 설정 선언 검사**: 한 플러그인에서 여러 항목이 같은 `storage_key`를 사용하거나 숫자 항목의 기본값·최솟값·최댓값이 유한하지 않으면 매니페스트를 거절한다.
 
-- Workflow가 원격 task를 배치할 때 들어갈 수 있는 노드 가운데 예산이 가장 많이 남는 노드를 고른다. 전에는 노드 이름순으로 처음 들어갈 수 있는 노드를 골랐다.
-
 ### Removed
 
-- **(BREAK) 내장 이슈 workflow 제거**: `tasty agent workflow-submit --conductor`, `tasty-workflow native`·`conductor` 하위 명령, runner task `workflow.review`·`workflow.integrate`, `workflow-pool.json`의 `integration` 설정, 별도 CLI 계획 파일의 `merge` job을 없앴다. `workflow.place`의 `feedback` 인자는 `context`로 바뀌었고, 앞 task의 결과를 형식 검사 없이 agent 지시문 뒤에 데이터로 붙인다(전에는 `verdict`·`reviewed_sha`·`findings` 형식만 받았다). 구현·리뷰·병합 순서는 `workflow-submit`에 내는 정의로 직접 작성한다. `integration` 키가 남은 `workflow-pool.json`과 `merge` job이 남은 계획 파일은 읽지 못한다. `workflow.place`와 노드 배치, 별도 CLI의 `run`·`nodes`·`status`·`cancel`은 그대로다.
+- **(BREAK) 여러 머신 workflow 배치 제거**: 0.15.2에서 들어온 원격 배치를 모두 없앴다. runner task `workflow.place`·`workflow.review`·`workflow.integrate`, `tasty agent workflow-submit --conductor`, 별도 도구 `tasty-workflow`(모든 하위 명령과 계획 파일 형식), 요청 채널 메서드 `workflow.node`, 노드 설정 `workflow-node.json`과 중앙 설정 `workflow-pool.json`, `task-get` 응답의 `placement`가 없어졌다. 이 기능은 git 커밋을 받아 작업본을 만들고 결과 커밋을 돌려주는 한 가지 쓰임새에 묶여 있었다. 머신 배치는 기술 스택과 무관한 방식으로 다시 설계한다.
 
 ### Fixed
 
@@ -65,7 +63,7 @@
 
 ### Added
 
-- **Workflow에서 작업별로 실행할 머신을 지정할 수 있다.** 등록한 노드의 라벨·지원 작업·CPU·메모리 예산을 조회하고 `workflow.place`로 원격 작업을 실행한다. 중앙이 인수한 커밋을 다음 노드가 빌드한다. `tasty agent workflow-submit --conductor`는 이슈별 구현과 두 리뷰, 병합 검사를 v2 실행으로 제출한다. [설정과 명령](docs/dev-guide/distributed-workflow.md)
+- **Workflow에서 작업별로 실행할 머신을 지정할 수 있다.** 등록한 노드의 라벨·지원 작업·CPU·메모리 예산을 조회하고 `workflow.place`로 원격 작업을 실행한다. 중앙이 인수한 커밋을 다음 노드가 빌드한다. `tasty agent workflow-submit --conductor`는 이슈별 구현과 두 리뷰, 병합 검사를 v2 실행으로 제출한다.
 - **설정 창 Resource budget 페이지가 Claude·Codex 세션의 잰 평균을 보인다.** 세션 사용량 칸 아래에 창을 열 때 떠 있는 그 종류 세션들의 평균(세션 프로세스 트리의 메모리, 세션이 뜬 뒤의 평균 CPU)이 나온다. 참고 값이고 칸이나 장부에 자동으로 쓰지 않는다. 떠 있는 세션이 없으면 "No measurements yet" 이다.
 - **같은 장비에서 예산을 설정해 도는 다른 Tasty 인스턴스를 알린다.** 장비 예산 장부는 인스턴스마다 따로라 두 인스턴스가 저마다 예산을 나눠 주면 합이 장비를 넘을 수 있다. 예산이 있는 인스턴스는 홈 밖의 사용자별 등록부에 자기 기록을 두고, 다른 살아 있는 인스턴스의 기록이 있으면 `tasty agent budget-list`(IPC `agent.budget_list`)가 `other_instances`(`pid`·`start`·`home`)를 싣고 설정 창 Resource budget 페이지가 경고 상자를 보인다. 판정에는 쓰지 않는다. 다른 사용자의 인스턴스는 보이지 않는다.
 - **설정 창 Misc 에 Resource budget 페이지가 생겼다.** 장비 예산(CPU·메모리)과 Claude·Codex 세션 한 개의 사용량 값을 설정 창에서 고친다. 칸은 `tasty agent budget-set` 이 받는 글자(`2`, `1500m`, `48Gi`)를 그대로 받고, 빈 칸은 장비 예산에서 제한 없음, 세션 사용량에서 0 이다. 상한을 넘는 값은 확정할 때 상한으로 맞추고, 0 으로 저장되는 장비 예산 값에는 경고 한 줄이 붙는다. 칸 아래에 이 장비의 논리 코어 수와 전체 메모리가 읽기 전용으로 보인다. `tasty debug settings open --tab misc --subtab budget` 로 연다.

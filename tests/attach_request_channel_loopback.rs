@@ -1,5 +1,5 @@
 //! 실행한 서버에 handshake v2 요청 채널(`purpose = request`)을 열어 `workspace.overview`를 읽는다.
-//! 별도 등록한 workflow.node 외의 비허용 메서드는 `-32601`로 답한다(docs/features/remote-attach/index.md).
+//! 비허용 메서드는 `-32601`로 답한다(docs/features/remote-attach/index.md).
 
 // 이유: 시험의 정리용 결과 무시는 제품 코드의 오류 처리 목록과 구분한다.
 #![allow(clippy::let_underscore_must_use)]
@@ -69,41 +69,6 @@ fn other_methods_are_not_found_on_the_request_channel() {
     client
         .call("workspace.overview", json!({}), CALL_WAIT)
         .expect("the channel still answers");
-}
-
-#[test]
-fn workflow_probe_requires_a_registered_device_and_tracks_participation() {
-    let server = common::shared();
-    let client = open_request_channel(server.port());
-    let probe = || {
-        client.call(
-            "workflow.node",
-            json!({"node":"test","key":"","request":{"op":"probe"}}),
-            CALL_WAIT,
-        )
-    };
-    assert!(probe().is_err());
-    let home = server.tasty_home();
-    let configure = |controller: String, enabled: bool| {
-        let config = json!({
-            "controller":controller, "node":"test","enabled":enabled,
-            "workspace":server.create_workspace("node").id,
-            "labels":["cpu"],"repo":home,"root":home.join("work"),
-            "port_file":server.user_home().join(common::TEST_PORT_FILE),
-            "recipes":{"check":{"command":{"kind":"run","command":["true"]}}}
-        });
-        std::fs::write(home.join("workflow-node.json"), config.to_string()).unwrap();
-    };
-    configure("other".into(), true);
-    assert!(probe().is_err());
-    let id = attach_common::client_key().id().to_string();
-    configure(id.clone(), true);
-    let reply = probe().expect("authorized node probe");
-    assert_eq!(reply["recipes"], json!(["check"]));
-    assert!(reply["budget"].is_object());
-    configure(id, false);
-    assert_eq!(probe().unwrap()["recipes"], json!([]));
-    std::fs::remove_file(home.join("workflow-node.json")).unwrap();
 }
 
 #[cfg(unix)]

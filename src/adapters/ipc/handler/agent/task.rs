@@ -284,9 +284,6 @@ fn task_with_phase(task: &Task, handles: &std::collections::HashSet<TaskId>) -> 
 
 /// 입력을 기다리는 task 면 기다리는 내용과 답할 명령(`awaiting_input`)을 싣는다.
 pub(super) fn with_task_status(v: &mut Value, task: &Task) {
-    if let (Some(placement), Some(obj)) = (task.workflow_placement(), v.as_object_mut()) {
-        obj.insert("placement".into(), placement);
-    }
     if let (Some(view), Some(obj)) = (
         tasty_agent::task::input_wait::awaiting_view(task, now_ms()),
         v.as_object_mut(),

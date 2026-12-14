@@ -320,11 +320,6 @@ impl HostExecutor {
                 poll,
             } => {
                 let params = typed_inputs::custom_params(task, params);
-                if ipc_method == tasty_workflow::native::PLACE {
-                    return self
-                        .placement(task, params)
-                        .map_err(DispatchFailure::Permanent);
-                }
                 let started_ms = now_ms();
                 // IPC를 먼저 실행한 뒤 완료 전략을 해석한다. 전략 해석 실패가 이미 실행한 요청을 되돌리지는 않는다.
                 // 시작한 뒤 응답 대기 상한을 넘긴 요청은 다시 보내지 않고 늦은 응답을 기다린다.

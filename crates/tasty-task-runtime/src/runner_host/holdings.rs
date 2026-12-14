@@ -50,7 +50,7 @@ pub(crate) fn resumes_after_restart(
     }
 }
 
-/// 지금 회차의 Run, 후처리 또는 기록이 남은 분산 작업을 복원할 수 있는지 확인한다.
+/// 지금 회차의 Run 또는 후처리를 복원할 수 있는지 확인한다.
 fn handle_resumes(value: MemoryValue, task: &Task) -> bool {
     let attempt = task.attempt.as_ref();
     let phase = attempt
@@ -66,23 +66,6 @@ fn handle_resumes(value: MemoryValue, task: &Task) -> bool {
     }
     match (serde_json::from_value::<DispatchHandle>(value), phase) {
         (Ok(DispatchHandle::ShellProcess { .. }), None) => true,
-        // A workflow poll owns its permit until the journal confirms the
-        // outcome, including when the task declares no CPU or memory demand.
-        (
-            Ok(DispatchHandle::PolledDispatch {
-                workspace_id,
-                poll_method,
-                poll_params,
-                ..
-            }),
-            None,
-        ) => {
-            poll_method == tasty_workflow::native::POLL
-                && workspace_id == task.workspace_id
-                && current_attempt.is_some()
-                && poll_params["attempt"][0] == workspace_id
-                && poll_params["attempt"][2].as_str() == current_attempt
-        }
         (
             Ok(DispatchHandle::PostprocessProcess { run, .. }),
             Some(PostprocessPhase::Started { run: started, .. }),

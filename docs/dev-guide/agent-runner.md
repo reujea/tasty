@@ -1,7 +1,5 @@
 # Agent task runner
 
-[여러 머신에서 실행하는 workflow](distributed-workflow.md)
-
 ## 원칙과 현재 동작
 
 [플러그인 경계](../principles/plugins.md)에 따라 특정 제품에 대한 실행 규칙은 해당 플러그인이 소유한다. 공용 child_env가 지우는 제품 세션 변수는 설치·활성 플러그인의 매니페스트 선언에서 온다. 일반 task·후처리·재시도 계약 자체를 특정 제품 기능으로 보지는 않는다.

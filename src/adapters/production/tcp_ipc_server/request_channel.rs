@@ -1,5 +1,5 @@
 //! handshake v2 요청 채널(`purpose = request`). 허용한 메서드만 IPC 명령 큐로 주 스레드에 보내고,
-//! workflow.node 는 등록 기기를 검사해 별도로 처리한다. 나머지 메서드는 큐에 넣지 않고 `-32601` 로 답한다.
+//! 나머지 메서드는 큐에 넣지 않고 `-32601` 로 답한다.
 //!
 //! 큐에 넣은 요청의 호출자 문맥은 포워딩 포트의 일반 JSON-RPC 와 같은 `Local` 이다. 연결 경계는 SSH 와 handshake(레코드
 //! 토큰·기기 서명)이고 별도 권한 검사는 없다(docs/features/remote-attach/index.md "원격 요청 채널").
@@ -19,9 +19,6 @@ use crate::ipc::server::IpcWaker;
 
 /// 요청 채널에서 받는 메서드. 넣는 메서드는 `Local` 권한으로 돈다.
 pub(super) const ALLOWED_METHODS: &[&str] = &["workspace.overview"];
-
-/// Authenticated device routes never enter the Local RPC queue.
-const DEVICE_METHODS: &[&str] = &["workflow.node"];
 
 /// 허용하지 않은 메서드의 오류 문구. 이름을 싣지 않는다. 이름을 실으면 긴 이름의 오류 응답이 한 프레임을
 /// 넘어 라이브러리가 `net.response_too_large` 로 바꾸므로 정수 코드 계약이 깨진다.
@@ -51,7 +48,6 @@ pub(super) struct RemoteRequests<'a> {
     waker: &'a Option<IpcWaker>,
     bound: Duration,
     next_id: AtomicU64,
-    transfer: std::sync::Mutex<tasty_workflow::Transfer>,
 }
 
 impl<'a> RemoteRequests<'a> {
@@ -65,7 +61,6 @@ impl<'a> RemoteRequests<'a> {
             waker,
             bound,
             next_id: AtomicU64::new(1),
-            transfer: Default::default(),
         }
     }
 
@@ -131,15 +126,7 @@ impl<'a> RemoteRequests<'a> {
 }
 
 impl RequestHandler for RemoteRequests<'_> {
-    fn handle(&self, peer: &PeerInfo, method: &str, params: Value) -> Result<Value, Value> {
-        if DEVICE_METHODS.contains(&method) {
-            return tasty_workflow::native::serve(
-                &peer.device_id().to_string(),
-                params,
-                &self.transfer,
-            )
-            .map_err(|e| error_value(-32003, &e.to_string()));
-        }
+    fn handle(&self, _peer: &PeerInfo, method: &str, params: Value) -> Result<Value, Value> {
         self.call(method, params)
     }
 }
