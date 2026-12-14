@@ -68,6 +68,9 @@ fn paint_collapsed(
     on_scrim: bool,
     focus: Focus,
 ) {
+    if !ui.is_rect_visible(placed.rect.intersect(clip)) {
+        return;
+    }
     paint_collapsed_popup(
         ui,
         theme,

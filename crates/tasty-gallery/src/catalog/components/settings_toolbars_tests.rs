@@ -66,3 +66,30 @@ fn an_empty_toolbar_and_no_toolbar_say_so() {
     assert!(none.iter().any(|x| x == t("settings.toolbars.no_toolbars")));
     assert!(!none.iter().any(|x| x == t("settings.toolbars.add_item")));
 }
+
+#[test]
+fn clipped_frame_does_not_pin_a_menu_to_the_viewport() {
+    let th = crate::host_shell::latte_theme();
+    let painted = paint(|ui| {
+        ui.add_space(ui.clip_rect().height() + th.spacing_lg.value());
+        pane(
+            ui,
+            &th,
+            "offscreen",
+            "en",
+            &default_view(),
+            ToolbarsFrame {
+                toolbar: Some(1),
+                add_open: true,
+                tip: Some("tools"),
+                ..Default::default()
+            },
+        );
+    });
+    assert!(
+        !painted
+            .texts
+            .iter()
+            .any(|text| text.text == crate::i18n::t("settings.toolbars.reason_in_toolbar"))
+    );
+}

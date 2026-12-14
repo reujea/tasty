@@ -103,3 +103,30 @@ fn the_display_view_draws_the_ui_scale_note() {
     assert!(p.texts.iter().any(|t| t.text == note), "the note");
     assert!(p.texts.iter().any(|t| t.text == heading), "the heading");
 }
+
+#[test]
+fn clipped_frame_does_not_pin_a_menu_to_the_viewport() {
+    let th = crate::host_shell::latte_theme();
+    let painted = paint(|ui| {
+        ui.add_space(ui.clip_rect().height() + th.spacing_lg.value());
+        pane(
+            ui,
+            &th,
+            "offscreen",
+            "en",
+            &four(),
+            BarsFrame {
+                edge: Some(BarEdge::Top),
+                add_open: true,
+                tip: Some("workspaces"),
+                ..Default::default()
+            },
+        );
+    });
+    assert!(
+        !painted
+            .texts
+            .iter()
+            .any(|text| text.text == crate::i18n::t("settings.bars.reason_sidebars_only"))
+    );
+}

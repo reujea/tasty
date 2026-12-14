@@ -499,7 +499,7 @@ fn draw_corner(
     } else {
         TooltipPlacement::Top
     };
-    if props.corner_tip == Some(corner) {
+    if props.corner_tip == Some(corner) && ui.is_rect_visible(response.rect) {
         Tooltip::new(&text)
             .placement(placement)
             .id_source(("bars-corner-tip", corner_index(corner)))

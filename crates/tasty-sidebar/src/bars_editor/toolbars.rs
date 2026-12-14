@@ -388,7 +388,7 @@ fn draw_item_row(
                 let (text_rect, text) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
                 ui.painter().galley(text_rect.min, galley, ink);
                 if spec.unknown {
-                    if id_tip {
+                    if id_tip && ui.is_rect_visible(text_rect) {
                         tasty_ui_widgets::Tooltip::new(name)
                             .placement(TooltipPlacement::Top)
                             .id_source(("toolbars-id-tip", n, index))
@@ -600,7 +600,11 @@ pub fn draw_toolbars_pane(
     }
 
     // 키로 닫힘이 정해진 패스에는 그리지 않는다. 그리면 닫힐 패널 틀이 Tab의 포커스를 받는다.
-    if open && !entries.is_empty() && outcome.is_none() {
+    if open
+        && !entries.is_empty()
+        && outcome.is_none()
+        && (!pinned || ui.is_rect_visible(add_button.rect))
+    {
         let panel = MenuPanelProps {
             id: ui.id().with("toolbars-menu"),
             anchor: add_button.rect,

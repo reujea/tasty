@@ -1269,9 +1269,9 @@ Misc L1 의 두 번째 L2 서브탭 "Task pipeline" — 작업 그래프 report 
 
 | 디자인 정본 `gallery/overlays-windows/capture-region.jsx` | 본체 | 갤러리 |
 |---|---|---|
-| `capture-region-select` | Windows 선택 창의 안내 띠·키캡·최소 거리 판정 | 선택 전과 드래그 중 표본. 표본 위에서 드래그할 수 있다. |
-| `capture-region-fit` | `RegionPicker.Fit`과 `Crop` | 세로로 긴 그림의 축소와 작은 그림의 원래 크기 |
-| `capture-region-any-picture` | 선택 바깥의 어둡기와 두 겹의 테두리 | 흰색·검은색·줄무늬 위의 선택 영역 |
+| `capture-region-select` | Windows 선택 창의 안내 띠·키캡·최소 거리 판정 | 선택 전·드래그 중·최소 영역과 4개 언어의 취소 토스트. 그림에서 드래그할 수 있다. |
+| `capture-region-fit` | `RegionPicker.Fit`과 `Crop` | 가로·세로 축소, 원래 크기, 가장자리 선택, 좁은 창과 4개 언어의 안내 띠 |
+| `capture-region-any-picture` | 선택 바깥의 어둡기와 두 겹의 테두리 | 어두운 화면·밝은 화면·회색·체크무늬 위의 선택 영역 |
 
 본체는 `crates/tasty-platform/src/screen_capture/region.ps1`의 WinForms 창이고, 갤러리는 `crates/tasty-gallery/src/catalog/components/capture_region.rs`에서 합성한 그림으로 상태를 재현한다. 두 경로는 `tasty_ui_widgets::CaptureInks`와 테마의 크기·색 토큰을 공유한다. 글꼴과 키캡을 그리는 수단은 플랫폼에 따라 다르다. 갤러리는 화면이나 클립보드를 읽지 않는다.
 

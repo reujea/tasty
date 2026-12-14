@@ -582,6 +582,10 @@ fn draw_open_panel(
 ) {
     let (rect, align_end) = open.anchor;
     let pinned = open.pinned;
+    // A fixed gallery menu would be clamped into view even after its anchor scrolls away.
+    if pinned && !ui.is_rect_visible(rect) {
+        return;
+    }
     let entries = open.entries;
     let panel = MenuPanelProps {
         id: ui.id().with("bars-menu"),
