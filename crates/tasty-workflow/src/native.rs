@@ -137,7 +137,6 @@ pub fn advance(ticket: &Value, cancel: bool) -> Result<Value> {
         session_from: source.clone().filter(|_| spec.resume),
         source,
         publish: spec.publish,
-        merge: None,
     };
     let key = digest(&serde_json::to_vec(&ticket["attempt"])?);
     let plan = Plan {

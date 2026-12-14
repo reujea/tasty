@@ -59,18 +59,10 @@ struct Job {
     source: Option<String>,
     publish: Option<String>,
     session_from: Option<String>,
-    merge: Option<Merge>,
 }
 fn empty() -> Value {
     json!({})
 }
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Merge {
-    target: String,
-    reviews: Vec<String>,
-}
-
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 #[serde(rename_all = "snake_case")]
 enum State {

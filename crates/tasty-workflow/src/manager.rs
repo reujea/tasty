@@ -33,23 +33,7 @@ impl Plan {
                 ensure!(job.needs.contains(dep), "undeclared dependency {dep}");
             }
             parse_request(&job.resources).map_err(anyhow::Error::msg)?;
-            if let Some(m) = &job.merge {
-                ensure!(
-                    job.recipe.is_none() && job.publish.is_none() && !m.reviews.is_empty(),
-                    "invalid merge"
-                );
-                for review in &m.reviews {
-                    ensure!(job.needs.contains(review), "missing review dependency");
-                    let check: &Job = prior[review];
-                    let src = check.source.as_ref().context("review has no input")?;
-                    ensure!(
-                        check.publish.is_none() && prior[src].publish.is_some(),
-                        "review must check a published commit"
-                    );
-                }
-            } else {
-                ensure!(job.recipe.is_some(), "missing recipe");
-            }
+            ensure!(job.recipe.is_some(), "missing recipe");
             prior.insert(job.id.clone(), job);
         }
         Ok(())
@@ -177,55 +161,10 @@ fn handoff(
             old.is_none() || old.as_deref() == Some(input) || old.as_deref() == Some(tip),
             "destination changed"
         );
-        repo.accept(branch, old.as_deref(), tip, &[])?;
+        repo.accept(branch, old.as_deref(), tip)?;
     } else {
         ensure!(tip == input, "wrong SHA")
     }
-    Ok(())
-}
-
-fn merge(plan: &Plan, job: &Job, m: &Merge, state: &mut Journal, path: &Path) -> Result<()> {
-    let repo = Repo(&plan.repo);
-    let mut pins = vec![];
-    for review in &m.reviews {
-        let check = plan
-            .jobs
-            .iter()
-            .find(|j| &j.id == review)
-            .context("review")?;
-        let source = check.source.as_ref().context("review source")?;
-        let branch = plan
-            .jobs
-            .iter()
-            .find(|j| &j.id == source)
-            .and_then(|j| j.publish.as_deref())
-            .context("source branch")?;
-        let sha = state.jobs[review].sha.clone().context("review SHA")?;
-        ensure!(
-            state.jobs[source].sha.as_ref() == Some(&sha),
-            "review mismatch"
-        );
-        pins.push((branch, sha));
-    }
-    let pins: Vec<_> = pins
-        .iter()
-        .map(|(name, sha)| (*name, sha.as_str()))
-        .collect();
-    let tip = if let Some(sha) = &state.jobs[&job.id].sha {
-        sha.clone()
-    } else {
-        let mut tip = plan.base.clone();
-        for (_, sha) in &pins {
-            tip = repo.merge(&tip, sha)?;
-        }
-        state.jobs.get_mut(&job.id).context("merge job")?.sha = Some(tip.clone());
-        save(path, state)?;
-        tip
-    };
-    if repo.read(&m.target)?.as_ref() != Some(&tip) {
-        repo.accept(&m.target, Some(&plan.base), &tip, &pins)?;
-    }
-    state.jobs.get_mut(&job.id).context("merge job")?.state = State::Succeeded;
     Ok(())
 }
 
@@ -340,17 +279,9 @@ fn step(plan: &Plan, state: &mut Journal, path: &Path) -> Result<()> {
         {
             r.state = State::Skipped;
         } else {
-            let result = match &job.merge {
-                Some(m) => merge(plan, job, m, state, path),
-                None => reconcile(plan, job, state, path),
-            };
-            if let Err(e) = result {
+            if let Err(e) = reconcile(plan, job, state, path) {
                 r = state.jobs[&job.id].clone();
-                r.state = if job.merge.is_some() {
-                    State::Failed
-                } else {
-                    State::Unknown
-                };
+                r.state = State::Unknown;
                 r.error = Some(e.to_string());
             } else {
                 r = state.jobs[&job.id].clone();

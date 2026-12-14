@@ -67,7 +67,7 @@
 
 - 중앙과 노드에 Git 2.38 이상, 같은 버전의 Tasty와 `cargo build --locked -p tasty-cli --bin tasty-workflow`로 만든 실행 파일을 둔다. 현재 배포판을 설치하는 것만으로 이 도구가 설치되지는 않는다.
 - 각 노드에는 기준 커밋까지 복제한 전용 저장소와 실행 중인 Tasty가 필요하다. 해당 인스턴스에서 `tasty list workspaces`로 확인한 번호로 `tasty agent task-run --workspace 513 --action start`를 실행한다. 호스트 재시작 뒤에는 runner를 다시 시작한다.
-- 중앙은 기본 작업본을 쓰며 병합 대상 브랜치를 어느 작업본에서도 체크아웃하지 않는다. Git 작성자 정보를 설정한다. 분산 작업에는 전용 복제본과 신뢰하는 코드만 쓴다. 빌드 스크립트와 agent는 해당 계정의 권한으로 실행된다.
+- 중앙은 기본 작업본을 쓰며 `publish`에 적는 브랜치를 어느 작업본에서도 체크아웃하지 않는다. 분산 작업에는 전용 복제본과 신뢰하는 코드만 쓴다. 빌드 스크립트와 agent는 해당 계정의 권한으로 실행된다.
 - 중앙에서 직접 연결할 수 있는 SSH 별칭을 쓴다. SSH가 호스트와 계정을 인증하며 별도 포트를 열지 않는다. 경로에는 공백을 넣지 않는다. 중앙 머신도 노드로 쓸 때는 host에 `local`을 적는다. 계획과 설정 파일은 신뢰하는 운영자만 쓸 수 있게 보호한다.
 
 ### 노드 등록
@@ -100,8 +100,7 @@ plan.json의 최상위에는 key, repo, nodes, base(40자리 SHA-1), jobs를 둔
   "jobs":[
     {"id":"first","labels":["linux"],"recipe":"implement","publish":"work/first"},
     {"id":"fix","needs":["first"],"source":"first","session_from":"first","recipe":"revise","publish":"work/revised"},
-    {"id":"check","needs":["fix"],"source":"fix","recipe":"review"},
-    {"id":"merge","needs":["check"],"merge":{"target":"integration","reviews":["check"]}}
+    {"id":"check","needs":["fix"],"source":"fix","recipe":"review"}
   ]
 }
 ```
@@ -114,11 +113,11 @@ tasty-workflow status plan.json
 
 재시작에는 처음 쓴 plan.json을 그대로 쓴다. `run`은 기본 한 번만 상태를 갱신한다. `--wait`를 붙이면 끝날 때까지 반복한다. 중앙 명령 중단은 노드 작업을 중단하지 않는다. `cancel plan.json`은 미시작 작업을 막고 실행 중인 task에 취소를 요청한다. 연결이 복구된 뒤 같은 계획으로 다시 실행하면 남은 취소를 전달한다.
 
-중앙은 변경분을 Git pack으로 받아 객체와 조상 관계를 검사하고 `publish`에 적은 브랜치에 반영한다. 다음 노드에는 중앙에서 같은 SHA를 전달한다. `merge` job의 target은 중앙의 로컬 브랜치이고, reviews에는 `publish`한 job을 `source`로 받아 검증한 job을 적는다. 병합은 Git의 merge-tree와 commit-tree로 병합 커밋을 만든 뒤 검증한 모든 브랜치와 대상의 기존 SHA를 한 번에 대조해 대상만 갱신한다. 충돌이나 SHA 변경이 있으면 작업이 실패한다. 자동 push는 없다.
+중앙은 변경분을 Git pack으로 받아 객체와 조상 관계를 검사하고 `publish`에 적은 브랜치에 반영한다. 다음 노드에는 중앙에서 같은 SHA를 전달한다. 중앙은 받은 브랜치를 병합하거나 push하지 않는다.
 
 ### 복구와 운영
 
 - `no_candidate`는 라벨·recipe·총예산을 만족하는 후보가 없다는 뜻이다. `busy`는 현재 여유량 부족, `unreachable`은 조회 실패다. 노드 예산과 등록 설정을 바꾸면 다음 조회 때 반영한다. 최종 예약은 로컬 runner가 하므로 배치 직후 자원이 줄면 그 노드에서 기다린다.
 - `unknown`은 수락 여부가 불분명한 상태다. 중앙이 같은 노드만 조회하며 노드는 고정된 요청 키로 원래 실행을 찾는다. SSH 오류는 stderr에 표시한다. 저장소나 인스턴스가 다른 머신으로 같은 별칭을 돌리지 않는다.
 - 중앙의 `.git/tasty-workflows`와 노드 root의 접수·결과 파일은 재시작에 필요하다. 실행 중에는 이 파일이나 Tasty의 실행 기록을 지우지 않는다. 입력 커밋 그대로인 깨끗한 일반 실행·입력 대기 작업본은 성공 또는 실패가 확정되면 정리한다. 커밋 생산자, 세션, 취소된 실행과 로컬 파일이 남은 작업본은 보존한다. 세션이 더 이상 필요 없고 실행이 끝났을 때 해당 작업본을 Git worktree 절차로 정리한다.
-- 현재 전송은 SSH 표준 입출력을 쓰며 pack을 메모리에 올린다. 대규모 변경은 기준 복제본을 먼저 갱신한다. UI의 workflow 목록은 각 노드의 개별 실행을 표시한다. 중앙 상태와 병합 결과는 이 CLI에서 조회한다.
+- 현재 전송은 SSH 표준 입출력을 쓰며 pack을 메모리에 올린다. 대규모 변경은 기준 복제본을 먼저 갱신한다. UI의 workflow 목록은 각 노드의 개별 실행을 표시한다. 중앙 상태는 이 CLI에서 조회한다.

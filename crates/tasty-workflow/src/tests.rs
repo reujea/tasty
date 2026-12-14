@@ -77,66 +77,13 @@ fn handoff_survives_producer_loss_and_rejects_wrong_sha() -> Result<()> {
             .import(&base, &tip, &pack[..pack.len() / 2])
             .is_err()
     );
-    assert!(central.accept("main", Some(&base), &tip, &[]).is_err());
-    central.accept("issue", None, &tip, &[])?;
+    assert!(central.accept("main", Some(&base), &tip).is_err());
+    central.accept("issue", None, &tip)?;
     let consumer = Repo(b.path());
     consumer.import(&base, &tip, &central.export(&base, &tip)?)?;
     let tree = b.path().join("tree");
     consumer.checkout(&tree, &tip)?;
     assert_eq!(Repo(&tree).head()?, tip);
-    Ok(())
-}
-
-#[test]
-fn merge_checks_review_and_target_in_one_transaction() -> Result<()> {
-    let d = tempfile::tempdir()?;
-    let repo = Repo(d.path());
-    let base = init(d.path());
-    git(d.path(), &["branch", "integration"]);
-    git(d.path(), &["commit", "--allow-empty", "-qm", "issue"]);
-    let reviewed = repo.head()?;
-    git(d.path(), &["branch", "issue"]);
-    git(
-        d.path(),
-        &["commit", "--allow-empty", "-qm", "after-review"],
-    );
-    let changed = repo.head()?;
-    let plan: Plan = serde_json::from_value(
-        json!({"key":"batch","base":base,"repo":d.path(),"nodes":{},"jobs":[
-            {"id":"issue","recipe":"fix","publish":"issue"},
-            {"id":"review","recipe":"check","needs":["issue"],"source":"issue"},
-            {"id":"merge","needs":["review"],"merge":{"target":"integration","reviews":["review"]}}
-        ]}),
-    )?;
-    plan.validate()?;
-    let mut state = Journal {
-        fingerprint: String::new(),
-        cancelled: false,
-        jobs: BTreeMap::new(),
-    };
-    for id in ["issue", "review"] {
-        state.jobs.insert(
-            id.into(),
-            Record {
-                state: State::Succeeded,
-                sha: Some(reviewed.clone()),
-                ..Record::default()
-            },
-        );
-    }
-    state.jobs.insert("merge".into(), Record::default());
-    let path = journal(&plan)?;
-    let j = &plan.jobs[2];
-    let m = j.merge.as_ref().unwrap();
-    repo.accept("issue", Some(&reviewed), &changed, &[])?;
-    assert!(merge(&plan, j, m, &mut state, &path).is_err());
-    assert_eq!(repo.read("integration")?, Some(base));
-    git(d.path(), &["branch", "-f", "issue", &reviewed]);
-    merge(&plan, j, m, &mut state, &path)?;
-    let merged = repo.read("integration")?;
-    assert_eq!(merged, state.jobs["merge"].sha);
-    merge(&plan, j, m, &mut state, &path)?;
-    assert_eq!(merged, repo.read("integration")?);
     Ok(())
 }
 
@@ -264,8 +211,8 @@ fn reject_divergent_history_non_commit_and_changed_worktrees() -> Result<()> {
     let base = init(root);
     git(root, &["commit", "--allow-empty", "-qm", "first"]);
     let first = repo.head()?;
-    repo.accept("topic", None, &base, &[])?;
-    repo.accept("topic", Some(&base), &first, &[])?;
+    repo.accept("topic", None, &base)?;
+    repo.accept("topic", Some(&base), &first)?;
     git(root, &["switch", "-q", "-c", "other", &base]);
     git(root, &["commit", "--allow-empty", "-qm", "other"]);
     let other = repo.head()?;
@@ -283,8 +230,8 @@ fn reject_divergent_history_non_commit_and_changed_worktrees() -> Result<()> {
         repo.import(tree.trim(), tree.trim(), &repo.export(&base, &base)?)
             .is_err()
     );
-    assert!(repo.accept("topic", Some(&first), &other, &[]).is_err());
-    assert!(repo.accept("topic", Some(&base), &other, &[]).is_err());
+    assert!(repo.accept("topic", Some(&first), &other).is_err());
+    assert!(repo.accept("topic", Some(&base), &other).is_err());
     assert_eq!(repo.read("topic")?, Some(first.clone()));
     let trees = tempfile::tempdir()?;
     let a = trees.path().join("a");

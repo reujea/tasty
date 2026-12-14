@@ -181,14 +181,8 @@ impl Repo<'_> {
                 .map(String::from)
         }))
     }
-    /// Atomically verify every reviewed source and compare-and-swap the destination.
-    pub fn accept(
-        &self,
-        name: &str,
-        old: Option<&str>,
-        tip: &str,
-        reviews: &[(&str, &str)],
-    ) -> Result<()> {
+    /// Compare-and-swap the destination branch to a descendant commit.
+    pub fn accept(&self, name: &str, old: Option<&str>, tip: &str) -> Result<()> {
         let reference = self.branch(name)?;
         let trees = self.run(&["worktree", "list", "--porcelain", "-z"], b"")?;
         ensure!(
@@ -204,27 +198,10 @@ impl Repo<'_> {
         if let Some(base) = old {
             self.descendant(base, tip)?;
         }
-        let mut txn = String::new();
-        for &(source, sha) in reviews {
-            txn.push_str(&format!("verify {} {}\n", self.branch(source)?, oid(sha)?));
-        }
         let prev = old.unwrap_or("0000000000000000000000000000000000000000");
-        txn.push_str(&format!("update {reference} {tip} {prev}\n"));
+        let txn = format!("update {reference} {tip} {prev}\n");
         self.run(&["update-ref", "--no-deref", "--stdin"], txn.as_bytes())?;
         ensure!(self.read(name)?.as_deref() == Some(tip), "branch moved");
         Ok(())
-    }
-    pub fn merge(&self, left: &str, right: &str) -> Result<String> {
-        let tree = self.text(&["merge-tree", "--write-tree", oid(left)?, oid(right)?])?;
-        self.text(&[
-            "commit-tree",
-            oid(&tree)?,
-            "-p",
-            left,
-            "-p",
-            right,
-            "-m",
-            "Merge reviewed workflow change",
-        ])
     }
 }
