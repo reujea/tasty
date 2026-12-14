@@ -18,6 +18,9 @@ pub(crate) struct OverlaySurfaceParts<S> {
     pub(crate) preparing: bool,
 }
 
+#[cfg(windows)]
+pub(crate) type OverlaySurface = OverlaySurfaceParts<Option<super::overlay_bitmap::OverlayBitmap>>;
+#[cfg(not(windows))]
 pub(crate) type OverlaySurface = OverlaySurfaceParts<wgpu::Surface<'static>>;
 
 impl<S> OverlaySurfaceParts<S> {
@@ -84,6 +87,7 @@ pub(crate) fn surface_ceiling(
 }
 
 /// 오버레이 surface 의 alpha 설정. 그림 규칙일 뿐 합성 판정이 아니다. caps 에 있는 값만 고른다.
+#[cfg(any(not(windows), test))]
 pub(crate) fn pick_overlay_alpha(modes: &[wgpu::CompositeAlphaMode]) -> wgpu::CompositeAlphaMode {
     use wgpu::CompositeAlphaMode as A;
     [A::PreMultiplied, A::PostMultiplied]
@@ -95,6 +99,7 @@ pub(crate) fn pick_overlay_alpha(modes: &[wgpu::CompositeAlphaMode]) -> wgpu::Co
 
 /// 주 surface 설정과 오버레이 surface caps 로 오버레이 설정을 만든다. 같은 egui renderer 로 그리므로 형식이
 /// 같아야 하고 크기도 같다. present mode 는 주 surface 와 같은 규칙이다.
+#[cfg(any(not(windows), test))]
 pub(crate) fn overlay_config(
     main: &wgpu::SurfaceConfiguration,
     caps: &wgpu::SurfaceCapabilities,
@@ -128,19 +133,37 @@ impl super::GpuState {
         host: Box<dyn OverlayNativeHost>,
     ) -> Result<(), OverlayHostError> {
         self.detach_overlay_surface();
-        // SAFETY: 이 대상으로 만든 surface 는 아래 `OverlaySurfaceParts` 에서 host 보다 먼저 선언돼 먼저 drop
-        // 되고, 실패로 반환할 때도 지역 변수인 surface 가 인자인 host 보다 먼저 drop 된다.
-        let target = unsafe { host.surface_target() };
-        // SAFETY: host 가 부모 창 Arc 를 보유해 위 surface 수명 동안 대상 핸들을 살려 둔다.
-        let surface = unsafe { instance.create_surface_unsafe(target) }
-            .map_err(|e| OverlayHostError::Failed(format!("create overlay surface: {e}")))?;
-        if !adapter.is_surface_supported(&surface) {
-            return Err(OverlayHostError::Failed(
-                "the GPU adapter cannot present to the overlay surface".into(),
-            ));
-        }
-        let config = overlay_config(&self.config, &surface.get_capabilities(adapter))?;
-        surface.configure(&self.device, &config);
+        #[cfg(windows)]
+        let (surface, config) = {
+            let _unused_surface_inputs = (instance, adapter);
+            if !matches!(
+                self.config.format,
+                wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm
+            ) {
+                return Err(OverlayHostError::Failed(format!(
+                    "unsupported layered window format {:?}",
+                    self.config.format
+                )));
+            }
+            (None, self.config.clone())
+        };
+        #[cfg(not(windows))]
+        let (surface, config) = {
+            // SAFETY: 이 대상으로 만든 surface 는 아래 `OverlaySurfaceParts` 에서 host 보다 먼저 선언돼 먼저 drop
+            // 되고, 실패로 반환할 때도 지역 변수인 surface 가 인자인 host 보다 먼저 drop 된다.
+            let target = unsafe { host.surface_target() };
+            // SAFETY: host 가 부모 창 Arc 를 보유해 위 surface 수명 동안 대상 핸들을 살려 둔다.
+            let surface = unsafe { instance.create_surface_unsafe(target) }
+                .map_err(|e| OverlayHostError::Failed(format!("create overlay surface: {e}")))?;
+            if !adapter.is_surface_supported(&surface) {
+                return Err(OverlayHostError::Failed(
+                    "the GPU adapter cannot present to the overlay surface".into(),
+                ));
+            }
+            let config = overlay_config(&self.config, &surface.get_capabilities(adapter))?;
+            surface.configure(&self.device, &config);
+            (surface, config)
+        };
         tracing::info!(
             alpha = ?config.alpha_mode,
             present_mode = ?config.present_mode,
@@ -202,6 +225,11 @@ impl super::GpuState {
     pub(super) fn resize_overlay_surface(&mut self, width: u32, height: u32) {
         if let Some(o) = self.overlay_surface.as_mut() {
             o.resized(width, height);
+            #[cfg(windows)]
+            {
+                o.surface = None;
+            }
+            #[cfg(not(windows))]
             o.surface.configure(&self.device, &o.config);
         }
     }
@@ -224,6 +252,11 @@ pub(crate) mod fake {
     }
 
     impl OverlayNativeHost for FakeHost {
+        #[cfg(windows)]
+        fn present_bitmap(&self, _: [u32; 2], _: u32, _: &[u8], _: bool) -> Result<(), String> {
+            unreachable!()
+        }
+        #[cfg(not(windows))]
         unsafe fn surface_target(&self) -> wgpu::SurfaceTargetUnsafe {
             unreachable!("tests never create a GPU surface")
         }

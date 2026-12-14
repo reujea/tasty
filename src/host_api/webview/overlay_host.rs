@@ -31,7 +31,17 @@ pub(crate) trait OverlayNativeHost {
     ///
     /// # Safety
     /// 호출자는 이 대상으로 만든 surface 를 self 보다 먼저 drop 한다.
+    #[cfg(not(windows))]
     unsafe fn surface_target(&self) -> wgpu::SurfaceTargetUnsafe;
+    /// Windows layered windows take rows of premultiplied BGRA or RGBA pixels.
+    #[cfg(windows)]
+    fn present_bitmap(
+        &self,
+        size: [u32; 2],
+        pitch: u32,
+        pixels: &[u8],
+        rgba: bool,
+    ) -> Result<(), String>;
     /// 이 host 가 지금 낼 수 있는 합성. 대상 팝업이 떠 있는 프레임에만 묻는다. 왕복 요청이 필요한 판정은
     /// host 가 캐시한다.
     fn composite(&self) -> HostComposite;

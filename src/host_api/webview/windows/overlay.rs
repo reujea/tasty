@@ -85,12 +85,12 @@ unsafe fn set_clip_region(hwnd: HWND, (w, h): (i32, i32), clip: &[[i32; 4]]) -> 
     }
 }
 
-/// 불투명 모드만 낸다. 팝업 영역을 창 region에서 빼 주 표면이 그린 팝업이 보이게 하고, 창을 꺼 WebView
-/// 영역 전체의 포인터를 부모로 보낸다. 투명 합성 수단은 아직 측정하지 않았다.
+/// 투명 모드는 소유 창에 그리고 불투명 모드에서만 팝업 영역을 뺀다.
+/// 두 모드 모두 페이지 포인터를 부모 창으로 보낸다.
 /// 계약: docs/design/systems/webview.md 의 "egui 오버레이와 native WebView" 절.
 impl WebViewOverlayBackend for PlatformWebView {
     fn overlay_support(&self) -> OverlayMode {
-        OverlayMode::Opaque
+        OverlayMode::Transparent
     }
 
     fn overlay_paint_source(&self, mode: OverlayMode) -> OverlayPaintSource {
@@ -104,13 +104,14 @@ impl WebViewOverlayBackend for PlatformWebView {
         &self,
         request: &OverlayRequest<'_>,
     ) -> std::result::Result<(), OverlayApplyError> {
-        if request.mode != OverlayMode::Opaque {
+        if request.mode == OverlayMode::Hide {
             return Err(OverlayApplyError::Unsupported);
         }
         // 영역은 이미 set_bounds와 같은 정수 픽셀 경계다. 반올림은 부동소수 오차만 없앤다.
         let holes: Vec<[i32; 4]> = request
             .regions
             .iter()
+            .filter(|_| request.mode == OverlayMode::Opaque)
             .map(|r| [r.x, r.y, r.width, r.height].map(|v| v.value().round() as i32))
             .collect();
         self.region.borrow_mut().set_overlay(&holes);

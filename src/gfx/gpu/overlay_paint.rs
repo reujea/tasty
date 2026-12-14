@@ -111,6 +111,14 @@ impl super::GpuState {
             }
             Ok(false) => {}
             Err(e) => {
+                #[cfg(windows)]
+                {
+                    self.detach_overlay_surface();
+                    state.webview_overlay.host =
+                        crate::state::webview_overlay::OverlayHostSlot::FailedThisEpisode;
+                    tracing::warn!("WebView overlay bitmap failed, falling back to opaque: {e}");
+                }
+                #[cfg(not(windows))]
                 if state.webview_overlay.health.record_failure() {
                     tracing::warn!(
                         "WebView overlay surface failed, hiding pages under popups: {e}"
@@ -139,29 +147,52 @@ impl super::GpuState {
                 [self.size.width, self.size.height]
             ));
         }
-        let acquire_start = std::time::Instant::now();
-        let acquired = match overlay.surface.get_current_texture() {
-            Ok(o) => Ok(o),
-            Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
-                overlay.surface.configure(&self.device, &overlay.config);
-                overlay
-                    .surface
-                    .get_current_texture()
-                    .map_err(|e| format!("overlay surface lost: {e}"))
+        #[cfg(windows)]
+        let view = {
+            let overlay = self
+                .overlay_surface
+                .as_mut()
+                .ok_or("missing overlay host")?;
+            if overlay.surface.is_none() {
+                overlay.surface = Some(super::overlay_bitmap::OverlayBitmap::new(
+                    &self.device,
+                    &overlay.config,
+                )?);
             }
-            Err(e) => Err(format!("overlay surface failed: {e}")),
+            overlay
+                .surface
+                .as_ref()
+                .ok_or("missing overlay bitmap")?
+                .texture
+                .create_view(&Default::default())
         };
-        self.overlay_acquire_ms += acquire_start.elapsed().as_secs_f64() * 1000.0;
-        let output = match acquired {
-            Ok(o) => o,
-            Err(e) => {
-                self.overlay_surface = None;
-                return Err(e);
-            }
+        #[cfg(not(windows))]
+        let (output, view) = {
+            let acquire_start = std::time::Instant::now();
+            let acquired = match overlay.surface.get_current_texture() {
+                Ok(o) => Ok(o),
+                Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
+                    overlay.surface.configure(&self.device, &overlay.config);
+                    overlay
+                        .surface
+                        .get_current_texture()
+                        .map_err(|e| format!("overlay surface lost: {e}"))
+                }
+                Err(e) => Err(format!("overlay surface failed: {e}")),
+            };
+            self.overlay_acquire_ms += acquire_start.elapsed().as_secs_f64() * 1000.0;
+            let output = match acquired {
+                Ok(o) => o,
+                Err(e) => {
+                    self.overlay_surface = None;
+                    return Err(e);
+                }
+            };
+            let view = output
+                .texture
+                .create_view(&wgpu::TextureViewDescriptor::default());
+            (output, view)
         };
-        let view = output
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -197,7 +228,20 @@ impl super::GpuState {
             &paint_jobs,
             &screen_descriptor,
         );
+        #[cfg(not(windows))]
         output.present();
+        #[cfg(windows)]
+        {
+            let overlay = self
+                .overlay_surface
+                .as_ref()
+                .ok_or("missing overlay host")?;
+            overlay
+                .surface
+                .as_ref()
+                .ok_or("missing overlay bitmap")?
+                .present(self, overlay.host.as_ref())?;
+        }
         Ok(true)
     }
 }

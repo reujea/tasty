@@ -6,7 +6,7 @@
 //! 만들었거나 숨겨 둔 host 는 숨긴 채 현재 그림을 먼저 present 하고, 그 기록이 이번 모드와 맞을 때 보인다.
 //! 숨기기 전 그림이 OS 층에 남아 보이기 직후 드러나지 않게 하기 위해서다.
 //! 주 창 최소화·작업 공간·다른 앱과의 순서는 묻지 않는다. OS host 가 주 창에 묶여(Linux managed
-//! transient, macOS·Windows 자식) 함께 따라가는 것이 host 계약이다.
+//! transient, macOS 자식, Windows 소유 창) 함께 따라가는 것이 host 계약이다.
 
 use crate::state::webview_overlay::{
     OverlayFrame, OverlayHostSlot, OverlayMode, OverlayPaintSource,

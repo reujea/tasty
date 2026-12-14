@@ -908,9 +908,9 @@ WKWebView에는 공개 사용자 스타일시트 API가 없어 스크립트로 `
 |---|---|---|
 | Linux(X11) | XFixes 2.0과 SHAPE 확장이 있으면 투명을 보고하고, 창 단위 host 상한으로 낮춘다. 합성 관리자가 있으면 투명, 없거나 창 관리자가 오버레이 창 위치를 바꾸면 불투명이다. XFixes·SHAPE가 없으면 숨김 | 투명은 창 단위 host(주 창의 transient인 ARGB 관리 창)가 페이지 위에 그린다(아래 "Linux 투명 구현"). 불투명은 WebView X 창 shape에 구멍을 내 주 표면을 보인다(아래 "Linux 불투명 구현") |
 | macOS | 불투명 | WKWebView layer mask와 입력 제외(아래 "macOS 측정 사실과 범위") |
-| Windows | 불투명 | HWND region과 입력 차단(아래 "Windows 불투명 수단") |
+| Windows | 투명 | 소유 창에 픽셀 알파 합성. 실패 시 HWND region으로 불투명 표시 |
 
-macOS·Windows는 투명 모드를 보고하지 않고 주 표면의 불투명 경로를 쓴다. 창 단위 host는 Linux와 macOS에 있으며, macOS는 debug의 강제 투명 모드에서만 쓴다. Windows host는 `Unsupported`다. 각 OS의 측정 범위와 제약은 아래에 적는다.
+macOS는 주 표면의 불투명 경로를 쓰고 debug의 강제 투명 모드에서만 창 단위 host를 쓴다. Linux와 Windows는 투명 합성이 가능한 경우 창 단위 host를 쓴다.
 
 숨김이 필요한 이유는 z-order다. WebView는 OS 자식 창(Linux X 창, Windows child HWND, macOS subview)이라 wgpu 주 표면보다 항상 위에 있고, egui는 주 표면 하나에만 그린다. 숨기지 않으려면 WebView에서 팝업 영역을 잘라 내거나(clip) 팝업을 별도 OS 층에 다시 그려야 한다.
 
@@ -1000,10 +1000,10 @@ macOS·Windows는 투명 모드를 보고하지 않고 주 표면의 불투명 �
 
 페이지 단위 계약(`WebViewOverlayBackend`)과 나눈다. 오버레이 창은 주 창 클라이언트 영역과 같아야 하고 WebView는 창마다 여럿이라, 창 하나에 host 하나를 둔다. 둘은 `OverlayFrame`의 모드·그림 위치로만 만난다.
 
-- 계약(`src/host_api/webview/overlay_host.rs`의 `OverlayNativeHost`): `surface_target`(wgpu surface 대상, host 수명 동안 유효), `composite`(합성 계약), `follow`(보유한 부모 창의 현재 위치·크기에 맞춤, 같으면 OS 호출 없음), `set_shown`, `raise`(그 창의 WebView native 창 위로). 포커스·창 활성화·포인터를 받지 않고 이벤트 루프 스레드에서만 쓴다. 숨김 중에는 그림이 보이지 않아야 하고, 숨긴 동안에도 surface에 present할 수 있어야 한다. 보인 직후에는 지난 구간 그림이 없어야 하며, 마지막 준비 그림 또는 완전히 투명한 빈 그림을 허용한다. 페이지는 보이는 host에 이번 그림을 present한 뒤에만 드러낸다. 공통 훅은 이번 구간 그림을 숨긴 채 present한 뒤에만 `set_shown(true)`를 부른다(아래 "순서"). 주 창 최소화·작업 공간·다른 앱과의 순서는 host가 주 창에 묶여(managed transient 또는 같은 창 안 자식) OS가 함께 처리한다. 공통 훅은 이를 묻지 않는다.
-- 만들기는 `create_overlay_host(&Arc<Window>)`다. OS별 구현은 `overlay_host/{linux,macos,windows}.rs`의 `create`다. Linux는 ARGB 관리 창(아래 "Linux 투명 구현"), macOS는 winit 뷰 안의 형제 NSView(`SwapchainAlpha`)를 만들고 Windows는 `Unsupported`를 돌려준다.
+- 계약(`src/host_api/webview/overlay_host.rs`의 `OverlayNativeHost`): `surface_target`(wgpu surface 대상, Linux·macOS), Windows의 `present_bitmap`(픽셀 전달), `composite`(합성 계약), `follow`(보유한 부모 창의 현재 위치·크기에 맞춤, 같으면 OS 호출 없음), `set_shown`, `raise`(그 창의 WebView native 창 위로). 포커스·창 활성화·포인터를 받지 않고 이벤트 루프 스레드에서만 쓴다. 숨김 중에는 그림이 보이지 않아야 하고, 숨긴 동안에도 surface에 present할 수 있어야 한다. 보인 직후에는 지난 구간 그림이 없어야 하며, 마지막 준비 그림 또는 완전히 투명한 빈 그림을 허용한다. 페이지는 보이는 host에 이번 그림을 present한 뒤에만 드러낸다. 공통 훅은 이번 구간 그림을 숨긴 채 present한 뒤에만 `set_shown(true)`를 부른다(아래 "순서"). 주 창 최소화·작업 공간·다른 앱과의 순서는 host가 주 창에 묶여(managed transient, 소유 창 또는 같은 창 안 자식) OS가 함께 처리한다. 공통 훅은 이를 묻지 않는다.
+- 만들기는 `create_overlay_host(&Arc<Window>)`다. OS별 구현은 `overlay_host/{linux,macos,windows}.rs`의 `create`다. Linux는 ARGB 관리 창(아래 "Linux 투명 구현"), macOS는 winit 뷰 안의 형제 NSView(`SwapchainAlpha`)를 만들고 Windows는 주 창 소유의 layered 창을 만든다.
 - 수명: host는 부모 창의 `Arc<Window>`를 보유한다. `OverlaySurfaceParts`는 surface를 host보다 먼저 선언해 먼저 drop한다. 그래서 unsafe로 만든 surface가 사는 동안 부모 창(과 그 display 연결)이 살아 있다.
-- 붙이기(`GpuState::attach_overlay_surface`): App의 Instance·Adapter와 창의 Device를 그대로 쓴다. 어댑터가 그 surface에 present할 수 없거나 surface 형식 목록에 주 surface 형식이 없으면 붙이지 않는다. 크기는 주 surface와 같고 present mode는 주 surface와 같은 규칙(Mailbox가 있으면 Mailbox, 없으면 Fifo)이다. alpha 설정은 caps에 있는 값 중 PreMultiplied, PostMultiplied, 첫 값 순서로 고른다. 이것은 그리는 규칙이며 합성 판정이 아니다.
+- 붙이기(`GpuState::attach_overlay_surface`): App의 Instance·Adapter와 창의 Device를 그대로 쓴다. Windows는 아래의 비트맵을 쓴다. Linux와 macOS에서 어댑터가 그 surface에 present할 수 없거나 surface 형식 목록에 주 surface 형식이 없으면 붙이지 않는다. 크기는 주 surface와 같고 present mode는 주 surface와 같은 규칙(Mailbox가 있으면 Mailbox, 없으면 Fifo)이다. alpha 설정은 caps에 있는 값 중 PreMultiplied, PostMultiplied, 첫 값 순서로 고른다. 이것은 그리는 규칙이며 합성 판정이 아니다.
 - 상한(`overlay_surface_ceiling`)은 host 합성 계약과 alpha 설정으로 정한다.
 
 | `composite()` | alpha 설정 | 상한 |
@@ -1104,11 +1104,17 @@ debug 빌드의 `debug.webview.overlay`(CLI `tasty debug webview-overlay [--forc
 - `tasty screenshot --window`는 팝업을 담고 WebView 픽셀은 없었다. 팝업을 띄운 채 창 닫기 요청으로 종료했을 때 경고·X 오류 없이 끝났다.
 - 다른 창 관리자·합성 관리자(KWin, picom 등), 실행 중 배율 변경, 다중 모니터, IME, 사용자 데스크톱 세션은 확인하지 않았다. 창 관리자 거절 감지는 mutter에서만 실제로 일으켰다.
 
-Windows는 지금의 그림 경로(wgpu surface)로 투명을 낼 수단을 찾지 못했다. Windows의 불투명 구현과 측정한 투명 후보의 제약, macOS에서 확인한 알파 합성과 표시 순서의 한계는 아래에 적는다.
+### Windows 투명 구현
+
+주 창이 소유하는 `WS_POPUP` 창에 `WS_EX_LAYERED`, `WS_EX_NOACTIVATE`, `WS_EX_TRANSPARENT`, `WS_EX_TOOLWINDOW`를 설정한다. 이 창은 포커스와 포인터를 받지 않는다. WebView2의 입력은 아래 불투명 모드와 동일하게 막는다. 안내 카드용 구멍은 유지하고 팝업 영역은 페이지에서 잘라 내지 않는다.
+
+주 창의 클라이언트 원점을 `ClientToScreen`으로 읽어 위치를 맞춘다. 오버레이 pass의 미리 곱한 알파를 유지한 채 BGRA 픽셀을 위에서 아래 순서로 DIB에 복사하고 `UpdateLayeredWindow`로 크기와 그림을 함께 바꾼다. 원격 데스크톱에서 host를 만들 때나 GPU 읽기·창 갱신이 실패할 때는 그 팝업 구간에 불투명 경로를 쓴다.
+
+Windows 144 DPI에서 HTML 위에 명령 팔레트를 열면 페이지의 `#20AC2B`가 막 아래 `#105615`로 보였다. 크기를 바꾸고 음수 좌표의 모니터로 옮긴 뒤에도 같았다. 막 위의 `WindowFromPoint`는 주 창을 가리켰다. Esc 메시지로 닫으면 원래 색과 자식 창 입력이 돌아왔다. 불투명·숨김 전환과 다시 열기에서도 전면 창은 유지됐다. 서로 다른 배율 사이의 이동, 실제 IME 조합, 안내 카드와 동시에 표시한 화면은 이 측정에서 제외했다.
 
 ### Windows 불투명 수단
 
-Windows backend(`src/host_api/webview/windows.rs`)는 불투명 모드만 적용한다. 그림 위치는 주 표면이다.
+불투명 모드에서는 주 표면에 팝업을 그린다.
 
 - 그림: 대상 팝업 영역을 WebView child HWND의 창 region에서 뺀다. 안내 카드 구멍(`set_native_holes`)과 같은 region 하나를 쓰므로 두 입력을 함께 보관해 전체 사각형에서 둘을 모두 뺀다(`window_region.rs`). 한쪽 갱신이 다른 쪽 구멍을 지우지 않는다. `clear_overlay`는 안내 카드 구멍만 남긴 region으로 돌리고, 구멍이 없으면 region을 지운다. HWND 크기나 배율이 바뀐 프레임에는 새 region을 적용하고, 같으면 다시 설정하지 않는다.
 - 포인터: 대상 팝업이 보이는 동안 `EnableWindow(false)`로 WebView child HWND를 끈다. 꺼진 창과 그 자식 WebView2 창은 포인터를 받지 않으므로 그 자리의 클릭·휠은 부모(winit)로 간다. 끈 뒤 `IsWindowEnabled`로 다시 읽어 바뀌지 않았으면 적용 실패다. `clear_overlay`가 다시 켠다. 포커스는 옮기지 않는다.
@@ -1117,17 +1123,17 @@ Windows backend(`src/host_api/webview/windows.rs`)는 불투명 모드만 적용
 - markdown 페이지 위 서피스 종류 전환 팝업: 첫 행(터미널)을 누르면(debug 입력 주입) 팝업이 닫히고 `tasty list surfaces`에서 그 surface가 Terminal로 바뀌었으며 WebView child HWND가 사라졌다.
 - 키 경로: 앱이 전면이 아니어서 실제 장치 키는 이 앱에 오지 않는다. 그래서 OS가 키를 보내는 자리인 GUI 스레드 포커스 창에 키 메시지를 직접 넣어 확인했다. 페이지 렌더 창에 클릭 메시지를 넣으면 포커스가 WebView2로 갔고 PageDown이 페이지를 움직였다. 팝업을 열자 포커스가 winit 창으로 돌아왔다. 그 상태의 PageDown은 페이지를 움직이지 않았고 Esc는 팝업을 닫았다. 닫은 뒤에도 포커스는 winit 창에 남았다(자동 복원 없음). 페이지를 다시 누르자 포커스가 WebView2로 돌아왔고 PageDown이 페이지를 움직였다.
 - 측정하지 않은 것: 실제 마우스·키보드 장치 입력(사용자 커서와 전면 창을 바꾸지 않으려고 OS hit test, 포커스 창 메시지, debug 입력 주입으로 나누어 확인했다), IME 조합(OS가 조합을 보내는 포커스 창이 팝업 동안 winit 창인 것만 확인했다), 배율 변경, 안내 카드와 팝업 구멍이 동시에 있는 실제 화면, 팝업이 열린 채 최소화·복원.
-- 투명 모드는 `Unsupported`다. 같은 기기(NVIDIA RTX 5090, 드라이버 616.56, WebView2 155)에서 WebView2 위에 빨간 불투명 상자·50% 검정 띠·완전 투명 영역을 그리는 측정 프로그램으로 두 후보를 쟀다.
+- 소유 창 구현 전의 실험에서는 같은 기기(NVIDIA RTX 5090, 드라이버 616.56, WebView2 155)에서 WebView2 위에 빨간 불투명 상자·50% 검정 띠·완전 투명 영역을 그리는 측정 프로그램으로 두 후보를 쟀다.
   - 후보 1(WebView2 형제 위 자식 창에 wgpu surface): Vulkan surface는 alpha 모드로 `PreMultiplied`를 보고하고 그 설정으로 그렸지만 화면에서는 투명 영역이 검정이었다. 이 경로에서는 surface caps의 알파 모드가 실제 합성을 뜻하지 않는다. DX12는 `Opaque`만 보고하고 검정이었다. `WS_EX_LAYERED`를 붙이거나 `LWA_ALPHA`를 걸어도 같았다. GL은 layered 자식 창에 그림이 보이지 않았다.
   - 같은 그림을 wgpu로 그려 CPU로 읽고 `UpdateLayeredWindow`(픽셀 알파)로 layered 자식 창에 올리면 띠가 페이지와 반씩 섞이고 투명 영역에 페이지가 보였다. 다만 wgpu surface가 아니라 프레임마다 GPU에서 CPU로 읽는 별도 그림 경로다. layered 자식 창은 Windows 8 이상을 선언한 manifest가 있어야 만들어지고, manifest가 없는 실행 파일(지금 Tasty와 같다)에서는 창 생성이 `0x800700CB`로 실패했다. 또 `HTTRANSPARENT`로 통과한 hit test는 winit 부모가 아니라 형제 WebView2 렌더 창으로 갔다(같은 스레드 `WindowFromPoint`). 그래서 포인터를 호스트로 보내려면 지금처럼 WebView child HWND를 끄는 처리가 계속 필요하다.
   - 후보 2(CompositionController): 이 기기에서 만들어졌다. 같은 DirectComposition 트리에 wgpu DX12 비주얼을 올리면 `Opaque`라 투명 영역이 검정이었다. 미리 곱한 알파의 D3D11 composition swapchain을 올리면 띠가 섞이고 투명 영역에 페이지가 보였다. 이 경우 WebView2는 HWND 없이 그려지므로 모든 포인터가 호스트 창으로 오고 페이지 입력은 호스트가 전달해야 한다.
-  - 두 후보 모두 투명을 내려면 wgpu surface가 아닌 새 그림 경로나 WebView2 호스팅 방식 변경이 필요하다. 그래서 Windows 기본은 불투명이다. 측정은 이 기기 한 대, 배율 1, 한 GPU 드라이버 조합이다.
+  - 두 후보 모두 투명을 내려면 wgpu surface가 아닌 새 그림 경로나 WebView2 호스팅 방식 변경이 필요하다. 소유 창 구현은 WebView2 호스팅을 유지하고 그림 경로만 바꿨다. 측정은 이 기기 한 대, 배율 1, 한 GPU 드라이버 조합이다.
 
 ### Windows 소유 창 합성 실험
 
 Windows의 RTX 3060 Ti(드라이버 32.0.16.1088)에서 로컬 HTML을 표시한 Tasty 창을 소유자로 지정하고 최상위 layered 창을 올렸다. 페이지가 `#20AC2B`일 때 불투명 빨강은 `#FF0000`, 50% 검정 막은 `#105615`, 투명 부분은 원래 색으로 관측됐다. 표시 전후 전면 창은 같았다. 240×90 비트맵으로 `UpdateLayeredWindow`를 60번 호출한 평균은 0.027ms다. CPU에서 미리 만든 그림의 제출만 잰 값이다. GPU 읽기, 전체 창 크기, 첫 프레임, 이동과 크기 변경은 포함하지 않았다.
 
-이 경로는 별도의 픽셀 버퍼가 필요하다. 현재 wgpu-hal 24.0.4의 DX12 surface는 알파 모드로 `Opaque`만 제공한다. 제품은 WebView의 창 영역을 조절하는 기존 불투명 표시를 유지한다.
+이 경로는 별도의 픽셀 버퍼가 필요하다. 현재 wgpu-hal 24.0.4의 DX12 surface는 알파 모드로 `Opaque`만 제공한다.
 
 ### macOS 측정 사실과 범위
 

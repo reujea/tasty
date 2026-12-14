@@ -47,9 +47,10 @@ native WebView 위에 egui 대상 팝업을 합성할 때의 두 번째 pass다.
 - **좌표·크기**: 오버레이 surface는 주 창 클라이언트 영역과 원점·물리 크기가 같아야 한다. egui pass와 mesh pass 모두 오버레이 surface 크기로 그린다. 크기가 주 surface와 다르면 그 프레임을 그리지 않고 오버레이 실패로 기록한다.
 - **준비 기록**: shape가 없어도 투명으로 지운 프레임을 올린다. 보이는 오버레이 창 present가 끝나면 그 모드·그림 위치·페이지·표면 크기를 `OverlayFrame::painted`에 남긴다(`record_present`). 주 표면 job은 렌더가 오버레이 pass 전에 꺼내 주 표면 present 뒤에 같은 방식으로 남긴다. job을 만든 뒤 표면 크기가 바뀌었으면 남기지 않는다. 같은 프레임의 WebView 동기화는 이 기록이 현재 모드·그림 위치·페이지·표면 크기와 같을 때만 대상 팝업 아래 페이지를 드러낸다.
 - **텍스처**: 오버레이 pass는 텍스처를 갱신하지 않고 주 pass가 올린 것을 쓴다. 해제는 두 pass 뒤다.
-- **실패**: 오버레이 surface를 잃으면 한 번 다시 설정한다. 그래도 얻지 못하면 surface와 host를 함께 버리고 오버레이 실패로 기록한다. 같은 프레임의 WebView 동기화가 그 기록을 읽어 숨김으로 돌아간다.
-- **조건**: 오버레이 창(`GpuState::overlay_surface`, `gpu/overlay_surface.rs`)은 WebView 동기화 뒤 창 단위 host 훅이 붙인다([WebView §창 단위 오버레이 host](../design/systems/webview.md#창-단위-오버레이-host)). Linux 투명 모드는 이 host와 오버레이 pass를 사용한다. macOS는 debug 강제 투명 모드에서만 host를 쓰며, 기본 불투명 모드와 Windows 불투명 모드는 주 표면에 그린다. host를 숨겨 두었으면 그리지 않고 기록도 남기지 않는다. 숨긴 채 준비 중인 host에 그린 그림은 페이지를 드러내는 기록(`painted`)이 아니라 host를 보일 기록(`prepared`)으로 남긴다. 창의 텍스처 형식은 주 surface와 같아야 한다. 같은 egui renderer로 그리기 때문이다.
+- **실패**: Linux·macOS에서 오버레이 surface를 잃으면 한 번 다시 설정한다. 그래도 얻지 못하면 surface와 host를 함께 버리고 오버레이 실패로 기록한다. 같은 프레임의 WebView 동기화가 그 기록을 읽어 숨김으로 돌아간다.
+- **조건**: 오버레이 창(`GpuState::overlay_surface`, `gpu/overlay_surface.rs`)은 WebView 동기화 뒤 창 단위 host 훅이 붙인다([WebView §창 단위 오버레이 host](../design/systems/webview.md#창-단위-오버레이-host)). Linux와 Windows의 투명 모드는 이 host와 오버레이 pass를 사용한다. macOS는 debug 강제 투명 모드에서만 host를 쓰며, 기본 불투명 모드와 Windows 불투명 모드는 주 표면에 그린다. host를 숨겨 두었으면 그리지 않고 기록도 남기지 않는다. 숨긴 채 준비 중인 host에 그린 그림은 페이지를 드러내는 기록(`painted`)이 아니라 host를 보일 기록(`prepared`)으로 남긴다. 창의 텍스처 형식은 주 surface와 같아야 한다. 같은 egui renderer로 그리기 때문이다.
 - **크기**: `GpuState::resize`가 주 surface와 같은 크기로 오버레이 surface를 다시 설정한다. 배율 변경도 resize를 거친다.
+- **Windows 비트맵**: `gpu/overlay_bitmap.rs`에서 첫 오버레이 pass에 주 표면과 같은 형식의 텍스처와 256바이트 단위로 행을 맞춘 읽기 버퍼를 만들고 크기가 바뀔 때까지 재사용한다. 그릴 때마다 전체 창을 GPU에서 읽는다. BGRA8은 그대로 복사하고 RGBA8은 빨강과 파랑을 바꾼다. 4K에서는 텍스처·읽기 버퍼·DIB가 각각 약 32 MiB를 차지한다. 제출 후 매핑 대기는 250ms를 한도로 둔다. 읽기나 표시가 실패하면 host를 버리고 이번 팝업 구간은 주 표면의 불투명 표시로 전환한다.
 
 ## 렌더는 이벤트 루프 스레드에서 돈다 (제약)
 

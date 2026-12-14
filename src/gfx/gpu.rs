@@ -12,6 +12,8 @@ mod ime_field;
 pub(crate) mod ime_permission;
 pub(crate) mod input_pass;
 pub(crate) mod loading;
+#[cfg(windows)]
+mod overlay_bitmap;
 mod overlay_paint;
 pub(crate) mod overlay_surface;
 pub(crate) mod plugin_paste_read;
