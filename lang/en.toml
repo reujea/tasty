@@ -3677,7 +3677,7 @@ help = "Surface ID (required)"
 
 [cli.help._root.surface.html-script-allow]
 about = "Allow the scripts of the document an html surface shows, as the banner button does, and reload it"
-long = "Allow the scripts of the document an html surface shows, as the banner button does, and reload it.\n\nPass the url and fingerprint printed by html-script so a document replaced after that query is refused instead of allowed. The result field is \"allowed\" or \"already_allowed\". A refusal names its reason: document_changed, loading, no_document or no_fingerprint. Focus, selection and the active tab stay as they are. The target surface is always given explicitly with --surface. Not available in a headless build."
+long = "Allow the scripts of the document an html surface shows, as the banner button does, and reload it.\n\n[file://] Pass the url and fingerprint printed by html-script so a document replaced after that query is refused instead of allowed. The result field is \"allowed\" or \"already_allowed\". A refusal names its reason: document_changed, loading, no_document or no_fingerprint. Focus, selection and the active tab stay as they are. The target surface is always given explicitly with --surface. Not available in a headless build.\n\nHTTP(S) (fingerprint = null) --url <URL>\n\nHTTP(S) + --fingerprint <HEX> -> document_changed"
 
 [cli.help._root.surface.html-script-allow.arg.surface]
 help = "Surface ID (required)"
@@ -3690,7 +3690,7 @@ help = "Document fingerprint from html-script; refuse if it differs"
 
 [cli.help._root.surface.html-remote-allow]
 about = "Allow remote content (network stylesheets, images, fonts, frames and scripts) for the document an html surface shows, as the remote notice button does, and reload it"
-long = "Allow remote content (network stylesheets, images, fonts, frames and scripts) for the document an html surface shows, as the remote notice button does, and reload it.\n\nThe allowance covers this document only and is separate from the script allowance. Pass the url and fingerprint printed by html-script so a document replaced after that query is refused instead of allowed. The result field is \"allowed\" or \"already_allowed\". A refusal names its reason: unsupported_view, globally_allowed, document_changed, loading, no_document or no_fingerprint. Focus, selection, the active tab and the notice stay as they are. The target surface is always given explicitly with --surface. Not available in a headless build."
+long = "Allow remote content (network stylesheets, images, fonts, frames and scripts) for the document an html surface shows, as the remote notice button does, and reload it.\n\nThe allowance covers this document only and is separate from the script allowance. [file://] Pass the url and fingerprint printed by html-script so a document replaced after that query is refused instead of allowed. The result field is \"allowed\" or \"already_allowed\". A refusal names its reason: unsupported_view, globally_allowed, document_changed, loading, no_document or no_fingerprint. Focus, selection, the active tab and the notice stay as they are. The target surface is always given explicitly with --surface. Not available in a headless build.\n\nHTTP(S) (fingerprint = null) --url <URL>\n\nHTTP(S) + --fingerprint <HEX> -> document_changed"
 
 [cli.help._root.surface.html-remote-allow.arg.surface]
 help = "Surface ID (required)"

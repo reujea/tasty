@@ -3602,7 +3602,7 @@ help = "서피스 ID(필수)"
 
 [cli.help._root.surface.html-script-allow]
 about = "배너 버튼처럼 html 서피스가 보여 주는 문서의 스크립트를 허용하고 다시 로드"
-long = "배너 버튼처럼 html 서피스가 보여 주는 문서의 스크립트를 허용하고 다시 로드합니다. html-script가 출력한 url과 fingerprint를 넘기면 조회 뒤 바뀐 문서는 허용하지 않고 거절합니다. 결과 필드는 \"allowed\" 또는 \"already_allowed\"입니다. 거절하면 document_changed, loading, no_document, no_fingerprint 중 하나로 이유를 알립니다. 포커스, 선택, 활성 탭은 그대로입니다. 대상은 항상 --surface로 명시합니다. 헤드리스 빌드에서는 사용할 수 없습니다."
+long = "배너 버튼처럼 html 서피스가 보여 주는 문서의 스크립트를 허용하고 다시 로드합니다. [file://] html-script가 출력한 url과 fingerprint를 넘기면 조회 뒤 바뀐 문서는 허용하지 않고 거절합니다. 결과 필드는 \"allowed\" 또는 \"already_allowed\"입니다. 거절하면 document_changed, loading, no_document, no_fingerprint 중 하나로 이유를 알립니다. 포커스, 선택, 활성 탭은 그대로입니다. 대상은 항상 --surface로 명시합니다. 헤드리스 빌드에서는 사용할 수 없습니다.\n\nHTTP(S) (fingerprint = null) --url <URL>\n\nHTTP(S) + --fingerprint <HEX> -> document_changed"
 
 [cli.help._root.surface.html-script-allow.arg.surface]
 help = "서피스 ID(필수)"
@@ -3615,7 +3615,7 @@ help = "html-script가 출력한 문서 fingerprint. 다르면 거절"
 
 [cli.help._root.surface.html-remote-allow]
 about = "원격 콘텐츠 안내 버튼처럼 html 서피스가 보여 주는 문서에 원격 콘텐츠(네트워크의 스타일시트, 이미지, 글꼴, 프레임, 스크립트)를 허용하고 다시 로드"
-long = "원격 콘텐츠 안내 버튼처럼 html 서피스가 보여 주는 문서에 원격 콘텐츠(네트워크의 스타일시트, 이미지, 글꼴, 프레임, 스크립트)를 허용하고 다시 로드합니다. 허용은 이 문서에만 적용되며 스크립트 허용과 별개입니다. html-script가 출력한 url과 fingerprint를 넘기면 조회 뒤 바뀐 문서는 허용하지 않고 거절합니다. 결과 필드는 \"allowed\" 또는 \"already_allowed\"입니다. 거절하면 unsupported_view, globally_allowed, document_changed, loading, no_document, no_fingerprint 중 하나로 이유를 알립니다. 포커스, 선택, 활성 탭, 안내는 그대로입니다. 대상은 항상 --surface로 명시합니다. 헤드리스 빌드에서는 사용할 수 없습니다."
+long = "원격 콘텐츠 안내 버튼처럼 html 서피스가 보여 주는 문서에 원격 콘텐츠(네트워크의 스타일시트, 이미지, 글꼴, 프레임, 스크립트)를 허용하고 다시 로드합니다. 허용은 이 문서에만 적용되며 스크립트 허용과 별개입니다. [file://] html-script가 출력한 url과 fingerprint를 넘기면 조회 뒤 바뀐 문서는 허용하지 않고 거절합니다. 결과 필드는 \"allowed\" 또는 \"already_allowed\"입니다. 거절하면 unsupported_view, globally_allowed, document_changed, loading, no_document, no_fingerprint 중 하나로 이유를 알립니다. 포커스, 선택, 활성 탭, 안내는 그대로입니다. 대상은 항상 --surface로 명시합니다. 헤드리스 빌드에서는 사용할 수 없습니다.\n\nHTTP(S) (fingerprint = null) --url <URL>\n\nHTTP(S) + --fingerprint <HEX> -> document_changed"
 
 [cli.help._root.surface.html-remote-allow.arg.surface]
 help = "서피스 ID(필수)"

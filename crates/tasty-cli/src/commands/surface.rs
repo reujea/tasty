@@ -74,13 +74,17 @@ pub enum SurfaceCommands {
     /// Allow the scripts of the document an html surface shows, as the
     /// banner button does, and reload it.
     ///
-    /// Pass the url and fingerprint printed by html-script so a document
+    /// [file://] Pass the url and fingerprint printed by html-script so a document
     /// replaced after that query is refused instead of allowed. The result
     /// field is "allowed" or "already_allowed". A refusal names its reason:
     /// document_changed, loading, no_document or no_fingerprint. Focus,
     /// selection and the active tab stay as they are. The target surface is
     /// always given explicitly with --surface. Not available in a headless
     /// build.
+    ///
+    /// HTTP(S) (fingerprint = null) --url <URL>
+    ///
+    /// HTTP(S) + --fingerprint <HEX> -> document_changed
     HtmlScriptAllow {
         /// Surface ID (required)
         #[arg(long)]
@@ -97,13 +101,17 @@ pub enum SurfaceCommands {
     /// button does, and reload it.
     ///
     /// The allowance covers this document only and is separate from the
-    /// script allowance. Pass the url and fingerprint printed by html-script
+    /// script allowance. [file://] Pass the url and fingerprint printed by html-script
     /// so a document replaced after that query is refused instead of allowed.
     /// The result field is "allowed" or "already_allowed". A refusal names
     /// its reason: unsupported_view, globally_allowed, document_changed,
     /// loading, no_document or no_fingerprint. Focus, selection, the active
     /// tab and the notice stay as they are. The target surface is always
     /// given explicitly with --surface. Not available in a headless build.
+    ///
+    /// HTTP(S) (fingerprint = null) --url <URL>
+    ///
+    /// HTTP(S) + --fingerprint <HEX> -> document_changed
     HtmlRemoteAllow {
         /// Surface ID (required)
         #[arg(long)]
