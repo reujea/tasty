@@ -158,8 +158,9 @@ fn sample(ui: &mut egui::Ui, theme: &Theme, preview: Preview) {
     let edge = theme.capture_edge_width().value();
     match preview {
         Preview::Gray => {
-            // Sample image pixel value from FLAT_MID in capture-region.jsx.
-            painter.rect_filled(picture, 0., inks.light.with_alpha(118).to_egui());
+            // White over black at this alpha reproduces FLAT_MID (0x76 per channel) in capture-region.jsx.
+            const FLAT_MID_ALPHA: u8 = 118;
+            painter.rect_filled(picture, 0., inks.light.with_alpha(FLAT_MID_ALPHA).to_egui());
         }
         Preview::Checker => {
             let id = egui::Id::new("capture-checker");
