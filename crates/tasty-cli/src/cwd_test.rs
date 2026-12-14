@@ -23,6 +23,9 @@ impl CwdGuard {
         let lock = lock();
         let prev = std::env::current_dir().expect("cwd");
         std::env::set_current_dir(dir).expect("set_current_dir");
+        tasty_utils::path_resolve::push_launch_dir_override(
+            tasty_utils::path_resolve::LaunchDir::Known(std::env::current_dir().expect("cwd")),
+        );
         Self {
             prev: Some(prev),
             _lock: lock,
@@ -48,6 +51,7 @@ impl Drop for CwdGuard {
         let Some(prev) = &self.prev else {
             return;
         };
+        tasty_utils::path_resolve::pop_launch_dir_override();
         // 이유: CWD_LOCK은 Drop 본문 뒤에 해제된다.
         // 복원 실패를 알리되 이미 unwind 중이면 두 번째 패닉으로 abort하지 않는다.
         if std::env::set_current_dir(prev).is_err() && !std::thread::panicking() {

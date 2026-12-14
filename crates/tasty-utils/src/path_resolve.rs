@@ -288,6 +288,20 @@ pub fn resolve_os_path(raw: &str) -> Result<PathBuf, PathResolveError> {
     resolve_in(raw, &launch_dir(), Tilde::Keep)
 }
 
+/// Resolve a filesystem argument without converting non-Unicode components lossily.
+pub fn resolve_native_path(path: &Path) -> Result<PathBuf, PathResolveError> {
+    if let Some(raw) = path.to_str() {
+        return resolve_os_path(raw);
+    }
+    if path.is_absolute() {
+        return Ok(path.to_owned());
+    }
+    match launch_dir() {
+        LaunchDir::Known(base) => Ok(base.join(path)),
+        LaunchDir::Unavailable(reason) => Err(PathResolveError::LaunchDirUnavailable(reason)),
+    }
+}
+
 /// `~`·`~/x`를 OS 홈으로 펴는지.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tilde {

@@ -197,7 +197,10 @@ impl HostExecutor {
                     .envs(report::report_env(task, ReportSource::Run))
                     .envs(report::input_env(task));
                 if let Some(c) = cwd {
-                    cmd.current_dir(c);
+                    cmd.current_dir(
+                        tasty_utils::path_resolve::resolve_native_path(c)
+                            .map_err(|e| format!("Run cwd: {e}"))?,
+                    );
                 }
                 cmd.stdout(std::process::Stdio::piped());
                 cmd.stderr(std::process::Stdio::piped());

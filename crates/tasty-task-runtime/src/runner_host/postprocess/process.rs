@@ -82,7 +82,10 @@ pub(crate) fn spawn(req: ProcessRequest) -> Result<Started, PostprocessReport> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if let Some(dir) = &req.cwd {
-        cmd.current_dir(dir);
+        cmd.current_dir(
+            tasty_utils::path_resolve::resolve_native_path(dir)
+                .map_err(|e| fail(PostprocessCause::Spawn, format!("cwd: {e}")))?,
+        );
     }
     ProcessGroup::configure(&mut cmd);
     // Linux·macOS 는 호스트가 끝나면 그룹 전체를 끝내는 감시자를 그룹에 넣고, 감시자가 들어가 준비를

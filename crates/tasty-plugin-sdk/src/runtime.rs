@@ -85,6 +85,7 @@ fn hello_capabilities<P: Plugin>(plugin: &P) -> Vec<String> {
 }
 
 pub fn run<P: Plugin>(plugin: P) -> Result<()> {
+    tasty_utils::path_resolve::init_from_env();
     let env = PluginEnv::load()?;
     run_with_env(plugin, &env, send_start_finished)
 }

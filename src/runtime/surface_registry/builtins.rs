@@ -122,8 +122,13 @@ fn register_explorer(registry: &SurfaceKindRegistry) {
                     Box::new(explorer_panel_from_snapshot(sid, params)) as Box<dyn Surface>,
                 ));
             }
-            // 명시 path가 있으면 cwd보다 우선한다. 상대 path는 resolve_root가 기본 경로로 바꾸며 cwd로 재시도하지 않는다.
-            let root = resolve_root(explicit);
+            // 새 요청만 실행 폴더 기준으로 푼다. 복원 시에는 저장된 절대 경로만 사용한다.
+            let root = resolve_root(
+                explicit
+                    .as_deref()
+                    .map(tasty_utils::path_resolve::resolve_native_path)
+                    .transpose()?,
+            );
             let view_mode = params
                 .get("view_mode")
                 .and_then(|v| v.as_str())
@@ -886,10 +891,10 @@ mod tests {
     }
 
     #[test]
-    fn explorer_create_rejects_relative_path_and_cwd() {
+    fn explorer_create_anchors_relative_path_and_cwd_at_launch() {
         let reg = registry_with_builtins();
         let def = reg.get("explorer").unwrap();
-        for s in [
+        for (relative, s) in [".", "sub/dir", "."].into_iter().zip([
             (def.create)(1, None, &json!({"path": "."}))
                 .and_then(|prepared| prepared.publish())
                 .unwrap(),
@@ -899,7 +904,7 @@ mod tests {
             (def.create)(3, Some(std::path::Path::new(".")), &json!({}))
                 .and_then(|prepared| prepared.publish())
                 .unwrap(),
-        ] {
+        ]) {
             let root = s
                 .as_any()
                 .downcast_ref::<crate::model::ExplorerPanel>()
@@ -908,8 +913,7 @@ mod tests {
                 .to_path_buf();
             assert_eq!(
                 root,
-                crate::model::default_root(),
-                "relative root must fall back"
+                tasty_utils::path_resolve::resolve_path(relative).unwrap()
             );
         }
     }

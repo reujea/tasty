@@ -12,6 +12,11 @@ pub(super) fn command(package: &PluginPackage) -> io::Result<Command> {
     let mut cmd = Command::new(installed.entry_command_path());
     cmd.current_dir(&installed.dir)
         .env("TASTY_PLUGIN_DIR", &installed.dir);
+    use tasty_utils::path_resolve::{LAUNCH_DIR_ENV, LaunchDir, launch_dir};
+    match launch_dir() {
+        LaunchDir::Known(dir) => cmd.env(LAUNCH_DIR_ENV, dir),
+        LaunchDir::Unavailable(_) => cmd.env_remove(LAUNCH_DIR_ENV),
+    };
     Ok(cmd)
 }
 

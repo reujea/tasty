@@ -11,7 +11,7 @@ use directories::BaseDirs;
 /// Tasty 의 사용자 데이터 디렉토리.
 ///
 /// 우선순위:
-/// 1. 환경변수 `TASTY_HOME` 이 비어있지 않으면 그 경로를 그대로 루트로 사용
+/// 1. 환경변수 `TASTY_HOME` 이 비어있지 않으면 실행 폴더 기준으로 해석해 루트로 사용
 ///    (임시 루트 override — 테스트/샌드박스/다중 인스턴스용).
 /// 2. fallback: debug 빌드 → `~/.tasty-debug/`, release 빌드 → `~/.tasty/`.
 ///    루트 자체를 갈라 debug 인스턴스가 release 데이터(state.db / layout.json /
@@ -27,7 +27,7 @@ pub fn tasty_home() -> Option<PathBuf> {
     if let Ok(custom) = std::env::var("TASTY_HOME") {
         let trimmed = custom.trim();
         if !trimmed.is_empty() {
-            return Some(PathBuf::from(trimmed));
+            return crate::path_resolve::resolve_os_path(trimmed).ok();
         }
     }
     // 2) fallback: debug → ~/.tasty-debug, release → ~/.tasty

@@ -8,7 +8,8 @@
 //!
 //! 검증 실패는 `bail!` — 호출자가 stderr 출력 + exit 1.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 
@@ -19,14 +20,8 @@ use anyhow::{Context, Result, bail};
 /// `not_accessible_key` 는 실패 문구의 번역 키다 — 대상 종류(cwd/파일)를 부르는 말이
 /// 언어마다 달라, 영어 라벨을 인자로 끼워 넣으면 번역문 안에 영어가 남는다.
 fn canonicalize_from_cwd(raw: &str, not_accessible_key: &str) -> Result<PathBuf> {
-    let p = Path::new(raw);
-    let base: PathBuf = if p.is_absolute() {
-        p.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .with_context(|| tasty_i18n::t("cli.cwd_resolve.current_dir_failed").to_string())?
-            .join(p)
-    };
+    let base = tasty_utils::path_resolve::resolve_path(raw)
+        .with_context(|| tasty_i18n::t_fmt(not_accessible_key, raw))?;
     base.canonicalize()
         .with_context(|| tasty_i18n::t_fmt(not_accessible_key, raw))
 }
@@ -42,7 +37,7 @@ fn strip_verbatim(p: &Path) -> String {
 /// raw 값을 호출자 cwd 기준 absolute path 로 정규화 + 디렉토리 존재 검증.
 ///
 /// - 절대경로 → `canonicalize()` (symlink 해석) 후 dir 검증.
-/// - 상대경로 → `env::current_dir()?.join(raw).canonicalize()` 후 dir 검증.
+/// - 상대경로 → 실행 폴더 기준으로 해석하고 canonicalize 후 dir 검증.
 /// - 비존재 / file / 권한 부족 → `Err`.
 pub fn normalize_cwd_arg(raw: &str) -> Result<String> {
     if raw.is_empty() {

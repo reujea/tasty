@@ -199,7 +199,10 @@ fn relative_file_base(file: Option<&str>) -> Option<String> {
     if std::path::Path::new(file).is_absolute() {
         return None;
     }
-    let base = std::env::current_dir().ok()?;
+    let tasty_utils::path_resolve::LaunchDir::Known(base) = tasty_utils::path_resolve::launch_dir()
+    else {
+        return None;
+    };
     Some(base.to_string_lossy().into_owned())
 }
 

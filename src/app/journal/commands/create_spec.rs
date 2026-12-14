@@ -11,20 +11,25 @@ pub(super) fn resolve_relative_file(params: &mut serde_json::Value, local: bool)
     let Some(object) = params.as_object_mut() else {
         return;
     };
-    let Some(base) = object.remove(FILE_BASE_KEY) else {
+    let base = object.remove(FILE_BASE_KEY);
+    if !local {
         return;
-    };
-    let (true, Some(base)) = (local, base.as_str()) else {
-        return;
-    };
+    }
     let Some(file) = object.get("file").and_then(|file| file.as_str()) else {
         return;
     };
     if file.is_empty() || std::path::Path::new(file).is_absolute() {
         return;
     }
-    // components는 `./a.md`의 `.`을 없앤다. 그대로 두면 폴더와 최근 파일 경로에 `.`이 남는다.
-    let path: std::path::PathBuf = std::path::Path::new(base).join(file).components().collect();
+    let resolved = match base.as_ref().and_then(|v| v.as_str()) {
+        Some(dir) => {
+            tasty_utils::path_resolve::resolve_path_against(file, std::path::Path::new(dir))
+        }
+        None => tasty_utils::path_resolve::resolve_path(file),
+    };
+    let Ok(path) = resolved else {
+        return;
+    };
     object.insert(
         "file".into(),
         serde_json::Value::from(path.to_string_lossy().into_owned()),
@@ -442,14 +447,17 @@ mod tests {
     }
 
     #[test]
-    fn an_absolute_file_or_a_missing_base_stays_unchanged() {
+    fn an_absolute_file_is_kept_and_a_missing_base_uses_launch_dir() {
         let absolute = base().join("a.md");
         let mut params = json!({"file": absolute, "file_base": "/elsewhere"});
         resolve_relative_file(&mut params, true);
         assert_eq!(params, json!({"file": absolute}));
         let mut params = json!({"file": "a.md"});
         resolve_relative_file(&mut params, true);
-        assert_eq!(params, json!({"file": "a.md"}));
+        assert_eq!(
+            params,
+            json!({"file": tasty_utils::path_resolve::resolve_path("a.md").unwrap()})
+        );
     }
 
     /// mirror 대상의 file은 원격 경로이고 기준 키는 이쪽 폴더라 원격에 보내지 않는다.
