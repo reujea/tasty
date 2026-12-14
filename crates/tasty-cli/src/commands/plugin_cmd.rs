@@ -2,6 +2,7 @@
 
 use clap::Subcommand;
 
+use super::machine::MachineCommands;
 use super::passkey::PasskeyCommands;
 use super::remote_profile::RemoteProfileCommands;
 
@@ -295,5 +296,11 @@ pub enum ToolCommands {
     Passkey {
         #[command(subcommand)]
         command: PasskeyCommands,
+    },
+    /// Machines this Tasty can send requests to (`~/.tasty/machines.json`), each
+    /// reached through a tasty-attach profile. Local file, no IPC.
+    Machine {
+        #[command(subcommand)]
+        command: MachineCommands,
     },
 }

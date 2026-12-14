@@ -4959,6 +4959,44 @@ about = "Passkey를 삭제합니다. inline 종류이면 관리 중인 비밀 �
 [cli.help._root.tool.passkey.remove.arg.name]
 help = "지울 Passkey 이름"
 
+[cli.help._root.tool.machine]
+about = "이 Tasty가 요청을 보낼 수 있는 머신 목록(`~/.tasty/machines.json`). 각 머신에는 tasty-attach 프로필로 접속한다. 로컬 파일이며 IPC를 거치지 않는다"
+
+[cli.help._root.tool.machine.add]
+about = "머신을 이름으로 등록한다. 저장된 tasty-attach 프로필로 접속한다"
+
+[cli.help._root.tool.machine.add.arg.name]
+help = "머신 이름: 영어 소문자, 숫자, '_', '-' 1~64자"
+
+[cli.help._root.tool.machine.add.arg.profile]
+help = "머신에 접속할 때 쓸 tasty-attach 프로필 이름"
+
+[cli.help._root.tool.machine.add.arg.labels]
+help = "이 머신을 고르는 데 쓰는 라벨(여러 번 지정 가능): 영어 소문자, 숫자, '_', '-', '.'"
+
+[cli.help._root.tool.machine.list]
+about = "등록된 머신을 JSON으로 출력한다"
+
+[cli.help._root.tool.machine.remove]
+about = "목록에서 머신을 뺀다. 프로필은 그대로 둔다"
+
+[cli.help._root.tool.machine.remove.arg.name]
+help = "뺄 머신 이름"
+
+[cli.help._root.tool.machine.status]
+about = "각 머신에 접속해 예산 한도와 지금 쓰는 양을 JSON으로 출력한다"
+
+[cli.help._root.tool.machine.status.arg.name]
+help = "물어볼 머신 하나의 이름(기본: 등록된 모든 머신)"
+
+[cli.machine]
+added = "추가: 머신 '{}'."
+removed = "삭제: 머신 '{}'."
+not_found = "'{}'라는 머신이 없습니다. `tasty tool machine list`로 확인하세요."
+exists = "'{}'라는 머신이 이미 있습니다."
+bad_name = "'{}'는 머신 이름으로 쓸 수 없습니다. 영어 소문자, 숫자, '_', '-'로 1~64자를 쓰세요."
+bad_label = "'{}'는 라벨로 쓸 수 없습니다. 영어 소문자, 숫자, '_', '-', '.'로 1~64자를 쓰세요."
+
 [cli.help._root.plugin]
 about = "플러그인 관리(목록, 설치, 제거, 활성화, 비활성화, 로그)"
 

@@ -9,6 +9,7 @@ pub mod events;
 pub mod file_handler;
 pub mod hook_handler;
 pub mod list_set;
+pub mod machine;
 pub mod memory;
 pub mod move_send;
 pub mod new_close;

@@ -1,0 +1,26 @@
+[package]
+name = "tasty-machines"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Named machines a Tasty can send requests to (~/.tasty/machines.json) — a registry over tasty-attach profiles plus a JSON-RPC link to each machine"
+repository = "https://github.com/tasty-terminal/tasty"
+
+[dependencies]
+# Workspace crates
+tasty-remote = { path = "../tasty-remote" }
+tasty-ssh = { path = "../tasty-ssh" }
+tasty-utils = { path = "../tasty-utils" }
+
+# Serialization
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Error handling
+anyhow = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

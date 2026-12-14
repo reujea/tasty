@@ -59,6 +59,9 @@ fn classify(command: &Commands) -> Result<Option<Box<dyn ClientCommand + '_>>> {
         Commands::Tool {
             command: ToolCommands::Passkey { command },
         } => Box::new(crate::local::ToolPasskey { command }),
+        Commands::Tool {
+            command: ToolCommands::Machine { command },
+        } => Box::new(crate::local::ToolMachine { command }),
         Commands::Plugin {
             command: PluginCommands::Doctor { id },
         } => Box::new(crate::local::PluginDoctor { id }),

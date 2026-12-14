@@ -25,6 +25,7 @@ tasty-approval = { path = "../tasty-approval" }
 tasty-utils = { path = "../tasty-utils" }
 tasty-settings = { path = "../tasty-settings" }
 tasty-i18n = { path = "../tasty-i18n" }
+tasty-machines = { path = "../tasty-machines" }
 tasty-remote = { path = "../tasty-remote" }
 tasty-remote-profiles = { path = "../tasty-remote-profiles" }
 tasty-ssh = { path = "../tasty-ssh" }

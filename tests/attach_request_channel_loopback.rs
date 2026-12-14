@@ -72,5 +72,7 @@ fn other_methods_are_not_found_on_the_request_channel() {
 }
 
 #[cfg(unix)]
+#[path = "attach_common/machines.rs"]
+mod machines;
 #[path = "attach_common/workflow.rs"]
 mod workflow;

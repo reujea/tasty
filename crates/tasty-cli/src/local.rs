@@ -6,6 +6,7 @@ pub mod debug;
 pub mod file_dispatch;
 pub mod hook_dispatch;
 pub mod input_wait;
+pub mod machine;
 pub mod passkey;
 pub mod port;
 pub mod remote_check;
@@ -88,6 +89,16 @@ pub struct ToolRemoteProfile<'a> {
 impl ClientCommand for ToolRemoteProfile<'_> {
     fn run(self: Box<Self>, _ctx: &ClientCtx<'_>) -> Result<()> {
         crate::local::remote_profile::run(self.command)
+    }
+}
+
+/// `tasty tool machine ...` — 머신 목록 파일과 그 머신으로의 접속 (이 Tasty 의 IPC 미경유).
+pub struct ToolMachine<'a> {
+    pub command: &'a crate::commands::machine::MachineCommands,
+}
+impl ClientCommand for ToolMachine<'_> {
+    fn run(self: Box<Self>, _ctx: &ClientCtx<'_>) -> Result<()> {
+        crate::local::machine::run(self.command)
     }
 }
 

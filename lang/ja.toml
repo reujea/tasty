@@ -4959,6 +4959,44 @@ about = "Passkey を削除します。inline 種別の場合は管理中の秘�
 [cli.help._root.tool.passkey.remove.arg.name]
 help = "削除する Passkey 名"
 
+[cli.help._root.tool.machine]
+about = "この Tasty がリクエストを送れるマシンの一覧(`~/.tasty/machines.json`)。各マシンには tasty-attach プロファイルで接続する。ローカルファイルで、IPC は使わない"
+
+[cli.help._root.tool.machine.add]
+about = "マシンを名前で登録する。保存済みの tasty-attach プロファイルで接続する"
+
+[cli.help._root.tool.machine.add.arg.name]
+help = "マシン名: 英小文字、数字、'_'、'-' の 1〜64 文字"
+
+[cli.help._root.tool.machine.add.arg.profile]
+help = "マシンへの接続に使う tasty-attach プロファイル名"
+
+[cli.help._root.tool.machine.add.arg.labels]
+help = "このマシンを選ぶためのラベル(複数指定可): 英小文字、数字、'_'、'-'、'.'"
+
+[cli.help._root.tool.machine.list]
+about = "登録済みのマシンを JSON で出力する"
+
+[cli.help._root.tool.machine.remove]
+about = "一覧からマシンを外す。プロファイルは残す"
+
+[cli.help._root.tool.machine.remove.arg.name]
+help = "外すマシンの名前"
+
+[cli.help._root.tool.machine.status]
+about = "各マシンに接続し、予算の上限と現在の使用量を JSON で出力する"
+
+[cli.help._root.tool.machine.status.arg.name]
+help = "問い合わせるマシン 1 台の名前(既定: 登録済みのすべてのマシン)"
+
+[cli.machine]
+added = "追加: マシン '{}'。"
+removed = "削除: マシン '{}'。"
+not_found = "'{}' という名前のマシンはありません。`tasty tool machine list` で確認してください。"
+exists = "'{}' という名前のマシンは既にあります。"
+bad_name = "'{}' はマシン名に使えません。英小文字、数字、'_'、'-' の 1〜64 文字にしてください。"
+bad_label = "'{}' はラベルに使えません。英小文字、数字、'_'、'-'、'.' の 1〜64 文字にしてください。"
+
 [cli.help._root.plugin]
 about = "プラグインの管理 (一覧、インストール、削除、有効化、無効化、ログ)"
 

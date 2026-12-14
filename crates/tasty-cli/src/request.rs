@@ -997,6 +997,7 @@ fn tool_command_to_method_params(command: &ToolCommands) -> (&'static str, serde
         ToolCommands::RemoteProfile { .. } => ("tool.remote_profile.noop", serde_json::json!({})),
         ToolCommands::Attach { .. } => ("tool.attach.noop", serde_json::json!({})),
         ToolCommands::Passkey { .. } => ("tool.passkey.noop", serde_json::json!({})),
+        ToolCommands::Machine { .. } => ("tool.machine.noop", serde_json::json!({})),
     }
 }
 
