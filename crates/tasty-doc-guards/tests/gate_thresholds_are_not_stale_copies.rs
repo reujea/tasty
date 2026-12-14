@@ -169,7 +169,7 @@ const EXCLUDED: &[(&str, Kind, &str)] = &[
         "task 그래프 하나의 task 수 상한 1000 이며 파일 SLOC 임계값이 아니다",
     ),
     (
-        "CHANGELOG.md",
+        "docs/changelog/0.10.md",
         Kind::Dated,
         "릴리스 시점의 서술 — 파일 전체가 \"그때 무엇이 바뀌었나\" 라서 현재 상태 주장이 아니다. 그래서 파일 단위로 뺀다",
     ),

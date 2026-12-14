@@ -464,7 +464,7 @@ surface 의 늦은 결과는 이 확인으로 버린다. 그 surface 를 그린 
 빌드한 plugin 은 모르는 입력 이벤트를 `Unknown` 으로 읽고 버리며, 같은 `set_context` 의 나머지
 이벤트는 그대로 처리한다. 그래서 다음 입력 변형부터는 추가가 minor 다
 ([api-conventions](api-conventions.md#버전과-호환성-판단)). `Paste` 는 이 fallback 보다 먼저 들어가서,
-fallback 이 없는 옛 SDK 는 `Paste` 가 실린 프레임을 읽지 못한다(CHANGELOG `(BREAK)`).
+fallback 이 없는 옛 SDK 는 `Paste` 가 실린 프레임을 읽지 못한다([0.12 변경 기록](../changelog/0.12.md)).
 
 ## crash 격리
 

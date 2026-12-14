@@ -8,7 +8,7 @@
 # 시험의 BASELINE_METHOD_COUNT 를 고친다.
 # 정책: docs/dev-guide/api-conventions.md 「안정성 정책」.
 #
-# 보안 사유로 제거된 항목 (CHANGELOG.md 에 `(BREAK)` 로 적었다 —
+# 보안 사유로 제거된 항목 (docs/changelog/0.10.md 에 `(BREAK)` 로 적었다 —
 # api-conventions.md 「안정성 정책」):
 #   surface.raw_key            — macOS CGEventPost 로 OS 전역 키 주입.
 #   surface.switch_input_source — TISSelectInputSource 로 시스템 입력 소스 전환.
@@ -16,7 +16,7 @@
 # (docs/principles/control-and-data.md), TerminalWrite 권한 plugin 에까지 열려 있었다.
 # debug 전용 local_only() 로 옮겼다 — docs/dev-guide/plugin-permissions.md#사용자-입력-재현.
 #
-# 의도해 제거한 항목 (CHANGELOG.md 에 `(BREAK)` 로 적었다):
+# 의도해 제거한 항목 (docs/changelog/0.14.md 에 `(BREAK)` 로 적었다):
 #   plugin.grant, plugin.revoke, plugin.permissions — 플러그인 권한 승인을 없앴다.
 #   플러그인은 plugin_callable 메서드를 승인 없이 부른다(docs/dev-guide/plugin-permissions.md).
 

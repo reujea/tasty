@@ -26,6 +26,7 @@
 | 번들 플러그인 | [plugins/index.md](plugins/index.md) | 번들 플러그인 카탈로그. surface 를 제공하지 않는 플러그인의 기능 문서는 tasty-official-plugins 레포에 있다 |
 | 설계 (design) | [design/index.md](design/index.md) | 정책·시스템·흐름 |
 | 레퍼런스 (조회) | [reference/index.md](reference/index.md) | API·이벤트·출력 형식 |
+| 과거 버전 변경 기록 | [changelog/index.md](changelog/index.md) | 이전 버전별 변경 사항 |
 | 개발 가이드 | [dev-guide/index.md](dev-guide/index.md) | 구현·빌드·검증·배포 절차 |
 | 아키텍처 | [architecture/index.md](architecture/index.md) | 모듈 구조와 데이터 흐름 |
 | AI 자체 검증 | [ai-verification/index.md](ai-verification/index.md) | IPC·화면·플랫폼 검증 방법 |
