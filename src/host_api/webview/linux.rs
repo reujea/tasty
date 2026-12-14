@@ -29,6 +29,7 @@ mod availability;
 pub(crate) use availability::http_available;
 mod bed_focus;
 mod content_filter;
+mod copy_feedback;
 pub(super) mod direct_paths;
 mod edit;
 mod key_give;
@@ -82,6 +83,7 @@ pub struct PlatformWebView {
     input_held: Rc<Cell<bool>>,
     /// 편집 명령의 비동기 선택 질의가 낡았는지 판정한다.
     edit_guard: edit::EditGuard,
+    _copy_watch: copy_feedback::Watch,
     /// host가 가져갔지만 처리하지 못한 키를 다시 넣는다.
     key_replay: Rc<key_replay::KeyReplay>,
     /// 바탕 포커스 상태를 두는 사용자 스타일시트.
@@ -320,7 +322,35 @@ impl PlatformWebView {
         let nav_state = Rc::new(Cell::new(NavState::Idle));
         let content_process_ended = Rc::new(Cell::new(false));
         // 비동기 선택 질의 뒤 입력·문서 교체·폐기가 있었는지 판정한다.
-        let edit_guard = edit::EditGuard::default();
+        let clear_area = xlib.XClearArea;
+        let flush = xlib.XFlush;
+        let wake_display = display;
+
+        let wake =
+                    // 이 신호는 이벤트 루프 회차 안의 GTK 처리에서 오고, 회차는 그리기를 요청하지 않는다. 깨우지
+                    // 않으면 다음 입력까지 끝난 process의 마지막 그림이 남는다. 부모 창 영역을 다시 노출시키면
+                    // winit X11이 Expose를 RedrawRequested로 넘긴다. 연결은 winit 창의 연결이다.
+                    move || {
+                        // SAFETY: wake_display는 생성 때 null을 확인한 X 연결이고 아무도 닫지 않는다. GTK 신호는
+                        // 생성 스레드에서 온다. 부모 창이 이미 없어 난 오류는 GTK 초기화 뒤의 X 오류 처리기가
+                        // 받고 프로세스를 끝내지 않는다. 폭·높이 0은 창 끝까지다.
+                        unsafe {
+                            clear_area(
+                                wake_display,
+                                parent_xid as _,
+                                0,
+                                0,
+                                0,
+                                0,
+                                x11_dl::xlib::True,
+                            );
+                        }
+                        // SAFETY: 같은 연결과 스레드다.
+                        unsafe {
+                            flush(wake_display);
+                        }
+                    };
+        let edit_guard = edit::EditGuard::with_wake(wake);
         let key_replay = Rc::new(key_replay::KeyReplay::default());
         let loads = Rc::new(RefCell::new(SignalOrderLoads::default()));
         let committed_url: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
@@ -371,9 +401,6 @@ impl PlatformWebView {
             let loads = loads.clone();
             let gate = script_gate.clone();
             let remote = remote.clone();
-            let clear_area = xlib.XClearArea;
-            let flush = xlib.XFlush;
-            let wake_display = display;
             let edit_guard = edit_guard.clone();
             webview.connect_web_process_terminated(move |wv, reason| {
                 tracing::warn!(
@@ -393,29 +420,7 @@ impl PlatformWebView {
                             g.finished()
                         });
                     },
-                    // 이 신호는 이벤트 루프 회차 안의 GTK 처리에서 오고, 회차는 그리기를 요청하지 않는다. 깨우지
-                    // 않으면 다음 입력까지 끝난 process의 마지막 그림이 남는다. 부모 창 영역을 다시 노출시키면
-                    // winit X11이 Expose를 RedrawRequested로 넘긴다. 연결은 winit 창의 연결이다.
-                    || {
-                        // SAFETY: wake_display는 생성 때 null을 확인한 X 연결이고 아무도 닫지 않는다. GTK 신호는
-                        // 생성 스레드에서 온다. 부모 창이 이미 없어 난 오류는 GTK 초기화 뒤의 X 오류 처리기가
-                        // 받고 프로세스를 끝내지 않는다. 폭·높이 0은 창 끝까지다.
-                        unsafe {
-                            clear_area(
-                                wake_display,
-                                parent_xid as _,
-                                0,
-                                0,
-                                0,
-                                0,
-                                x11_dl::xlib::True,
-                            );
-                        }
-                        // SAFETY: 같은 연결과 스레드다.
-                        unsafe {
-                            flush(wake_display);
-                        }
-                    },
+                    wake,
                 );
             });
         }
@@ -536,6 +541,7 @@ impl PlatformWebView {
             shape: RefCell::default(),
             clip_unavailable_reported: Cell::new(false),
             input_held,
+            _copy_watch: copy_feedback::Watch::install(edit_guard.feedback.clone()),
             edit_guard,
             key_replay,
             bed_focus: bed_focus::BedFocusSheet::new(),
@@ -974,6 +980,10 @@ impl PlatformWebView {
     }
 
     /// 팔레트·host 키 경로의 편집 명령. 엔진이 포커스 frame과 편집 가능 여부를 판단한다.
+    pub(crate) fn take_copy_feedback(&self) -> Option<bool> {
+        self.edit_guard.feedback.take()
+    }
+
     pub fn execute_edit(&self, action: super::WebViewEditAction) {
         edit::run_editing_command(&self.webview, action, &self.edit_guard);
     }

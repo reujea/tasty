@@ -464,7 +464,7 @@ mod tests {
             1,
             now
         ));
-        reply(&mut judged, WebViewEditAction::Paste, 1, false);
+        reply(&mut judged, WebViewEditAction::Paste, 1, true);
         assert!(press_zero_time_edit(
             &mut judged,
             CTRL_V,

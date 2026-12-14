@@ -4,7 +4,7 @@
  * - Ordered path: the UI arms a bound key (nonce, key code, modifiers) and lets the key
  *   enter WebKit's input queue. A native capture keydown listener on every document matches the armed
  *   key in input order, cancels its default action and later propagation, and tells the view whether
- *   that document has a range selection. The UI then runs the editing command. The listener is native,
+ *   the command has the selection and editable target it requires. The UI then runs the editing command. The listener is native,
  *   so it works while page scripts are disabled and never runs page script.
  * - Claimed keys: every armed combination stays claimed until the UI unclaims it. A claimed key that
  *   matches no live arm is cancelled without a command. A bound Copy or Cut that finds no range
@@ -64,8 +64,8 @@ state_of(WebKitWebPage *page)
 G_GNUC_BEGIN_IGNORE_DEPRECATIONS
 /* WebKitDOM is deprecated since 2.40 but is the only API that needs neither page scripts nor the
  * window-object-cleared signal, which is not emitted while scripts are disabled. */
-static gboolean
-has_range(WebKitDOMDocument *doc)
+static WebKitDOMDocument *
+focused_document(WebKitDOMDocument *doc)
 {
     /* The focused frame decides: follow active frames down to the document that has focus. A frame
      * whose document is out of reach has no confirmed range. Frame nesting is finite. */
@@ -78,8 +78,46 @@ has_range(WebKitDOMDocument *doc)
         else
             break;
         if (!doc)
-            return FALSE;
+            return NULL;
     }
+    return doc;
+}
+
+static gboolean
+editable(WebKitDOMDocument *doc)
+{
+    doc = focused_document(doc);
+    if (!doc)
+        return FALSE;
+    WebKitDOMElement *element = webkit_dom_document_get_active_element(doc);
+    if (!element)
+        return FALSE;
+    if (WEBKIT_DOM_IS_HTML_TEXT_AREA_ELEMENT(element)) {
+        WebKitDOMHTMLTextAreaElement *field = WEBKIT_DOM_HTML_TEXT_AREA_ELEMENT(element);
+        return !webkit_dom_html_text_area_element_get_disabled(field)
+            && !webkit_dom_html_text_area_element_get_read_only(field);
+    }
+    if (WEBKIT_DOM_IS_HTML_INPUT_ELEMENT(element)) {
+        WebKitDOMHTMLInputElement *field = WEBKIT_DOM_HTML_INPUT_ELEMENT(element);
+        if (webkit_dom_html_input_element_get_disabled(field)
+            || webkit_dom_html_input_element_get_read_only(field))
+            return FALSE;
+        gchar *type = webkit_dom_html_input_element_get_input_type(field);
+        const gchar *types[] = {"text","search","email","tel","url","password","number",NULL};
+        gboolean text = type && g_strv_contains(types, type);
+        g_free(type);
+        return text;
+    }
+    return WEBKIT_DOM_IS_HTML_ELEMENT(element)
+        && webkit_dom_html_element_get_is_content_editable(WEBKIT_DOM_HTML_ELEMENT(element));
+}
+
+static gboolean
+has_range(WebKitDOMDocument *doc)
+{
+    doc = focused_document(doc);
+    if (!doc)
+        return FALSE;
     WebKitDOMDOMWindow *window = webkit_dom_document_get_default_view(doc);
     if (!window)
         return FALSE;
@@ -131,8 +169,10 @@ on_keydown(WebKitDOMEventTarget *target, WebKitDOMEvent *event, gpointer data)
     EditKey matched = edit_arms_key(state, key_code, mods, &arm);
     if (matched == EDIT_KEY_NOT_CLAIMED)
         return;
-    gboolean range = arm && WEBKIT_DOM_IS_DOCUMENT(target) && has_range(WEBKIT_DOM_DOCUMENT(target));
-    if (edit_arms_cancels(matched, arm, range)) {
+    WebKitDOMDocument *doc = WEBKIT_DOM_IS_DOCUMENT(target) ? WEBKIT_DOM_DOCUMENT(target) : NULL;
+    gboolean applicable = arm && doc && (!arm->needs_range || has_range(doc))
+        && (!arm->needs_editor || editable(doc));
+    if (edit_arms_cancels(matched, arm, applicable)) {
         webkit_dom_event_prevent_default(event);
         webkit_dom_event_stop_propagation(event);
     }
@@ -143,7 +183,7 @@ on_keydown(WebKitDOMEventTarget *target, WebKitDOMEvent *event, gpointer data)
     }
     if (!arm)
         return;
-    GVariant *params = g_variant_new("(ttb)", arm->nonce, webkit_web_page_get_id(page), range);
+    GVariant *params = g_variant_new("(ttb)", arm->nonce, webkit_web_page_get_id(page), applicable);
     g_free(arm);
     webkit_web_page_send_message_to_view(page, webkit_user_message_new(KEY_NAME, params), NULL, NULL, NULL);
 }
@@ -188,6 +228,53 @@ install_existing_frames(WebKitWebPage *page, WebKitDOMDocument *doc, const char 
     g_object_unref(frames);
 }
 
+/* Observe only the event outcome. Never read or serialize clipboard contents. */
+typedef struct {
+    WebKitWebPage *page;
+    WebKitDOMDocument *document;
+    WebKitDOMEvent *event;
+    gboolean cut;
+    guint64 document_id;
+} CopyEvent;
+
+static gboolean
+after_copy(gpointer data)
+{
+    CopyEvent *copy = data;
+    if (webkit_web_page_get_dom_document(copy->page) == copy->document
+        && webkit_dom_event_get_return_value(copy->event)) {
+        GVariant *params = g_variant_new("(ttb)", webkit_web_page_get_id(copy->page), copy->document_id, copy->cut);
+        webkit_web_page_send_message_to_view(copy->page,
+            webkit_user_message_new("tasty-copy-observed", params), NULL, NULL, NULL);
+    }
+    g_object_unref(copy->document);
+    g_object_unref(copy->event);
+    g_object_unref(copy->page);
+    g_free(copy);
+    return G_SOURCE_REMOVE;
+}
+
+static void
+on_copy(WebKitDOMEventTarget *target, WebKitDOMEvent *event, gpointer data)
+{
+    WebKitWebPage *page = data;
+    WebKitDOMDocument *doc = webkit_web_page_get_dom_document(page);
+    if (!doc || !WEBKIT_DOM_IS_DOCUMENT(target) || !has_range(WEBKIT_DOM_DOCUMENT(target)))
+        return;
+    gchar *name = webkit_dom_event_get_event_type(event);
+    gboolean cut = g_strcmp0(name, "cut") == 0;
+    g_free(name);
+    if (cut && !editable(WEBKIT_DOM_DOCUMENT(target)))
+        return;
+    CopyEvent *copy = g_new0(CopyEvent, 1);
+    copy->page = g_object_ref(page);
+    copy->document = g_object_ref(doc);
+    copy->event = g_object_ref(event);
+    copy->cut = cut;
+    copy->document_id = state_of(page)->document_id;
+    g_idle_add(after_copy, copy);
+}
+
 /* Adds the listeners to one document once. */
 static void
 install(WebKitWebPage *page, WebKitDOMDocument *doc)
@@ -200,6 +287,10 @@ install(WebKitWebPage *page, WebKitDOMDocument *doc)
      * in the capture phase. */
     webkit_dom_event_target_add_event_listener_with_closure(
         target, "keydown", g_cclosure_new(G_CALLBACK(on_keydown), page, NULL), TRUE);
+    webkit_dom_event_target_add_event_listener_with_closure(
+        target, "copy", g_cclosure_new(G_CALLBACK(on_copy), page, NULL), TRUE);
+    webkit_dom_event_target_add_event_listener_with_closure(
+        target, "cut", g_cclosure_new(G_CALLBACK(on_copy), page, NULL), TRUE);
     /* load does not bubble; the capture phase on the document sees a child frame's load. */
     webkit_dom_event_target_add_event_listener_with_closure(
         target, "load", g_cclosure_new(G_CALLBACK(on_frame_load), page, NULL), TRUE);
@@ -224,7 +315,7 @@ on_document_loaded(WebKitWebPage *page, G_GNUC_UNUSED gpointer data)
     ensure(page, doc);
     /* Arms stay: a key armed before this document may still be queued and must consume its own arm
      * (the UI drops that reply). Claims stay too: they follow the bindings. */
-    GVariant *params = g_variant_new("(t)", webkit_web_page_get_id(page));
+    GVariant *params = g_variant_new("(tt)", webkit_web_page_get_id(page), ++state_of(page)->document_id);
     webkit_web_page_send_message_to_view(page, webkit_user_message_new(READY_NAME, params), NULL, NULL, NULL);
 }
 
@@ -236,9 +327,9 @@ on_message(WebKitWebPage *page, WebKitUserMessage *message, G_GNUC_UNUSED gpoint
     EditArms *state = state_of(page);
     if (g_strcmp0(name, ARM_NAME) == 0) {
         Arm arm = {0};
-        if (!params || !g_variant_is_of_type(params, G_VARIANT_TYPE("(tuub)")))
+        if (!params || !g_variant_is_of_type(params, G_VARIANT_TYPE("(tuubb)")))
             return FALSE;
-        g_variant_get(params, "(tuub)", &arm.nonce, &arm.key_code, &arm.mods, &arm.needs_range);
+        g_variant_get(params, "(tuubb)", &arm.nonce, &arm.key_code, &arm.mods, &arm.needs_range, &arm.needs_editor);
         /* The arm arrives before its key, so every frame document that exists now, including one whose
          * frame is still loading, has the listener before the key is dispatched. */
         WebKitDOMDocument *doc = webkit_web_page_get_dom_document(page);

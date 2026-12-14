@@ -265,12 +265,13 @@ pub(super) fn arm(
     nonce: u64,
     key: ArmKey,
     needs_range: bool,
+    needs_editor: bool,
     done: impl FnOnce(Result<(), QueryError>) + 'static,
 ) {
     let page = webview.page_id();
     let message = UserMessage::new(
         ARM_NAME,
-        Some(&(nonce, key.code, key.mods, needs_range).to_variant()),
+        Some(&(nonce, key.code, key.mods, needs_range, needs_editor).to_variant()),
     );
     let target = webview.clone();
     webview.send_message_to_page(&message, None::<&Cancellable>, move |result| {
@@ -465,21 +466,51 @@ fn windows_key_code(keyval: u32) -> Option<u32> {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ViewMessage {
     /// 이 page의 새 문서에 리스너를 붙였다.
-    Ready { page: u64 },
-    /// 무장한 키가 입력 순서대로 문서에 도착했다. `range`는 그 시점 그 문서의 범위 선택 여부다.
-    Key { nonce: u64, page: u64, range: bool },
+    Ready {
+        page: u64,
+        document: u64,
+    },
+    Clipboard {
+        page: u64,
+        document: u64,
+        cut: bool,
+    },
+    /// The ordered key reached the document and the listener determined whether it can act.
+    Key {
+        nonce: u64,
+        page: u64,
+        applicable: bool,
+    },
     /// 넘쳐 닫혔던 이 page에 `closure`번째 닫힘의 다시 여는 키가 닿아 무장을 다시 받는다.
-    Reopen { page: u64, closure: u32 },
+    Reopen {
+        page: u64,
+        closure: u32,
+    },
 }
 
 impl ViewMessage {
     pub(super) fn parse(message: &UserMessage) -> Option<Self> {
         let params = message.parameters();
         match message.name()?.as_str() {
-            READY_NAME => params?.get::<(u64,)>().map(|(page,)| Self::Ready { page }),
+            READY_NAME => params?
+                .get::<(u64, u64)>()
+                .map(|(page, document)| Self::Ready { page, document }),
+            "tasty-copy-observed" => {
+                params?
+                    .get::<(u64, u64, bool)>()
+                    .map(|(page, document, cut)| Self::Clipboard {
+                        page,
+                        document,
+                        cut,
+                    })
+            }
             KEY_NAME => params?
                 .get::<(u64, u64, bool)>()
-                .map(|(nonce, page, range)| Self::Key { nonce, page, range }),
+                .map(|(nonce, page, applicable)| Self::Key {
+                    nonce,
+                    page,
+                    applicable,
+                }),
             REOPEN_NAME => params?
                 .get::<(u64, u32)>()
                 .map(|(page, closure)| Self::Reopen { page, closure }),

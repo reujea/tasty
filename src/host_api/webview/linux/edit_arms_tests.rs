@@ -306,3 +306,9 @@ fn the_injected_event_is_the_reopen_key_of_its_closure() {
         );
     }
 }
+
+#[test]
+fn a_paste_without_an_editor_passes_the_original_press() {
+    let result = run(&["arm 12 86 1 editor".to_owned(), "key 86 1".to_owned()]);
+    assert_eq!(result, ["arm 12 accepted", "key taken 12 passes"]);
+}

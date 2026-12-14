@@ -243,8 +243,16 @@ fn collect_html_surfaces(
     // 표시·포커스·bounds는 그대로 둔다.
     // 다시 여는 탭과 그 툴팁, 사이드바가 작업 영역 쪽으로 띄운 툴팁도 WebView 위에 서야 하므로 안내 카드와 같은 구멍을
     // 낸다. 보이게 그린 패스에만 값이 있다.
-    let notice_cards =
+    let mut notice_cards =
         crate::adapters::ui::sidebar::full::webview_notice_cards(&view.state, scale_factor as f32);
+    // Keep the keyed WebView alive. Clip only painted cards, leaving stack gaps interactive.
+    notice_cards.extend(
+        view.state
+            .toasts
+            .card_rects()
+            .iter()
+            .map(|r| r.to_physical(scale_factor as f32)),
+    );
     let mut all_html_ids: Vec<u32> = Vec::new();
     let window = view.base.gpu.size();
     let resize_band = view.window_resize_band();
@@ -403,6 +411,23 @@ fn apply_webview_requests(
     engine: &crate::runtime::engine_access::EngineRef<'_>,
 ) {
     for (sid, wv) in &view.webviews {
+        #[cfg(target_os = "linux")]
+        if let Some(cut) = wv.take_copy_feedback() {
+            tracing::debug!(surface_id = *sid, cut, "WebView clipboard feedback queued");
+            use crate::clipboard::copy::{CopyToast, copy_feedback};
+            copy_feedback(
+                &mut view.state.toasts,
+                Ok(()),
+                if cut {
+                    CopyToast::Cut
+                } else {
+                    CopyToast::Copied
+                },
+                Vec::new(),
+                crate::adapters::ui::ToastScope::Surface(*sid),
+            );
+            view.base.state.dirty = true;
+        }
         let reload = find_remote_surface(view, engine, *sid)
             .is_some_and(|rs| rs.with_html_script(|st| st.take_reload_request()));
         if reload {

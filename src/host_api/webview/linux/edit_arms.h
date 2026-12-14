@@ -34,10 +34,12 @@ typedef struct {
     /* Copy and Cut act only on a range selection. Without one the key is not Tasty's: it goes on to
      * the engine default and the page handlers like any unbound key. */
     gboolean needs_range;
+    gboolean needs_editor;
 } Arm;
 
 typedef struct {
     GQueue arms;
+    guint64 document_id;
     /* (key_code << 8 | mods) of claimed combinations. */
     GHashTable *claims;
     /* Overflowed and this closure's reopen key has not arrived yet. */
@@ -145,14 +147,14 @@ edit_arms_key(EditArms *arms, guint key_code, guint mods, Arm **taken)
 /* Whether the listener cancels this keydown: its default action and its later propagation. A claimed
  * edit key that Tasty runs belongs to Tasty: the engine default does not run, and page handlers after the
  * document capture phase do not see it, so they cannot change the selection before the command runs. A
- * claimed key with no live arm and every reopen key are cancelled without a command. A Copy or Cut with
- * nothing selected (`range` false) does not act, so it goes on to the engine and the page. */
+ * claimed key with no live arm and every reopen key are cancelled without a command. A Copy, Cut or Paste with
+ * unmet requirements does not act, so it goes on to the engine and the page. */
 static inline gboolean
-edit_arms_cancels(EditKey matched, const Arm *taken, gboolean range)
+edit_arms_cancels(EditKey matched, const Arm *taken, gboolean applicable)
 {
     if (matched == EDIT_KEY_NOT_CLAIMED)
         return FALSE;
-    return !taken || range || !taken->needs_range;
+    return !taken || applicable || (!taken->needs_range && !taken->needs_editor);
 }
 
 #endif

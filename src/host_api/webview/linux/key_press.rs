@@ -64,8 +64,8 @@ pub(super) fn connect(
             let (propagation, echo_arm) =
                 edit::run_key_action(wv, ev, action, arm_key, &edit_guard, blocked);
             if let Some(arm) = echo_arm {
-                // 범위 선택이 없는 Copy·Cut은 확장이 엔진·페이지로 넘기고, 처리되지 않으면 WebKit이 다시 보낸다.
-                // 그 반송이 다시 무장하지 않게 한다. 확장이 범위가 있어 처리했다고 답하면 표지를 지운다.
+                // 대상이 없는 Copy·Cut·Paste는 확장이 엔진·페이지로 넘기고, 처리되지 않으면 WebKit이 다시 보낸다.
+                // 그 반송이 다시 무장하지 않게 한다. 확장이 처리했다고 답하면 표지를 지운다.
                 key_replay.note_passed_edit(ev, arm);
             }
             return match propagation {

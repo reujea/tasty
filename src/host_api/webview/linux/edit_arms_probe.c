@@ -1,6 +1,6 @@
 /* Runs the edit arm state of edit_arms.h without WebKit, for the unit tests in selection.rs.
  * Reads one command per line on stdin and prints one line per arm or key:
- *   arm <nonce> <key code> <mods> [range]
+ *   arm <nonce> <key code> <mods> [range|editor]
  *       ->  "arm <nonce> accepted" | "arm <nonce> refused <closure>". `range` arms a Copy or Cut, which acts
  *           only on a range selection; the probe's keys never have one.
  *   key <key code> <mods>
@@ -27,7 +27,8 @@ main(void)
         char range[8] = "";
         int fields = sscanf(line, "arm %llu %u %u %7s", &nonce, &code, &mods, range);
         if (fields >= 3) {
-            Arm arm = { .nonce = nonce, .key_code = code, .mods = mods, .needs_range = strcmp(range, "range") == 0 };
+            Arm arm = { .nonce = nonce, .key_code = code, .mods = mods, .needs_range = strcmp(range, "range") == 0,
+                        .needs_editor = strcmp(range, "editor") == 0 };
             if (edit_arms_arm(&arms, &arm))
                 printf("arm %llu accepted\n", nonce);
             else

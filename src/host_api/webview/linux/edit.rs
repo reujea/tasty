@@ -34,6 +34,8 @@ pub(super) struct EditGuard {
     pending: Rc<RefCell<Option<Cancellable>>>,
     /// 확장이 리스너를 붙였다고 알린 page. 새 문서가 commit되면 비운다.
     ready: Rc<Cell<Option<u64>>>,
+    document: Rc<Cell<Option<u64>>>,
+    pub(super) feedback: super::copy_feedback::Evidence,
     arm_nonce: Rc<Cell<u64>>,
     /// 무장한 키 명령. 무장한 순서대로 확장이 답한다.
     armed: Rc<RefCell<VecDeque<Armed>>>,
@@ -67,8 +69,16 @@ struct Armed {
 const MAX_ARMED: usize = 64;
 
 impl EditGuard {
+    pub(super) fn with_wake(wake: impl Fn() + 'static) -> Self {
+        Self {
+            feedback: super::copy_feedback::Evidence::with_wake(wake),
+            ..Self::default()
+        }
+    }
+
     /// 선택이나 문서가 바뀌었을 수 있는 클릭·포커스 이탈·숨김·로드에서 부른다.
     pub(super) fn bump(&self) {
+        self.feedback.clear();
         self.lifecycle.set(self.lifecycle.get().wrapping_add(1));
         self.epoch.set(self.epoch.get().wrapping_add(1));
         self.cancel_pending();
@@ -90,12 +100,15 @@ impl EditGuard {
     /// 새 문서가 commit됐다. 그 문서의 리스너가 준비됐다는 알림 전까지 키 경로의 Copy·Cut은 실행하지 않는다.
     pub(super) fn unready(&self) {
         self.ready.set(None);
+        self.document.set(None);
+        self.feedback.clear();
         self.disarm("document committed");
     }
 
     /// web process가 끝났다. 확장의 무장 상태는 새 WebKitWebPage마다 처음부터 시작하므로 순서 경로의 닫힘·다시
     /// 열림 기록도 비운다. page id가 다시 쓰여도 새 page의 첫 넘침은 새로 닫는다.
     pub(super) fn process_ended(&self) {
+        self.unready();
         self.overflowed.set(None);
         self.closure.set(0);
         self.reopened_early.set(None);
@@ -309,31 +322,39 @@ pub(super) fn run_key_action(
             let needs_range = matches!(action, WebViewEditAction::Copy | WebViewEditAction::Cut);
             let target = webview.clone();
             let template = event.clone();
-            selection::arm(webview, nonce, key, needs_range, move |armed| match armed {
-                Ok(()) => {}
-                Err(QueryError::Overflow { closure }) => {
-                    guard.overflow_reply(page, nonce, closure, |page, closure| {
-                        queue_reopen_key(&target, &template, &guard, page, closure);
-                    });
-                }
-                Err(e) => {
-                    if guard.remove_armed(nonce) {
-                        tracing::warn!(
-                            "webview: editing command {command} not run: key not armed ({e})"
-                        );
+            let needs_editor = matches!(action, WebViewEditAction::Paste | WebViewEditAction::Cut);
+            selection::arm(
+                webview,
+                nonce,
+                key,
+                needs_range,
+                needs_editor,
+                move |armed| match armed {
+                    Ok(()) => {}
+                    Err(QueryError::Overflow { closure }) => {
+                        guard.overflow_reply(page, nonce, closure, |page, closure| {
+                            queue_reopen_key(&target, &template, &guard, page, closure);
+                        });
                     }
-                }
-            });
+                    Err(e) => {
+                        if guard.remove_armed(nonce) {
+                            tracing::warn!(
+                                "webview: editing command {command} not run: key not armed ({e})"
+                            );
+                        }
+                    }
+                },
+            );
             (Propagation::Proceed, echo_arm(action, nonce))
         }
-        None if matches!(action, WebViewEditAction::Copy | WebViewEditAction::Cut) => {
+        None if echo_arm(action, 0).is_some() => {
             let why = if ready {
                 "the key has no WebKit key code"
             } else {
                 "the selection extension is not ready for this document"
             };
             tracing::warn!("webview: editing command {command} not run: {why}");
-            (Propagation::Stop, None)
+            (Propagation::Proceed, None)
         }
         None => {
             webview.execute_editing_command(command);
@@ -362,15 +383,19 @@ fn queue_reopen_key(
     });
 }
 
-/// 무장한 키 중 확장이 막지 않고 엔진·페이지로 넘길 수 있는 키의 무장 번호. 범위 선택이 필요한 Copy·Cut만
+/// 무장한 키 중 확장이 막지 않고 엔진·페이지로 넘길 수 있는 키의 무장 번호. 선택이나 편집 대상이 필요한 Copy·Cut·Paste만
 /// 해당하며, 다른 동작은 확장이 늘 기본 동작을 막아 WebKit이 반송하지 않는다.
 pub(super) fn echo_arm(action: WebViewEditAction, nonce: u64) -> Option<u64> {
-    matches!(action, WebViewEditAction::Copy | WebViewEditAction::Cut).then_some(nonce)
+    matches!(
+        action,
+        WebViewEditAction::Copy | WebViewEditAction::Cut | WebViewEditAction::Paste
+    )
+    .then_some(nonce)
 }
 
-/// 확장의 답이 그 키의 기본 동작을 막았다는 뜻이면 true다. Copy·Cut은 범위가 있을 때만 막는다.
-pub(super) fn extension_took_key(action: WebViewEditAction, range: bool) -> bool {
-    range || echo_arm(action, 0).is_none()
+/// 확장의 답이 그 키의 기본 동작을 막았다는 뜻이면 true다. 복사·잘라내기·붙여넣기는 필요한 선택이나 편집 대상이 있을 때만 막는다.
+pub(super) fn extension_took_key(action: WebViewEditAction, applicable: bool) -> bool {
+    applicable || echo_arm(action, 0).is_none()
 }
 
 /// 확장이 보낸 메시지를 처리한다. 확장의 메시지가 아니면 false다.
@@ -383,9 +408,23 @@ pub(super) fn on_view_message(
 ) -> bool {
     match ViewMessage::parse(message) {
         None => false,
-        Some(ViewMessage::Ready { page }) => {
+        Some(ViewMessage::Clipboard {
+            page,
+            document,
+            cut,
+        }) => {
+            if !guard.retired.get()
+                && page == webview.page_id()
+                && guard.document.get() == Some(document)
+            {
+                guard.feedback.observed(cut);
+            }
+            true
+        }
+        Some(ViewMessage::Ready { page, document }) => {
             if page == webview.page_id() {
                 guard.ready.set(Some(page));
+                guard.document.set(Some(document));
             }
             true
         }
@@ -395,22 +434,22 @@ pub(super) fn on_view_message(
             }
             true
         }
-        Some(ViewMessage::Key { nonce, page, range }) => {
+        Some(ViewMessage::Key {
+            nonce,
+            page,
+            applicable,
+        }) => {
             let Some(armed) = guard.take_armed(nonce) else {
-                if range {
+                if applicable {
                     settled(nonce);
                 }
                 tracing::debug!("webview: edit key reply for a dropped arm");
                 return true;
             };
-            if extension_took_key(armed.action, range) {
+            if extension_took_key(armed.action, applicable) {
                 settled(nonce);
             }
             let command = command_name(armed.action);
-            let copy_like = matches!(
-                armed.action,
-                WebViewEditAction::Copy | WebViewEditAction::Cut
-            );
             if guard.retired.get()
                 || page != webview.page_id()
                 || guard.lifecycle.get() != armed.lifecycle
@@ -418,11 +457,11 @@ pub(super) fn on_view_message(
                 note(command, "dropped (focus, pointer or document changed)");
             } else if (armed.blocked)() {
                 note(command, "dropped (window blocked or surface covered)");
-            } else if copy_like && !range {
+            } else if !applicable {
                 // 확장이 이 키를 막지 않아 엔진 기본 동작과 페이지 keydown으로 갔다.
                 note(
                     command,
-                    "not run (nothing selected; the key went to the engine and the page)",
+                    "not run (no applicable target; the key went to the engine and the page)",
                 );
             } else {
                 webview.execute_editing_command(command);
