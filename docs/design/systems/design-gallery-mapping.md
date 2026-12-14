@@ -1265,6 +1265,16 @@ Misc L1 의 두 번째 L2 서브탭 "Task pipeline" — 작업 그래프 report 
 - 적용 안내는 두지 않는다. 설정 창 저장은 열린 창 전부에 바로 적용된다.
 - 견본 페이지는 가장 빠른 모니터를 60Hz 로 가정한다. 열린 목록 견본은 60Hz(보고 없음과 같음) · 144Hz · 240Hz · 50Hz 다.
 
+## 화면 캡처 영역 선택 (Overlays)
+
+| 디자인 정본 `gallery/overlays-windows/capture-region.jsx` | 본체 | 갤러리 |
+|---|---|---|
+| `capture-region-select` | Windows 선택 창의 안내 띠·키캡·최소 거리 판정 | 선택 전과 드래그 중 표본. 표본 위에서 드래그할 수 있다. |
+| `capture-region-fit` | `RegionPicker.Fit`과 `Crop` | 세로로 긴 그림의 축소와 작은 그림의 원래 크기 |
+| `capture-region-any-picture` | 선택 바깥의 어둡기와 두 겹의 테두리 | 흰색·검은색·줄무늬 위의 선택 영역 |
+
+본체는 `crates/tasty-platform/src/screen_capture/region.ps1`의 WinForms 창이고, 갤러리는 `crates/tasty-gallery/src/catalog/components/capture_region.rs`에서 합성한 그림으로 상태를 재현한다. 두 경로는 `tasty_ui_widgets::CaptureInks`와 테마의 크기·색 토큰을 공유한다. 글꼴과 키캡을 그리는 수단은 플랫폼에 따라 다르다. 갤러리는 화면이나 클립보드를 읽지 않는다.
+
 ## 파일 피커 (Overlays)
 
 디자인 `gallery/parts/overlay-frames.jsx` `FilePickerFrame`/`FpRow`/`FpCrumbs`/`FpCrumbMenu`/`FpHostBadge`

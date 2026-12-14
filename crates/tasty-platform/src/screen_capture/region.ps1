@@ -3,6 +3,7 @@ Add-Type -ReferencedAssemblies System.Drawing,System.Windows.Forms -TypeDefiniti
 using System;
 using System.Drawing;
 using System.Drawing.Imaging;
+using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
@@ -15,7 +16,8 @@ public sealed class RegionPicker : Form {
     readonly Color[] ink;
     readonly float[] dimensions;
     int band, pad, border, minimum, gap;
-    Font mono, body;
+    int keyHeight, keyPad, radius, shadow;
+    Font mono, body, keyFont;
     Rectangle source, target, picked, result;
     Point? anchor;
     Point tip;
@@ -43,6 +45,7 @@ public sealed class RegionPicker : Form {
         this.dimensions = dimensions;
         labels = words;
         ink = Array.ConvertAll(colors, ColorTranslator.FromHtml);
+        ink[4] = Color.FromArgb((int)dimensions[12],ink[4]);
         ink[6] = Color.FromArgb((int)Math.Round(dimensions[6]*255),ink[6]);
         DoubleBuffered = true;
         ResizeRedraw = true;
@@ -60,6 +63,9 @@ public sealed class RegionPicker : Form {
     void ApplyDpi(float dpi) {
         int[] px = Array.ConvertAll(dimensions, v => ToPixels(v,dpi));
         band=px[0]; pad=px[1]; border=px[2]; minimum=px[3]; gap=px[4];
+        keyHeight=px[7]; keyPad=px[8]; radius=px[10]; shadow=px[11];
+        if (keyFont!=null) keyFont.Dispose();
+        keyFont = new Font(FontFamily.GenericMonospace,px[9],GraphicsUnit.Pixel);
         if (body!=null) body.Dispose();
         if (mono!=null) mono.Dispose();
         body = new Font(SystemFonts.MessageBoxFont.FontFamily,px[5],GraphicsUnit.Pixel);
@@ -118,6 +124,18 @@ public sealed class RegionPicker : Form {
         DialogResult=DialogResult.Cancel;
         return true;
     }
+    void Keycap(Graphics g, Rectangle box, Color color) {
+        int d=radius*2;
+        using (var path=new GraphicsPath())
+        using (var brush=new SolidBrush(color)) {
+            path.AddArc(box.Left,box.Top,d,d,180,90);
+            path.AddArc(box.Right-d,box.Top,d,d,270,90);
+            path.AddArc(box.Right-d,box.Bottom-d,d,d,0,90);
+            path.AddArc(box.Left,box.Bottom-d,d,d,90,90);
+            path.CloseFigure();
+            g.FillPath(brush,path);
+        }
+    }
     protected override void OnPaint(PaintEventArgs e) {
         int w=ClientSize.Width, h=ClientSize.Height;
         if (w<=pad*2 || h<=band+pad*2) return;
@@ -129,32 +147,39 @@ public sealed class RegionPicker : Form {
         using (var rule=new SolidBrush(ink[4])) g.FillRectangle(rule,0,band-border,w,border);
         using (var frame=new SolidBrush(ink[5])) g.FillRectangle(frame,Rectangle.Inflate(target,border,border));
         g.DrawImage(picture,target);
-        bool drag=anchor.HasValue;
+        bool drag=anchor.HasValue && !picked.IsEmpty;
+        var save=g.Save();
+        if (drag) g.ExcludeClip(source);
+        using (var shade=new SolidBrush(ink[6])) g.FillRectangle(shade,target);
         if (drag) {
-            var save=g.Save();
-            if (!source.IsEmpty) g.ExcludeClip(source);
-            using (var shade=new SolidBrush(ink[6])) g.FillRectangle(shade,target);
-            if (!source.IsEmpty) {
-                using (var light=new SolidBrush(ink[7])) g.FillRectangle(light,Rectangle.Inflate(source,border*2,border*2));
-                using (var dark=new SolidBrush(ink[8])) g.FillRectangle(dark,Rectangle.Inflate(source,border,border));
-            }
-            g.Restore(save);
+            using (var light=new SolidBrush(ink[7])) g.FillRectangle(light,Rectangle.Inflate(source,border*2,border*2));
+            using (var dark=new SolidBrush(ink[8])) g.FillRectangle(dark,Rectangle.Inflate(source,border,border));
         }
-        var flags=TextFormatFlags.SingleLine|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix;
-        int x=w-pad;
-        string size=picked.Width+" \u00d7 "+picked.Height;
-        foreach(string label in new string[]{labels[2],"Esc",drag ? size : ""}) {
-            if(label.Length==0) continue;
-            Font f=label==size ? mono : body;
-            int width=TextRenderer.MeasureText(label,f).Width;
+        g.Restore(save);
+        var flags=TextFormatFlags.SingleLine|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix|TextFormatFlags.NoPadding;
+        int width=TextRenderer.MeasureText(g,labels[2],body,Size.Empty,flags).Width;
+        int x=w-pad-width;
+        TextRenderer.DrawText(g,labels[2],body,new Rectangle(x,0,width,band),ink[3],flags);
+        width=Math.Max(keyHeight,TextRenderer.MeasureText(g,"Esc",keyFont,Size.Empty,flags).Width+2*keyPad);
+        x-=pad+width;
+        var key=new Rectangle(x,(band-keyHeight)/2,width,keyHeight);
+        Keycap(g,key,ink[10]);
+        key.Inflate(-border,-border);
+        key.Height-=shadow;
+        Keycap(g,key,ink[9]);
+        TextRenderer.DrawText(g,"Esc",keyFont,key,ink[11],flags|TextFormatFlags.HorizontalCenter);
+        x-=gap;
+        if (drag) {
+            string size=picked.Width+" \u00d7 "+picked.Height;
+            width=TextRenderer.MeasureText(g,size,mono,Size.Empty,flags).Width;
             x-=width;
-            if(label=="Esc") using(var pen=new Pen(ink[5],border)) g.DrawRectangle(pen,x,border+pad/2,width,band-pad-2*border);
-            TextRenderer.DrawText(g,label,f,new Rectangle(x,0,width,band),ink[3],flags);
+            TextRenderer.DrawText(g,size,mono,new Rectangle(x,0,width,band),ink[2],flags);
             x-=gap;
         }
         if(x>pad) TextRenderer.DrawText(g,labels[drag?1:0],body,new Rectangle(pad,0,x-pad,band),ink[2],flags|TextFormatFlags.EndEllipsis);
     }
     protected override void Dispose(bool disposing) {
+        if(disposing && keyFont!=null) keyFont.Dispose();
         if(disposing && body!=null) body.Dispose();
         if(disposing && mono!=null) mono.Dispose();
         base.Dispose(disposing);

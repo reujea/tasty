@@ -583,24 +583,10 @@ fn capture_region() -> Result<std::path::PathBuf, CaptureError> {
 #[cfg(any(windows, test))]
 fn region_style() -> anyhow::Result<String> {
     use crate::i18n::t;
-    use tasty_design_tokens::{dtcg, generated::semantic};
-    let tokens = dtcg::parse(tasty_design_tokens::DTCG_JSON)?;
+    use tasty_design_tokens::generated::semantic;
     let theme = crate::theme::theme();
-    let mode = if theme.is_light {
-        dtcg::ThemeMode::Latte
-    } else {
-        dtcg::ThemeMode::Mocha
-    };
-    let dim = tokens.resolve("semantic.capture-dim-bg", mode)?;
-    let alpha = dim
-        .rsplit_once(',')
-        .ok_or_else(|| anyhow::anyhow!("invalid capture dim token"))?
-        .1
-        .trim_end_matches(')')
-        .trim()
-        .parse::<f32>()?;
-    let dark = tokens.resolve("semantic.capture-edge-dark", mode)?;
-    let light = tokens.resolve("semantic.capture-edge-light", mode)?;
+    let picture = tasty_ui_widgets::CaptureInks::for_theme(&theme).map_err(anyhow::Error::msg)?;
+    let separator = theme.separator.unpremultiplied();
     // WinForms의 ColorTranslator에는 알파를 제외한 HTML RGB를 넘긴다.
     let opaque = |c: tasty_type_appearance::color::HexColor| c.with_alpha(u8::MAX).to_hex();
     Ok(serde_json::json!({
@@ -612,13 +598,16 @@ fn region_style() -> anyhow::Result<String> {
         "colors": [
             opaque(theme.bg_app()), opaque(theme.bg_sidebar()),
             opaque(theme.text_primary()), opaque(theme.text_secondary()),
-            opaque(theme.separator.unpremultiplied()), opaque(theme.border_frame()),
-            dark, light, dark
+            opaque(separator), opaque(theme.border_frame()),
+            opaque(picture.dim), opaque(picture.light), opaque(picture.dark),
+            opaque(theme.kbd_bg()), opaque(theme.kbd_border()), opaque(theme.kbd_fg())
         ],
         "dimensions": [
             theme.capture_band_height().value(), theme.capture_stage_inset().value(),
             theme.capture_edge_width().value(), theme.capture_min_drag().value(),
-            semantic::SPACE_MD.value(), semantic::FONT_SIZE_BODY.value(), alpha
+            semantic::SPACE_MD.value(), semantic::FONT_SIZE_BODY.value(), picture.opacity,
+            theme.kbd_size().value(), theme.kbd_padding_x().value(), theme.kbd_font_size().value(),
+            theme.kbd_radius().value(), theme.kbd_shadow_depth().value(), separator.a
         ]
     })
     .to_string())

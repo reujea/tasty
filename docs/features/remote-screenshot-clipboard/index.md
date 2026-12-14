@@ -22,7 +22,7 @@
 
 - **macOS**: `screencapture -i` (사용자가 영역 선택, Esc 로 취소 가능).
 - **Linux**: Wayland 는 `grim`+`slurp` → `gnome-screenshot -a` 순, X11 은 `gnome-screenshot -a` → `scrot -s` → ImageMagick `import` 순으로 시도한다. 후보는 `PATH` 에서 실행 가능한 파일을 찾아 고른다. `grim`+`slurp` 는 둘 다 있을 때만 후보가 되므로 `slurp` 만 있으면 선택 UI를 열지 않고 다음 후보로 넘어간다.
-- **Windows**에서는 PowerShell의 별도 STA에서 WinForms 선택 창을 띄운다. 가상 화면을 메모리로 복사하고 창보다 큰 그림은 비율을 유지해 축소한다. 두 축 모두 4 논리 픽셀 이상 끌고 놓으면 선택 영역만 원본 해상도로 저장한다. Esc, 창 닫기, 클릭, 기준보다 짧은 끌기는 클립보드와 파일을 바꾸지 않는다.
+- **Windows**에서는 PowerShell의 별도 STA에서 WinForms 선택 창을 띄운다. 가상 화면을 메모리로 복사하고 창보다 큰 그림은 비율을 유지해 축소한다. 선택 전과 한 축이라도 최소 거리보다 짧은 동안에는 그림 전체를 어둡게 표시한다. 두 축 모두 최소 거리 이상이면 선택 영역의 원래 색과 흰색·검은색 이중 테두리를 표시한다. 안내 띠에는 저장될 원본 픽셀 크기가 나온다. 두 축 모두 4 논리 픽셀 이상 끌고 놓으면 선택 영역만 원본 해상도로 저장한다. Esc, 창 닫기, 클릭, 기준보다 짧은 끌기는 클립보드와 파일을 바꾸지 않는다.
 - 저장 위치: `~/.tasty/screenshots/screenshot-<epoch_ms>.png`.
 
 ### 결과 분류

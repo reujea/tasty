@@ -277,6 +277,13 @@ fn region_style_resolves_the_palette_and_scaled_drag_threshold() {
     let style: serde_json::Value = serde_json::from_str(&region_style().unwrap()).unwrap();
     assert_eq!(style["dimensions"][3], 4.0);
     assert_eq!(style["dimensions"][6], 0.5);
-    assert_eq!(style["colors"].as_array().unwrap().len(), 9);
+    assert_eq!(style["dimensions"].as_array().unwrap().len(), 13);
+    let colors = style["colors"].as_array().unwrap();
+    assert_eq!(colors.len(), 12);
+    assert!(
+        colors
+            .iter()
+            .all(|v| v.as_str().is_some_and(|s| s.len() == 7))
+    );
     assert_eq!(style["words"].as_array().unwrap().len(), 3);
 }
