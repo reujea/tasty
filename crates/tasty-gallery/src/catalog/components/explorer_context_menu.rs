@@ -355,10 +355,11 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
                     .show(ui, |ui| {
                         ui.set_width(width.value() - 2. * (margin + theme.border_width.value()));
                         ui.spacing_mut().item_spacing.y = 0.;
+                        let ctrl = t("settings.terminal.link_modifier_ctrl");
                         for (label, keys, enabled, active) in [
                             ("Copy path", &[][..], true, false),
-                            ("Copy", &["Ctrl", "C"][..], true, true),
-                            ("Paste", &["Ctrl", "V"][..], false, false),
+                            ("Copy", &[ctrl, "C"][..], true, true),
+                            ("Paste", &[ctrl, "V"][..], false, false),
                             (
                                 "Show the selected item in the system file manager",
                                 &[][..],

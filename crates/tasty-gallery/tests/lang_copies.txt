@@ -747,9 +747,7 @@ src/catalog/icons.rs	Plugins	button.plugins,plugins.title,settings.keybindings.s
 src/catalog/icons.rs	close	command_palette.hint_close
 src/catalog/icons.rs	copy	explorer.remote.op_copy
 src/catalog/icons.rs	move	explorer.remote.op_move
-src/catalog/icons_keys.rs	Cmd	settings.general.alt_display_style_cmd
 src/catalog/icons_keys.rs	Cmd key display:	settings.general.alt_display_style_label
-src/catalog/icons_keys.rs	Option	settings.general.option_display_style_option
 src/catalog/icons_keys.rs	Option key display:	settings.general.option_display_style_label
 src/catalog/icons_keys.rs	Shift key display:	settings.general.shift_display_style_label
 src/catalog/icons_keys.rs	Symbol	settings.general.alt_display_style_symbol,settings.general.option_display_style_symbol,settings.general.shift_display_style_symbol

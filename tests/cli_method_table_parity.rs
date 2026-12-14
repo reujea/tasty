@@ -50,6 +50,10 @@ const NOT_SENT_SENTINELS: &[(&str, &str)] = &[
         "`tasty tool attach` 는 dispatch::classify 가 가져간다",
     ),
     (
+        "tool.machine.noop",
+        "`tasty tool machine`은 dispatch::classify에서 로컬 ToolMachine으로 실행한다",
+    ),
+    (
         "tool.passkey.noop",
         "`tasty tool passkey` 는 dispatch::classify 가 가져간다",
     ),

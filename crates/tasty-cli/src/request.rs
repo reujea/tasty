@@ -1008,7 +1008,7 @@ fn surface_meta_command_to_method_params(
 
 fn tool_command_to_method_params(command: &ToolCommands) -> (&'static str, serde_json::Value) {
     match command {
-        // 네 명령은 dispatch::classify가 ClientDriven으로 처리한다.
+        // 아래 명령은 dispatch::classify가 ClientDriven으로 처리한다.
         // 프로필을 IPC로 조작하는 경로는 별도의 remote.profile.* 메서드다.
         ToolCommands::Ssh { .. } => ("tool.ssh.noop", serde_json::json!({})),
         ToolCommands::RemoteProfile { .. } => ("tool.remote_profile.noop", serde_json::json!({})),
