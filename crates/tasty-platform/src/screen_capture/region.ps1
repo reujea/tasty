@@ -96,7 +96,7 @@ public sealed class RegionPicker : Form {
         Invalidate();
     }
     protected override void OnMouseDown(MouseEventArgs e) {
-        if (e.Button!=MouseButtons.Left || e.Y<band || target.IsEmpty) return;
+        if (DialogResult!=DialogResult.None || e.Button!=MouseButtons.Left || e.Y<band || target.IsEmpty) return;
         Capture=true;
         anchor=e.Location;
         UpdatePick(e.Location);
@@ -114,6 +114,7 @@ public sealed class RegionPicker : Form {
     }
     protected override bool ProcessCmdKey(ref Message msg, Keys key) {
         if (key!=Keys.Escape) return base.ProcessCmdKey(ref msg,key);
+        ResetStage();
         DialogResult=DialogResult.Cancel;
         return true;
     }
