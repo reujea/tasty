@@ -107,32 +107,35 @@ impl Menu {
             .find(|&i| self.items[i].enabled && !self.items[i].is_separator());
     }
 
-    pub fn draw(&mut self, ui: &mut egui::Ui) -> PopupAction {
+    pub fn draw(
+        &mut self,
+        ui: &mut egui::Ui,
+        keys: &mut super::popup::keys::PopupKeys,
+    ) -> PopupAction {
         let th = theme();
         let mut scroll = false;
-        ui.input(|input| {
-            for event in &input.events {
-                if let egui::Event::Key {
-                    key, pressed: true, ..
-                } = event
-                {
-                    match key {
-                        egui::Key::ArrowDown | egui::Key::ArrowUp => {
-                            self.step(*key == egui::Key::ArrowDown);
-                            scroll = true;
-                        }
-                        egui::Key::Enter => {
-                            self.choice = self.active.map(|i| self.items[i].id);
-                            break;
-                        }
-                        _ => {}
-                    }
-                }
+        for key in keys.take_keymap_presses(
+            |mods, key| {
+                (mods.is_none()
+                    && matches!(
+                        key,
+                        egui::Key::ArrowDown | egui::Key::ArrowUp | egui::Key::Enter
+                    ))
+                .then_some(key)
+            },
+            |_| true,
+        ) {
+            if key == egui::Key::Enter {
+                self.choice = self.active.map(|i| self.items[i].id);
+                break;
             }
-        });
+            self.step(key == egui::Key::ArrowDown);
+            scroll = true;
+        }
         let moved = !scroll && ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO);
         ui.spacing_mut().item_spacing.y = 0.;
         egui::ScrollArea::vertical()
+            .drag_to_scroll(false)
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 for (i, item) in self.items.iter().enumerate() {

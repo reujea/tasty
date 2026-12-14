@@ -248,6 +248,17 @@ pub(crate) fn draw_popup_layer(
     let mut draw_result = popups.draw_routed(
         ctx,
         &mut |cx, ui| {
+            // 창의 메뉴 슬롯만 넘긴다. 본문은 창 상태나 엔진을 직접 받지 않는다.
+            #[cfg(target_os = "linux")]
+            if cx.id == crate::adapters::ui::fallback_menu::ID {
+                return state
+                    .dialogs
+                    .fallback_menu
+                    .as_mut()
+                    .map_or(super::PopupAction::Close, |menu| {
+                        menu.draw(ui, &mut cx.keys)
+                    });
+            }
             if let Some(def) = crate::adapters::ui::popup::defs::find(cx.id) {
                 (def.draw_fn)(ui, state, engine, cx)
             } else {

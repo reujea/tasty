@@ -835,7 +835,7 @@ pub fn all_defs() -> &'static [PopupDef] {
                 sizer: Some(|state,_,_|state.dialogs.fallback_menu.as_ref().map_or(egui::Vec2::ZERO,|menu|menu.size)),
                 drag_region: None,
                 on_open: None,
-                draw_fn: |ui,state,_,_|state.dialogs.fallback_menu.as_mut().map_or(super::PopupAction::Close,|menu|menu.draw(ui)),
+                draw_fn: crate::adapters::ui::popup::drawn_by_view,
                 #[cfg(debug_assertions)]
                 debug_payload: None,
                 on_close: None,
