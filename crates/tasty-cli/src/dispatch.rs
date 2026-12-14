@@ -68,6 +68,27 @@ fn classify(command: &Commands) -> Result<Option<Box<dyn ClientCommand + '_>>> {
                     command: ReportCommands::Usage,
                 },
         } => Box::new(crate::local::ReportUsage),
+        Commands::Agent {
+            command:
+                AgentCommands::WorkflowDefSave {
+                    file,
+                    name,
+                    save_version,
+                },
+        } => Box::new(crate::local::workflow_defs::Save {
+            file,
+            name: name.as_deref(),
+            version: save_version.as_deref(),
+        }),
+        Commands::Agent {
+            command: AgentCommands::WorkflowDefList,
+        } => Box::new(crate::local::workflow_defs::List),
+        Commands::Agent {
+            command: AgentCommands::WorkflowDefDelete { definition, all },
+        } => Box::new(crate::local::workflow_defs::Delete {
+            definition,
+            all: *all,
+        }),
 
         // ── raw 스트림 / 터널 경유 조회 ─────────────────────────────────────
         Commands::Tool {

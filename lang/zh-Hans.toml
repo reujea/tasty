@@ -2229,6 +2229,14 @@ scope_required = "错误：必须指定范围。使用 --scope <token> 或 --glo
 goal_surface_required = "错误：必须指定 Surface。使用 --surface <id>，或在 tasty 终端内运行（TASTY_SURFACE_ID）。"
 
 [cli.agent]
+workflow_def_error = "错误：{}"
+workflow_def_no_home = "无法确定 Tasty 数据目录。"
+workflow_def_bad_name = "'{}' 不能用作定义名称。请使用 1-64 个小写字母、数字、'_' 和 '-'。"
+workflow_def_bad_version = "'{}' 不能用作版本。请使用 1-64 个字母、数字、'.'、'_' 和 '-'，且不能以 '.' 开头。"
+workflow_def_not_object = "工作流定义必须是 JSON 对象。"
+workflow_def_no_name = "定义中没有 `name`。请用 --name 指定名称。"
+workflow_def_not_found = "没有与 '{}' 匹配的已保存工作流定义。请用 `tasty agent workflow-def-list` 查看。"
+workflow_def_delete_needs_version = "请以 '{}@VERSION' 指定版本，或加上 --all 删除所有版本。"
 inputs_empty = "错误：--inputs 必须包含至少一个任务 ID"
 command_workspace_id_overridden = "--command JSON 的 workspace_id({}) 与 --workspace 标志（{}）不同；已覆盖为 {}"
 flag_file_read_failed = "错误：读取 {} 用于 {} 时失败：{}"
@@ -6750,6 +6758,51 @@ help = "以 `NAME=JSON` 形式给出一个工作流输入，用于非字符串�
 
 [cli.help._root.agent.workflow-submit.arg.task]
 help = "只运行工作流在 `tasks` 中声明的这一个任务。它的输入字段由 `--input` 和 `--input-json` 填写，工作流的 job 不会运行"
+
+[cli.help._root.agent.workflow-run]
+about = "运行已保存的工作流定义。相当于用 `workflow-def-save` 保存的文件执行 `workflow-submit`"
+
+[cli.help._root.agent.workflow-run.arg.workspace_id]
+help = "工作区 ID（与焦点无关，必填）"
+
+[cli.help._root.agent.workflow-run.arg.definition]
+help = "以 `NAME` 或 `NAME@VERSION` 指定已保存的定义。省略版本时运行最近保存的那个"
+
+[cli.help._root.agent.workflow-run.arg.request_key]
+help = "随提交发送的请求键，与 `workflow-submit` 相同"
+
+[cli.help._root.agent.workflow-run.arg.inputs]
+help = "以 `NAME=VALUE` 形式给出一个工作流输入，值按字符串发送。有多个输入时重复该选项"
+
+[cli.help._root.agent.workflow-run.arg.json_inputs]
+help = "以 `NAME=JSON` 形式给出一个工作流输入，用于非字符串的值。有多个输入时重复该选项"
+
+[cli.help._root.agent.workflow-run.arg.task]
+help = "只运行定义在 `tasks` 中声明的这一个任务"
+
+[cli.help._root.agent.workflow-def-save]
+about = "按名称和版本保存工作流定义文件，之后可用 `workflow-run` 运行。定义以文件形式保存在 Tasty 数据目录的 `workflows` 文件夹中；用相同的名称和版本再次保存会替换原有文件"
+
+[cli.help._root.agent.workflow-def-save.arg.file]
+help = "工作流 JSON 文件，`-` 表示标准输入"
+
+[cli.help._root.agent.workflow-def-save.arg.name]
+help = "保存用的名称（小写字母、数字、`_`、`-`）。省略 = 定义中的 `name`"
+
+[cli.help._root.agent.workflow-def-save.arg.save_version]
+help = "保存用的版本。省略 = 定义中的 `version`，没有则为 `1`"
+
+[cli.help._root.agent.workflow-def-list]
+about = "列出已保存的工作流定义及其版本和文件"
+
+[cli.help._root.agent.workflow-def-delete]
+about = "删除已保存的工作流定义"
+
+[cli.help._root.agent.workflow-def-delete.arg.definition]
+help = "以 `NAME@VERSION` 指定已保存的定义；与 `--all` 一起使用时只写 `NAME`"
+
+[cli.help._root.agent.workflow-def-delete.arg.all]
+help = "删除该名称的所有已保存版本"
 
 [cli.help._root.agent.workflow-delete]
 about = "整体删除一个已结束的工作流运行：其任务、job 记录和运行记录。属于该工作流运行的任务不能逐个删除"

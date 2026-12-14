@@ -217,6 +217,56 @@ pub enum AgentCommands {
         #[arg(long, value_name = "NAME")]
         task: Option<String>,
     },
+    /// Run a saved workflow definition. Works like `workflow-submit` with the
+    /// file that `workflow-def-save` stored.
+    WorkflowRun {
+        /// Workspace id (focus-independent — required).
+        #[arg(long = "workspace", visible_alias = "workspace-id")]
+        workspace_id: u32,
+        /// Saved definition as `NAME` or `NAME@VERSION`. Without a version the
+        /// most recently saved one runs.
+        definition: String,
+        /// Request key sent with the submission, as in `workflow-submit`.
+        #[arg(long)]
+        request_key: Option<String>,
+        /// A workflow input as `NAME=VALUE`; the value is sent as a string.
+        /// Repeat for more inputs.
+        #[arg(long = "input", value_name = "NAME=VALUE", value_parser = parse_text_input)]
+        inputs: Vec<(String, String)>,
+        /// A workflow input as `NAME=JSON`, for values that are not strings.
+        /// Repeat for more inputs.
+        #[arg(long = "input-json", value_name = "NAME=JSON", value_parser = parse_json_input)]
+        json_inputs: Vec<(String, serde_json::Value)>,
+        /// Run only this task, one the definition declares under `tasks`.
+        #[arg(long, value_name = "NAME")]
+        task: Option<String>,
+    },
+    /// Save a workflow definition file under a name and version so it can be
+    /// run later with `workflow-run`. Definitions are kept as files in the
+    /// `workflows` folder of the Tasty data directory; saving the same name
+    /// and version again replaces it.
+    WorkflowDefSave {
+        /// Workflow JSON file, or `-` to read standard input.
+        file: String,
+        /// Name to save under (lowercase letters, digits, `_`, `-`). Omitted =
+        /// the `name` of the definition.
+        #[arg(long)]
+        name: Option<String>,
+        /// Version to save as. Omitted = the `version` of the definition, or
+        /// `1` when it has none.
+        #[arg(long = "version")]
+        save_version: Option<String>,
+    },
+    /// List the saved workflow definitions with their versions and files.
+    WorkflowDefList,
+    /// Delete a saved workflow definition.
+    WorkflowDefDelete {
+        /// Saved definition as `NAME@VERSION`, or `NAME` together with `--all`.
+        definition: String,
+        /// Delete every saved version of the name.
+        #[arg(long, default_value_t = false)]
+        all: bool,
+    },
     /// Delete a finished workflow run as a whole: its tasks, job records and
     /// run record. Tasks of a run cannot be deleted one by one.
     WorkflowDelete {

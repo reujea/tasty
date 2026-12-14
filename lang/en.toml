@@ -2280,6 +2280,14 @@ scope_required = "Error: must specify a scope. Use --scope <token> or one of --g
 goal_surface_required = "Error: must specify a surface. Use --surface <id>, or run inside a tasty terminal (TASTY_SURFACE_ID)."
 
 [cli.agent]
+workflow_def_error = "Error: {}"
+workflow_def_no_home = "the Tasty data directory could not be determined."
+workflow_def_bad_name = "'{}' is not a valid definition name. Use 1-64 characters of lowercase letters, digits, '_' and '-'."
+workflow_def_bad_version = "'{}' is not a valid version. Use 1-64 characters of letters, digits, '.', '_' and '-', not starting with '.'."
+workflow_def_not_object = "the workflow definition must be a JSON object."
+workflow_def_no_name = "the definition has no `name`. Give one with --name."
+workflow_def_not_found = "no saved workflow definition matches '{}'. See `tasty agent workflow-def-list`."
+workflow_def_delete_needs_version = "give a version as '{}@VERSION', or add --all to delete every version."
 inputs_empty = "Error: --inputs must contain at least one task id"
 command_workspace_id_overridden = "--command JSON's workspace_id({}) differs from the --workspace flag ({}); overridden with {}"
 flag_file_read_failed = "Error: reading {} for {}: {}"
@@ -6617,6 +6625,51 @@ help = "A workflow input as `NAME=JSON`, for values that are not strings (number
 
 [cli.help._root.agent.workflow-submit.arg.task]
 help = "Run only this task, one the workflow declares under `tasks`. Its input fields are filled from `--input` and `--input-json`; the jobs of the workflow do not run"
+
+[cli.help._root.agent.workflow-run]
+about = "Run a saved workflow definition. Works like `workflow-submit` with the file that `workflow-def-save` stored"
+
+[cli.help._root.agent.workflow-run.arg.workspace_id]
+help = "Workspace id (focus-independent — required)"
+
+[cli.help._root.agent.workflow-run.arg.definition]
+help = "Saved definition as `NAME` or `NAME@VERSION`. Without a version the most recently saved one runs"
+
+[cli.help._root.agent.workflow-run.arg.request_key]
+help = "Request key sent with the submission, as in `workflow-submit`"
+
+[cli.help._root.agent.workflow-run.arg.inputs]
+help = "A workflow input as `NAME=VALUE`; the value is sent as a string. Repeat for more inputs"
+
+[cli.help._root.agent.workflow-run.arg.json_inputs]
+help = "A workflow input as `NAME=JSON`, for values that are not strings. Repeat for more inputs"
+
+[cli.help._root.agent.workflow-run.arg.task]
+help = "Run only this task, one the definition declares under `tasks`"
+
+[cli.help._root.agent.workflow-def-save]
+about = "Save a workflow definition file under a name and version so it can be run later with `workflow-run`. Definitions are kept as files in the `workflows` folder of the Tasty data directory; saving the same name and version again replaces it"
+
+[cli.help._root.agent.workflow-def-save.arg.file]
+help = "Workflow JSON file, or `-` to read standard input"
+
+[cli.help._root.agent.workflow-def-save.arg.name]
+help = "Name to save under (lowercase letters, digits, `_`, `-`). Omitted = the `name` of the definition"
+
+[cli.help._root.agent.workflow-def-save.arg.save_version]
+help = "Version to save as. Omitted = the `version` of the definition, or `1` when it has none"
+
+[cli.help._root.agent.workflow-def-list]
+about = "List the saved workflow definitions with their versions and files"
+
+[cli.help._root.agent.workflow-def-delete]
+about = "Delete a saved workflow definition"
+
+[cli.help._root.agent.workflow-def-delete.arg.definition]
+help = "Saved definition as `NAME@VERSION`, or `NAME` together with `--all`"
+
+[cli.help._root.agent.workflow-def-delete.arg.all]
+help = "Delete every saved version of the name"
 
 [cli.help._root.agent.workflow-delete]
 about = "Delete a finished workflow run as a whole: its tasks, job records and run record. Tasks of a run cannot be deleted one by one"

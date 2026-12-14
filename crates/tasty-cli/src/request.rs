@@ -12,6 +12,7 @@ mod telemetry;
 mod terminal;
 
 use agent::agent_command_to_method_params;
+pub(crate) use agent::read_json_file;
 use approval::approval_command_to_method_params;
 use clipboard::clipboard_command_to_method_params;
 #[cfg(debug_assertions)]
@@ -474,7 +475,9 @@ pub fn command_to_request(command: &Commands) -> JsonRpcRequest {
     let mut request = rpc_request(method, params);
     // workflow 제출은 늘 멱등 키를 싣는다. 실행 머리에 남아 응답을 잃은 호출자가 실행을 찾는다.
     if let Commands::Agent {
-        command: crate::commands::AgentCommands::WorkflowSubmit { request_key, .. },
+        command:
+            crate::commands::AgentCommands::WorkflowSubmit { request_key, .. }
+            | crate::commands::AgentCommands::WorkflowRun { request_key, .. },
     } = command
     {
         request.idempotency_key = Some(agent::workflow_submit_key(request_key.as_deref()));

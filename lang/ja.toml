@@ -2216,6 +2216,14 @@ scope_required = "エラー: 保存範囲を指定してください。--scope <
 goal_surface_required = "エラー: サーフェスを指定してください。--surface <id> を使うか、tasty ターミナル内で実行してください (TASTY_SURFACE_ID)。"
 
 [cli.agent]
+workflow_def_error = "エラー: {}"
+workflow_def_no_home = "Tasty データフォルダーを決定できません。"
+workflow_def_bad_name = "'{}' は定義名として使えません。英小文字、数字、'_'、'-' で 1〜64 文字にしてください。"
+workflow_def_bad_version = "'{}' はバージョンとして使えません。英字、数字、'.'、'_'、'-' で 1〜64 文字にし、'.' で始めないでください。"
+workflow_def_not_object = "ワークフロー定義は JSON オブジェクトでなければなりません。"
+workflow_def_no_name = "定義に `name` がありません。--name で名前を指定してください。"
+workflow_def_not_found = "'{}' に一致する保存済みワークフロー定義がありません。`tasty agent workflow-def-list` で確認してください。"
+workflow_def_delete_needs_version = "'{}@VERSION' でバージョンを指定するか、すべてのバージョンを削除するには --all を付けてください。"
 inputs_empty = "エラー: --inputs にタスク ID を 1 つ以上指定してください"
 command_workspace_id_overridden = "--command JSON の workspace_id({}) が --workspace フラグの値({}) と異なるため {} で上書きしました"
 flag_file_read_failed = "エラー: {} を読み込めませんでした ({} 用): {}"
@@ -6529,6 +6537,51 @@ help = "ワークフロー入力を `NAME=JSON` で渡す。文字列以外の�
 
 [cli.help._root.agent.workflow-submit.arg.task]
 help = "ワークフローが `tasks` に宣言したこのタスクだけを実行する。入力フィールドは `--input` と `--input-json` で埋め、ワークフローの job は実行しない"
+
+[cli.help._root.agent.workflow-run]
+about = "保存したワークフロー定義を実行します。`workflow-def-save` が保存したファイルで `workflow-submit` を行うのと同じです"
+
+[cli.help._root.agent.workflow-run.arg.workspace_id]
+help = "ワークスペース ID（フォーカスに依存しない、必須）"
+
+[cli.help._root.agent.workflow-run.arg.definition]
+help = "保存した定義を `NAME` または `NAME@VERSION` で指定する。バージョンを省略すると最後に保存したものを実行する"
+
+[cli.help._root.agent.workflow-run.arg.request_key]
+help = "提出に付けて送るリクエストキー。`workflow-submit` と同じ"
+
+[cli.help._root.agent.workflow-run.arg.inputs]
+help = "ワークフロー入力を `NAME=VALUE` で渡す。値は文字列として送る。入力が複数あるときはオプションを繰り返す"
+
+[cli.help._root.agent.workflow-run.arg.json_inputs]
+help = "ワークフロー入力を `NAME=JSON` で渡す。文字列以外の値に使う。入力が複数あるときはオプションを繰り返す"
+
+[cli.help._root.agent.workflow-run.arg.task]
+help = "定義が `tasks` に宣言したこのタスクだけを実行する"
+
+[cli.help._root.agent.workflow-def-save]
+about = "ワークフロー定義ファイルを名前とバージョンで保存し、後で `workflow-run` で実行できるようにします。定義は Tasty データフォルダーの `workflows` フォルダーにファイルとして保管し、同じ名前とバージョンで保存し直すと置き換えます"
+
+[cli.help._root.agent.workflow-def-save.arg.file]
+help = "ワークフロー JSON ファイル。`-` は標準入力"
+
+[cli.help._root.agent.workflow-def-save.arg.name]
+help = "保存する名前（英小文字、数字、`_`、`-`）。省略すると定義の `name`"
+
+[cli.help._root.agent.workflow-def-save.arg.save_version]
+help = "保存するバージョン。省略すると定義の `version`、それもなければ `1`"
+
+[cli.help._root.agent.workflow-def-list]
+about = "保存したワークフロー定義をバージョンとファイルとともに一覧します"
+
+[cli.help._root.agent.workflow-def-delete]
+about = "保存したワークフロー定義を削除します"
+
+[cli.help._root.agent.workflow-def-delete.arg.definition]
+help = "保存した定義を `NAME@VERSION` で指定する。`--all` と併用するときは `NAME` だけ"
+
+[cli.help._root.agent.workflow-def-delete.arg.all]
+help = "その名前の保存済みバージョンをすべて削除する"
 
 [cli.help._root.agent.workflow-delete]
 about = "終わったワークフロー実行をまとめて削除します（task、job 記録、実行記録）。実行の task は 1 つずつ削除できません"

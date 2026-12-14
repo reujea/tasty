@@ -45,6 +45,9 @@ pub struct WorkflowSpec {
     pub contract_version: u32,
     #[serde(default)]
     pub name: Option<String>,
+    /// 정의의 버전. 저장한 정의를 구분하는 이름표이고 실행에는 쓰지 않는다.
+    #[serde(default)]
+    pub version: Option<String>,
     #[serde(default)]
     pub types: BTreeMap<String, TypeSchema>,
     /// 실행할 때 값을 받는 입력. 이름 → object 필드 선언(`type`·`optional`·`default`). task 는

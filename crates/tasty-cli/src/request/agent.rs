@@ -115,13 +115,23 @@ pub(super) fn agent_command_to_method_params(
             json_inputs,
             task,
             ..
-        } => {
-            let (method, mut p) =
-                build_workflow_submit_params(*workspace_id, file, inputs, json_inputs);
-            if let Some(task) = task {
-                p["task"] = serde_json::Value::from(task.as_str());
-            }
-            (method, p)
+        } => workflow_submit(*workspace_id, file, inputs, json_inputs, task.as_deref()),
+        WorkflowRun {
+            workspace_id,
+            definition,
+            inputs,
+            json_inputs,
+            task,
+            ..
+        } => workflow_submit(
+            *workspace_id,
+            &stored_definition(definition),
+            inputs,
+            json_inputs,
+            task.as_deref(),
+        ),
+        WorkflowDefSave { .. } | WorkflowDefList | WorkflowDefDelete { .. } => {
+            unreachable!("workflow-def commands run locally")
         }
         WorkflowDelete {
             workspace_id,
@@ -596,14 +606,22 @@ fn put_cli_warnings(p: &mut serde_json::Value, warnings: Vec<String>) {
     }
 }
 
-/// `workflow-submit`: 파일(`-` 는 표준 입력)의 실행 정의를 읽고 job 마다 그래프 task 의 workspace_id 를
-/// 채운다.
-fn build_workflow_submit_params(
+fn workflow_submit(
     workspace_id: u32,
     file: &str,
     inputs: &[(String, String)],
     json_inputs: &[(String, serde_json::Value)],
+    task: Option<&str>,
 ) -> (&'static str, serde_json::Value) {
+    let (method, mut p) = build_workflow_submit_params(workspace_id, file, inputs, json_inputs);
+    if let Some(task) = task {
+        p["task"] = serde_json::Value::from(task);
+    }
+    (method, p)
+}
+
+/// JSON 파일(`-` 는 표준 입력)을 읽는다. 읽지 못하거나 JSON 이 아니면 알리고 끝낸다.
+pub(crate) fn read_json_file(file: &str) -> serde_json::Value {
     let text = if file == "-" {
         let mut buf = String::new();
         std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf).map(|_| buf)
@@ -620,13 +638,41 @@ fn build_workflow_submit_params(
         );
         std::process::exit(1);
     });
-    let mut workflow: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|e| {
+    serde_json::from_str(&text).unwrap_or_else(|e| {
         crate::out::errln!(
             "{}",
             tasty_i18n::t_fmt2("cli.agent.flag_not_json", "<file>", &e.to_string())
         );
         std::process::exit(1);
-    });
+    })
+}
+
+/// 저장한 정의 `이름[@버전]` 의 파일 경로. 없으면 알리고 끝낸다.
+fn stored_definition(reference: &str) -> String {
+    let found = crate::local::workflow_defs::library_dir()
+        .ok_or_else(|| anyhow::anyhow!("{}", tasty_i18n::t("cli.agent.workflow_def_no_home")))
+        .and_then(|root| crate::local::workflow_defs::resolve(&root, reference));
+    match found {
+        Ok(stored) => stored.path.to_string_lossy().into_owned(),
+        Err(e) => {
+            crate::out::errln!(
+                "{}",
+                tasty_i18n::t_fmt("cli.agent.workflow_def_error", &e.to_string())
+            );
+            std::process::exit(1);
+        }
+    }
+}
+
+/// `workflow-submit`: 파일(`-` 는 표준 입력)의 실행 정의를 읽고 job 마다 그래프 task 의 workspace_id 를
+/// 채운다.
+fn build_workflow_submit_params(
+    workspace_id: u32,
+    file: &str,
+    inputs: &[(String, String)],
+    json_inputs: &[(String, serde_json::Value)],
+) -> (&'static str, serde_json::Value) {
+    let mut workflow = read_json_file(file);
     let mut warnings = Vec::new();
     // 선언한 task 의 명령에도 같은 workspace 를 채운다. 선언은 이름 → task 라 목록으로 바꿔 넘긴다.
     if let Some(declared) = workflow.get_mut("tasks").and_then(|t| t.as_object_mut()) {

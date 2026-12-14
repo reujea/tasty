@@ -2216,6 +2216,14 @@ scope_required = "오류: 저장 범위를 지정하세요. --scope <token> 또�
 goal_surface_required = "오류: 서피스를 지정하세요. --surface <id>를 사용하거나 tasty 터미널 안에서 실행하세요 (TASTY_SURFACE_ID)."
 
 [cli.agent]
+workflow_def_error = "오류: {}"
+workflow_def_no_home = "Tasty 데이터 폴더를 정할 수 없습니다."
+workflow_def_bad_name = "'{}' 은(는) 정의 이름으로 쓸 수 없습니다. 영문 소문자, 숫자, '_', '-' 로 1~64자를 쓰세요."
+workflow_def_bad_version = "'{}' 은(는) 버전으로 쓸 수 없습니다. 영문자, 숫자, '.', '_', '-' 로 1~64자를 쓰고 '.' 으로 시작하지 마세요."
+workflow_def_not_object = "워크플로 정의는 JSON 객체여야 합니다."
+workflow_def_no_name = "정의에 `name` 이 없습니다. --name 으로 이름을 주세요."
+workflow_def_not_found = "'{}' 에 맞는 저장된 워크플로 정의가 없습니다. `tasty agent workflow-def-list` 로 확인하세요."
+workflow_def_delete_needs_version = "'{}@VERSION' 으로 버전을 적거나, 모든 버전을 지우려면 --all 을 붙이세요."
 inputs_empty = "오류: --inputs에 작업 ID가 하나 이상 필요합니다"
 command_workspace_id_overridden = "--command JSON의 workspace_id({})가 --workspace 값({})과 달라 {} 값으로 변경했습니다"
 flag_file_read_failed = "오류: {} 파일을 읽지 못했습니다 ({} 옵션에 사용): {}"
@@ -6529,6 +6537,51 @@ help = "워크플로 입력 하나를 `NAME=JSON` 으로 준다. 문자열이 �
 
 [cli.help._root.agent.workflow-submit.arg.task]
 help = "워크플로가 `tasks` 에 선언한 이 작업 하나만 실행한다. 그 작업의 입력 필드를 `--input` 과 `--input-json` 으로 채우고, 워크플로의 job 은 실행하지 않는다"
+
+[cli.help._root.agent.workflow-run]
+about = "저장한 워크플로 정의를 실행합니다. `workflow-def-save` 가 저장한 파일로 `workflow-submit` 을 하는 것과 같습니다"
+
+[cli.help._root.agent.workflow-run.arg.workspace_id]
+help = "워크스페이스 ID (포커스와 무관, 필수)"
+
+[cli.help._root.agent.workflow-run.arg.definition]
+help = "저장한 정의를 `NAME` 또는 `NAME@VERSION` 으로 적는다. 버전을 생략하면 가장 최근에 저장한 것을 실행한다"
+
+[cli.help._root.agent.workflow-run.arg.request_key]
+help = "제출에 실어 보낼 요청 키. `workflow-submit` 과 같다"
+
+[cli.help._root.agent.workflow-run.arg.inputs]
+help = "워크플로 입력 하나를 `NAME=VALUE` 로 준다. 값은 문자열로 보낸다. 입력이 여럿이면 옵션을 반복한다"
+
+[cli.help._root.agent.workflow-run.arg.json_inputs]
+help = "워크플로 입력 하나를 `NAME=JSON` 으로 준다. 문자열이 아닌 값에 쓴다. 입력이 여럿이면 옵션을 반복한다"
+
+[cli.help._root.agent.workflow-run.arg.task]
+help = "정의가 `tasks` 에 선언한 이 작업 하나만 실행한다"
+
+[cli.help._root.agent.workflow-def-save]
+about = "워크플로 정의 파일을 이름과 버전으로 저장해 나중에 `workflow-run` 으로 실행할 수 있게 합니다. 정의는 Tasty 데이터 폴더의 `workflows` 폴더에 파일로 보관하며, 같은 이름과 버전으로 다시 저장하면 바꿔 넣습니다"
+
+[cli.help._root.agent.workflow-def-save.arg.file]
+help = "워크플로 JSON 파일. `-` 는 표준 입력"
+
+[cli.help._root.agent.workflow-def-save.arg.name]
+help = "저장할 이름(영문 소문자, 숫자, `_`, `-`). 생략하면 정의의 `name`"
+
+[cli.help._root.agent.workflow-def-save.arg.save_version]
+help = "저장할 버전. 생략하면 정의의 `version`, 그것도 없으면 `1`"
+
+[cli.help._root.agent.workflow-def-list]
+about = "저장한 워크플로 정의를 버전, 파일과 함께 냅니다"
+
+[cli.help._root.agent.workflow-def-delete]
+about = "저장한 워크플로 정의를 지웁니다"
+
+[cli.help._root.agent.workflow-def-delete.arg.definition]
+help = "저장한 정의를 `NAME@VERSION` 으로 적는다. `--all` 과 함께라면 `NAME` 만 적는다"
+
+[cli.help._root.agent.workflow-def-delete.arg.all]
+help = "그 이름의 저장된 버전을 모두 지운다"
 
 [cli.help._root.agent.workflow-delete]
 about = "끝난 워크플로 실행을 통째로 지웁니다(task, job 기록, 실행 기록). 실행의 task 는 하나씩 지울 수 없습니다"

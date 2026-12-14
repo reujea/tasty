@@ -67,3 +67,71 @@ fn competing_runs_cannot_both_take_the_last_cpu() {
         json!({"workspace_id":ws,"id":stored(&second, "second")}),
     );
 }
+
+/// 실행이 끝날 때까지 기다려 `workflow_get` 의 `run` 을 돌려준다.
+fn finished_run(server: &TastyInstance, ws: u64, submitted: &Value) -> Value {
+    let id = submitted["id"].as_str().expect("workflow id").to_string();
+    let mut last = Value::Null;
+    let done = tasty_utils::test_wait::holds_by_every(
+        Instant::now() + Duration::from_secs(30),
+        Duration::from_millis(100),
+        |_| {
+            last = server.call(
+                "agent.workflow_get",
+                json!({"workspace_id":ws,"id":id,"format":"json"}),
+            );
+            last["run"]["state"] == "finished"
+        },
+    );
+    assert!(done, "the run did not finish: {last}");
+    last["run"].clone()
+}
+
+/// 선언한 task 를 job 에서 참조해 workflow 입력을 넘기면 그 값이 스크립트의 표준 입력까지 간다.
+/// 같은 정의에서 그 task 하나만 골라 입력을 직접 채워 실행할 수도 있고, 같은 정의를 다시 제출해도
+/// task id 가 겹치지 않는다. run 의 출력은 종료 코드라서, 스크립트가 표준 입력에서 기대한 값을
+/// 찾았을 때만 0 으로 끝나게 해 값이 닿았는지 본다.
+#[test]
+fn a_declared_task_gets_the_workflow_input_in_a_job_and_alone() {
+    let server = TastyInstance::spawn();
+    let ws = runner(&server);
+    let definition = json!({
+        "contract_version":2,
+        "inputs":{"commit":{"type":"string"}},
+        "tasks":{"check":{
+            "input_schema":{"type":"object","fields":{"sha":{"type":"string"}}},
+            "command":{"workspace_id":ws,"kind":"run",
+                "command":["sh","-c","grep -q -e abc123 -e def456"]},
+            "input_mapping":{"stdin":true}}},
+        "jobs":[{"id":"main",
+            "graph":{"tasks":[
+                {"id":"first","use":"check","bindings":{"sha":{"from_input":"commit"}}}]},
+            "result":{"out":{"from_task":"first"}}}]});
+    let job_state = |run: &Value| run["jobs"][0]["state"].clone();
+
+    let in_job = server.call(
+        "agent.workflow_submit",
+        json!({"workspace_id":ws,"workflow":definition,"inputs":{"commit":"abc123"}}),
+    );
+    let run = finished_run(&server, ws, &in_job);
+    assert_eq!(run["inputs"], json!({"commit":"abc123"}));
+    assert_eq!(job_state(&run), "succeeded", "{run}");
+    assert_eq!(run["jobs"][0]["result"]["outputs"]["out"], 0, "{run}");
+
+    let alone = server.call(
+        "agent.workflow_submit",
+        json!({"workspace_id":ws,"workflow":definition,"task":"check",
+               "inputs":{"sha":"def456"}}),
+    );
+    let run = finished_run(&server, ws, &alone);
+    assert_eq!(job_state(&run), "succeeded", "{run}");
+
+    // 같은 정의를 다른 값으로 다시 제출해도 받고, 그 값은 스크립트가 찾는 값이 아니라서 실패한다.
+    let again = server.call(
+        "agent.workflow_submit",
+        json!({"workspace_id":ws,"workflow":definition,"inputs":{"commit":"other"}}),
+    );
+    assert_ne!(again["run_id"], in_job["run_id"]);
+    let run = finished_run(&server, ws, &again);
+    assert_ne!(job_state(&run), "succeeded", "{run}");
+}

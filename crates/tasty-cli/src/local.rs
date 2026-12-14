@@ -15,6 +15,7 @@ pub mod remote_new_workspace;
 pub mod remote_profile;
 pub mod remote_workspaces;
 mod run_wait;
+pub mod workflow_defs;
 
 use anyhow::Result;
 

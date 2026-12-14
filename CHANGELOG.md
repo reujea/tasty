@@ -26,6 +26,8 @@
 - 터미널이 프로그램에서 지정한 다섯 가지 밑줄과 밑줄 색, 취소선, 윗줄을 표시한다.
 - **workflow 에 입력을 선언하고 실행할 때 값을 준다.** workflow 정의의 `inputs` 에 이름과 타입(기본값 포함)을 적고, task 는 binding `{"from_input": "<이름>"}` 으로 읽는다. 값은 `agent.workflow_submit` 의 `inputs` 로 주며 CLI 는 `tasty agent workflow-submit --input NAME=VALUE`(문자열)와 `--input-json NAME=JSON` 을 받는다. 값은 제출 때 타입으로 검증하고 실행 기록과 `workflow_get` 의 `run.inputs` 에 남는다.
 
+- **workflow 정의를 이름과 버전으로 저장해 두고 실행한다.** `tasty agent workflow-def-save <파일>` 이 정의를 Tasty 데이터 폴더의 `workflows/<이름>/<버전>.json` 에 저장하고, `workflow-def-list` 가 목록을, `workflow-def-delete` 가 삭제를 맡는다. `tasty agent workflow-run <이름[@버전]> --workspace W --input …` 은 저장한 정의를 실행하며 버전을 생략하면 가장 최근에 저장한 것을 쓴다. 정의의 `version` 필드를 받는다.
+
 - **workflow 정의에 task 를 이름으로 선언하고 job 에서 참조한다.** 최상위 `tasks` 에 task 의 입력 형식과 명령을 적고, job 그래프의 task 가 `"use": "<이름>"` 으로 참조하면서 `bindings`·`depends_on` 같은 연결만 적는다. 같은 선언을 다른 값에 이어 여러 번 쓸 수 있다. `tasty agent workflow-submit <파일> --task <이름> --input …`(`agent.workflow_submit` 의 `task`)은 선언한 task 하나만 골라 입력을 직접 채워 실행한다.
 
 - **agent task 가 쓴 세션을 값으로 넘긴다.** binding 과 job `result` 의 원본에 `"read": "session"` 을 주면 그 agent task 가 쓴 세션이 `{provider, surface_id}` 값으로 온다. agent task 의 `session` 에 `{"kind": "from_input", "pointer": "<입력 안의 위치>"}` 를 쓰면 입력으로 받은 세션에 지시를 보낸다. 다른 job 의 세션은 결과 문서를 거쳐 `from_job` 으로 받는다. 값은 Tasty 가 그 task 에 연결한 세션 하나다.
