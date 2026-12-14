@@ -57,17 +57,44 @@ fn output_schema(task: &Map<String, Value>) -> Value {
             json!({"type": "string"})
         }
         Some(_) => json!({"type": "json"}),
+        // 후처리가 없으면 run 은 종료 코드, agent 는 마지막 답변이다.
+        None if task.pointer_kind() == Some("agent") => json!({"type": "string"}),
         None => json!({"type": "int64"}),
     }
 }
 
+/// 배치를 맡기는 agent task 의 세션을 검사한다. 맡은 머신에는 이 머신의 surface 도 다른 task 의
+/// 세션도 없으므로, 부모 surface 를 적지 않은 새 세션만 받는다.
+fn check_agent_session(task: &Map<String, Value>, at: &str) -> Result<(), Located> {
+    let session = task.get("command").and_then(|c| c.get("session"));
+    let new = session.and_then(|s| s.get("kind")) == Some(&json!("new"));
+    if !new {
+        return Err((
+            "an agent task placed on the network opens a new session (session kind \"new\")".into(),
+            format!("{at}/command/session"),
+        ));
+    }
+    if session.is_some_and(|s| s.get("parent_surface").is_some()) {
+        return Err((
+            "an agent task placed on the network cannot name a parent_surface of this machine"
+                .into(),
+            format!("{at}/command/session/parent_surface"),
+        ));
+    }
+    Ok(())
+}
+
 fn place(task: &Map<String, Value>, workflow: &Value, at: &str) -> Result<Value, Located> {
     let labels = labels_of(task, at)?;
-    if task.pointer_kind() != Some("run") {
-        return Err((
-            "a task placed on the network must be a run task".into(),
-            format!("{at}/command/kind"),
-        ));
+    match task.pointer_kind() {
+        Some("run") => {}
+        Some("agent") => check_agent_session(task, at)?,
+        _ => {
+            return Err((
+                "a task placed on the network must be a run or agent task".into(),
+                format!("{at}/command/kind"),
+            ));
+        }
     }
     let input = task.get("input_schema");
     let object_input = input.is_none_or(|schema| {
@@ -92,6 +119,15 @@ fn place(task: &Map<String, Value>, workflow: &Value, at: &str) -> Result<Value,
                 remote.insert(key.clone(), value.clone());
             }
         }
+    }
+    // 맡은 머신에 연 세션은 이 머신에서 이어 쓸 수 없다. task 가 끝나면 그 머신이 닫게 한다.
+    if task.pointer_kind() == Some("agent")
+        && let Some(session) = remote
+            .get_mut("command")
+            .and_then(|c| c.get_mut("session"))
+            .and_then(Value::as_object_mut)
+    {
+        session.insert("close_when_done".into(), json!(true));
     }
     // 점유(semaphore·lease)는 이 머신에서 판정하고, 자원 요청은 맡은 머신에서 판정한다.
     let mut remote_meta = match remote.remove("metadata") {
@@ -313,6 +349,43 @@ mod tests {
             refused(json!({"id": "a", "placement": "network", "command": run,
                 "input_schema": {"type": "string"}})),
             "/jobs/0/graph/tasks/0/input_schema"
+        );
+    }
+
+    /// agent task 는 부모 surface 없는 새 세션만 맡긴다. 넘기는 정의의 세션은 끝나면 닫도록 바뀌고,
+    /// 출력은 마지막 답변(string)이다.
+    #[test]
+    fn an_agent_task_is_placed_only_with_a_new_session_and_closes_it() {
+        let agent = |session: Value| {
+            json!({"id": "work", "placement": "network",
+                "input_schema": {"type": "object", "fields": {"brief": {"type": "string"}}},
+                "input_mapping": {"input_block": true},
+                "command": {"kind": "agent", "provider": "claude", "workspace_id": 3,
+                    "session": session, "instruction": "do it"}})
+        };
+        let mut workflow = definition(agent(json!({"kind": "new", "cwd": "/work"})));
+        rewrite(&mut workflow).unwrap();
+        let task = &workflow["jobs"][0]["graph"]["tasks"][0];
+        assert_eq!(task["output_schema"], json!({"type": "string"}));
+        let remote = &task["command"]["params"]["definition"]["tasks"][REMOTE_TASK];
+        assert_eq!(
+            remote["command"]["session"],
+            json!({"kind": "new", "cwd": "/work", "close_when_done": true})
+        );
+        assert_eq!(remote["input_mapping"], json!({"input_block": true}));
+
+        let refused = |session: Value| rewrite(&mut definition(agent(session))).unwrap_err().1;
+        assert_eq!(
+            refused(json!({"kind": "existing", "surface_id": 4})),
+            "/jobs/0/graph/tasks/0/command/session"
+        );
+        assert_eq!(
+            refused(json!({"kind": "from_task", "task": "other"})),
+            "/jobs/0/graph/tasks/0/command/session"
+        );
+        assert_eq!(
+            refused(json!({"kind": "new", "parent_surface": 4})),
+            "/jobs/0/graph/tasks/0/command/session/parent_surface"
         );
     }
 

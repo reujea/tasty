@@ -225,3 +225,48 @@ fn this_machine_takes_a_placed_task_only_when_it_is_on_the_list() {
     let task = central.call("agent.task_get", json!({"workspace_id":ws,"id":stored}));
     assert!(task.to_string().contains("\"machine\":\"me\""), "{task}");
 }
+
+/// agent task 도 배치를 맡길 수 있다. 이 시험의 인스턴스에는 agent provider 가 없으므로 실행은
+/// 실패로 끝나는데, 그 사유가 맡은 머신에서 온 것이어야 한다(정의가 그 머신까지 갔다는 뜻이다).
+#[test]
+fn an_agent_task_placed_on_the_network_reaches_the_registered_machine() {
+    let node = TastyInstance::spawn();
+    let central = TastyInstance::spawn();
+    register(&central, &node, "node-a", &[]);
+    let ws = central.create_workspace("workflow").id;
+    central.call(
+        "agent.task_run",
+        json!({"workspace_id":ws,"action":"start"}),
+    );
+    let definition = json!({
+        "contract_version":2,
+        "inputs":{"brief":{"type":"string"}},
+        "jobs":[{"id":"main",
+            "graph":{"tasks":[{
+                "id":"build","placement":"network",
+                "bindings":{"brief":{"from_input":"brief"}},
+                "input_schema":{"type":"object","fields":{"brief":{"type":"string"}}},
+                "input_mapping":{"input_block":true},
+                "command":{"workspace_id":ws,"kind":"agent","provider":"no-such-provider",
+                           "session":{"kind":"new"},"instruction":"do it"}}]},
+            "result":{"out":{"from_task":"build"}}}]});
+    let submitted = central.call(
+        "agent.workflow_submit",
+        json!({"workspace_id":ws,"workflow":definition,"inputs":{"brief":"ship it"}}),
+    );
+    let run = finished(&central, ws, &submitted);
+    assert_eq!(run["jobs"][0]["state"], "failed", "{run}");
+    let stored = format!("{}.build", submitted["run_id"].as_str().expect("run id"));
+    let task = central.call("agent.task_get", json!({"workspace_id":ws,"id":stored}));
+    let text = task.to_string();
+    assert!(
+        text.contains("machine node-a refused the task") && text.contains("no-such-provider"),
+        "{task}"
+    );
+    // 넘긴 정의의 세션은 끝나면 닫도록 바뀌어 있다.
+    assert_eq!(
+        task["command"]["params"]["definition"]["tasks"]["task"]["command"]["session"],
+        json!({"kind":"new","close_when_done":true}),
+        "{task}"
+    );
+}
