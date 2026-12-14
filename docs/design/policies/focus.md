@@ -355,7 +355,7 @@ IPC에는 토스트 대신 사유를 담은 오류를 반환한다. `surface.clo
 |------|------|-----------|
 | 바탕 (`surface-bed-focused`·`-unfocused`) | terminal, empty | 칸 전체 |
 | | explorer | 파일 영역. 탭 바·툴바·사이드바·상태 줄·미리보기는 그대로다 |
-| | workflow_graph | 탭 surface의 캔버스. 헤더·상세·노드는 그대로다 |
+| | child_graph, workflow_graph | 탭 surface의 캔버스. 헤더·상세·노드는 그대로다 |
 | | markdown | 페이지 문서 바탕과 표 row·zebra. 페이지가 없을 때 대신 보이는 chrome 타일도 같다. no page 글리프는 `glyph-dim`이다. 문서 쪽 값은 호스트가 페이지에 넘긴다([WebView §바탕 포커스 상태](../systems/webview.md#바탕-포커스-상태)). Linux·macOS·Windows에서 구현했다 |
 | 바탕 | image | 이미지 플러그인 0.2.26부터 캔버스의 빈 부분을 투명하게 둔다. 호스트는 각 창의 바탕을 먼저 깔고 공유 mesh를 합성한다. 이전 플러그인의 불투명 캔버스에서는 바탕이 가려진다. |
 | 띠 (`surface-focus-edge-focused`·`-unfocused`, 폭 `surface-focus-edge-width`) | html, `bed_focus`를 선언하지 않은 플러그인(webview·`egui-mesh`, mirror mesh 포함) | leaf 위쪽 행. 페이지·프레임·주소 띠는 그 아래에서 시작한다. chrome 타일은 `bg-panel`, no page 글리프는 `text-disabled`로 그대로다 |
@@ -369,6 +369,8 @@ markdown과 image는 kind 이름과 등록한 플러그인 id를 함께 본다. 
 - native WebView는 host 층보다 위라서 webview leaf에서는 페이지가 덮은 곳의 링이 보이지 않고 행 안의 윗변만 보인다. html의 주소 띠·배너는 host가 그리므로 그 옆에서는 링 옆변이 보인다.
 - 띠는 `Order::Middle` 층이라 탭 바와 host·plugin 팝업 아래다. host 팝업이 plugin 팝업 위인 프레임에는 plugin 본문이 egui보다 먼저 합성되므로, 띠는 실제로 합성되는 본문(본문이 있고 primitive가 남은 팝업)의 잘림 영역만 비운다. 팝업 본문은 한 프레임에 한 번, egui 패스 전에만 디코드하고 띠 구멍과 합성이 그 결과 하나를 쓴다. 합성 단계는 다시 디코드하지 않으므로 그 사이 plugin이 새 프레임을 써도 같은 프레임의 띠 구멍과 합성 본문은 같은 clip이다(첫 프레임, clip이 바뀌는 프레임 포함). 디코드 대상은 직전 프레임에 합성 영역을 받은 팝업이다. 그래서 접힌 채이거나 배치되지 않은 채인 팝업은 디코드하지 않지만, 접거나 대상 탭을 숨기는 전환 프레임에는 직전 영역을 근거로 한 번 더 디코드할 수 있다. 합성 영역을 처음 받은 프레임(처음 열림, 숨겼다 돌아옴, 접혔다 펼침)에는 본문을 합성하지 않으며 띠도 비우지 않는다. 이번 패스에 합성 영역을 받았고, 패스 전 디코드 대상 목록에 없고, 받은 프레임이 있는 팝업이 하나라도 있으면 그 패스 끝에 바로 다음 프레임을 요청한다(`popup_scope::redraw_for_undecoded_bodies`). 다음 패스에서 그 팝업은 디코드 대상에 들어가지만, 받은 프레임이 이전 배율로 그린 것이면 디코드가 보류되어 본문이 비어 있을 수 있다. 이 경로는 그때 다시 요청하지 않으며, 본문은 plugin이 새 배율로 그린 프레임이 올 때 채워진다. 아직 프레임을 받지 못한 팝업은 요청하지 않고, 프레임 도착이 다시 그리기를 부른다.
 - mirror mesh는 서버가 descriptor에 실은 소유 plugin의 `bed_focus`로 분류한다([attach 동작](../../dev-guide/attach-behavior.md)). 값을 싣지 않는 옛 서버의 mirror mesh는 띠다.
+
+내장 Mocha·Latte와 기본 대체 팔레트의 바탕 쌍, 띠 쌍, 켜진 띠와 각 강조·점유 테두리는 8비트 합성 후 OKLab 거리가 0.08 이상이어야 한다. 켜진 띠는 꺼진 띠와 다섯 바탕에서 명암비 3:1 이상이다. `tasty-themes`의 `contrast_tokens` 시험은 이 값과 터미널·Markdown 바탕의 일치를 검사한다. 사용자 테마에는 이 제한을 적용하지 않는다.
 
 **띠가 구별을 보장하는 범위.** `bed_focus`를 선언하지 않은 plugin kind는 띠가 늘 구별을 보인다. 선언한 kind는 바탕으로 분류해 띠가 없고, 페이지가 약속대로 host 테마 값을 칠할 때만 포커스가 보인다. host는 그 페이지의 바탕을 확인하지 못한다.
 

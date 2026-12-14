@@ -189,6 +189,43 @@ mod tests {
     }
 
     #[test]
+    fn every_catalog_entry_has_an_owner_and_focus_policy() {
+        use crate::runtime::surface_registry::{SurfaceKindRegistry, register_builtin_kinds};
+        use std::collections::BTreeSet;
+        let registry = SurfaceKindRegistry::new();
+        register_builtin_kinds(&registry);
+        let mut kinds: BTreeSet<_> = registry
+            .kinds_snapshot()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        let lock = include_str!("../../official-plugins.lock.toml")
+            .parse::<toml::Value>()
+            .unwrap();
+        for name in ["html", "image", "markdown"] {
+            assert!(!is_host_builtin_kind(name));
+            assert!(kinds.insert(name));
+            let id = format!("com.tasty.{name}");
+            assert!(
+                lock["plugin"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|p| p["id"].as_str() == Some(id.as_str())
+                        && p["bundle"].as_bool() == Some(true)),
+                "{id}"
+            );
+        }
+        let catalog = include_str!("../../docs/surfaces/index.md");
+        let documented: Vec<_> = catalog
+            .lines()
+            .filter_map(|line| line.strip_prefix("| `")?.split_once('`').map(|p| p.0))
+            .collect();
+        assert_eq!(documented.len(), kinds.len());
+        assert_eq!(documented.into_iter().collect::<BTreeSet<_>>(), kinds);
+    }
+
+    #[test]
     fn the_mark_follows_the_kind_and_its_source() {
         use crate::runtime::surface_registry::KindCapabilities;
         let none = KindCapabilities::default();
@@ -196,7 +233,9 @@ mod tests {
             bed_focus: true,
             ..KindCapabilities::default()
         };
-        for kind in ["terminal", "empty", "explorer", "workflow_graph"] {
+        let registry = crate::runtime::surface_registry::SurfaceKindRegistry::new();
+        crate::runtime::surface_registry::register_builtin_kinds(&registry);
+        for (kind, _) in registry.kinds_snapshot() {
             assert_eq!(focus_mark(kind, none), FocusMark::Bed, "{kind}");
         }
         assert_eq!(focus_mark("my-viewer", bed), FocusMark::Bed);
