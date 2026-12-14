@@ -28,14 +28,23 @@ fn keyed(tasty: &common::TastyInstance, method: &str, params: Value, key: &str, 
 fn notification_read_retry_replays_without_consuming_new_arrivals() {
     let tasty = common::shared();
     #[cfg(feature = "gui")]
-    assert!(
-        !tasty
-            .call("window.list", json!({}))
-            .as_array()
-            .unwrap()
-            .is_empty(),
-        "this build must exercise the GUI routing path"
-    );
+    {
+        use std::time::{Duration, Instant};
+
+        // The shell can produce output before the initial session has a native window.
+        // Wait only for that window, never retry a notification request here.
+        let deadline = Instant::now() + common::spawn_diag::SPAWN_SHELL_TIMEOUT;
+        assert!(
+            tasty_utils::test_wait::holds_by_every(deadline, Duration::from_millis(50), |_| {
+                !tasty
+                    .call("window.list", json!({}))
+                    .as_array()
+                    .expect("window.list must return an array")
+                    .is_empty()
+            }),
+            "no main window appeared to exercise the GUI routing path"
+        );
+    }
     for scoped in [false, true] {
         check_retry(tasty, scoped);
     }
