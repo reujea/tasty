@@ -437,8 +437,9 @@ Windows의 DevTools 명령은 페이지에 키 정보가 없는 keydown을 한 �
 Tasty는 이 취소를 덮어쓰지 않는다. 취소는 keydown을 받은 문서 기준이라 상위 문서의 처리기는 포커스된 하위 frame의
 명령을 막지 않는다. WebView2 runtime 156에서 이 명령 경로로 확인한 범위: 포커스된 입력·textarea·contenteditable·
 하위 frame 대상, 읽기 전용 유지, 선택 없는 복사의 클립보드 유지, 입력란 범위의 전체 선택, 실행 취소·다시 실행,
-페이지 스크립트 차단과 무관함. Tasty 바인딩 키가 accelerator 경로로 이 명령에 이르는 실제 키보드 입력과 macOS는
-실제 실행으로 확인하지 않았다.
+페이지 스크립트 차단과 무관함. Windows의 물리 키보드 입력은 이 측정에 포함하지 않았다.
+
+macOS WKWebView에서는 CGEvent로 한글 두벌식 입력을 보냈다. 스크립트를 차단한 HTML의 입력란과 로컬 하위 frame 입력란, Markdown 찾기 칸에서 ‘가’가 조합됐다. 공백으로 확정한 뒤 ⌘A와 삭제 키로 해당 칸만 비워지는 것을 확인했다. 이 측정은 물리 키보드나 조합 중 붙여넣기를 포함하지 않는다.
 예약 조합은 사용자의 현재 바인딩이다. markdown 페이지는 `find` 바인딩을 `settings.get_keybinding`으로 읽어 문서에 넣고
 `command.host_shortcut_changed`를 받으면 문서를 다시 만든다. html 표면의 사용자 페이지는 이 정보를 받지 않는다.
 host가 페이지에 남긴 modifier 없는 키도 `find` 바인딩이면 markdown 페이지가 찾기로 처리한다(`F3` 등). 글자 입력과 겹치는 조합은 입력칸·IME 조합 중에는 처리하지 않는다.
