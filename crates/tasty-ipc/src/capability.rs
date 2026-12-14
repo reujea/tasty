@@ -113,7 +113,7 @@ pub const CAPABILITIES: &[Capability] = &[
         name: crate::output_cursor::CAPABILITY,
         version: crate::output_cursor::VERSION,
     },
-    // 구 서버는 explicit_reload 인자를 버리고 성공으로 답한다. plugin 은 보내기 전에 지원 여부를 확인한다.
+    // 구 서버는 explicit_reload 인자를 버리고 성공으로 답한다. 대체 동작이 필요한 플러그인만 미리 지원 여부를 확인한다.
     Capability {
         name: crate::webview_reload::CAPABILITY,
         version: crate::webview_reload::VERSION,
