@@ -1,6 +1,20 @@
 //! Navigation effects retain user/host origin and fetch a fresh remote entry on explicit Reload.
 use super::*;
 
+/// surface에 옮길 탐색 상태. 실패한 HTTP 세션은 `failed`만 보고한다. 세션 refresh도 같은 값을
+/// 쓰므로, 남아 있는 view의 native 상태(`done` 등)와 프레임마다 번갈아 쓰이며 다시 그리지 않는다.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub(super) fn mirrored_nav_state(
+    native: crate::webview::NavState,
+    session_failed: bool,
+) -> crate::webview::NavState {
+    if session_failed {
+        crate::webview::NavState::Failed
+    } else {
+        native
+    }
+}
+
 fn reload_received_entry(
     remote: &RemoteSurface,
     mark_origin: fn(&mut tasty_html_script::HtmlScriptState),

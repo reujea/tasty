@@ -177,19 +177,8 @@ struct HtmlSurfaces {
     all_ids: Vec<u32>,
 }
 
-/// surface에 옮길 탐색 상태. 실패한 HTTP 세션은 `failed`만 보고한다. 세션 refresh도 같은 값을
-/// 쓰므로, 남아 있는 view의 native 상태(`done` 등)와 프레임마다 번갈아 쓰이며 다시 그리지 않는다.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-fn mirrored_nav_state(
-    native: crate::webview::NavState,
-    session_failed: bool,
-) -> crate::webview::NavState {
-    if session_failed {
-        crate::webview::NavState::Failed
-    } else {
-        native
-    }
-}
+use navigation::mirrored_nav_state;
 
 /// native WebView를 둘 surface인지. 호스트 주소가 있는 surface와, 주소 띠(`address_band`)로 문서를 연
 /// 빈 surface다. 빈 탭은 사용자가 처음 주소를 열 때(사용자 탐색 큐에 들어올 때) 만들고 그 뒤로 둔다.
