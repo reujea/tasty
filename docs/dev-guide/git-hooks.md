@@ -2,7 +2,7 @@
 
 `.githooks/`에는 커밋, push, merge 전에 실행하는 검사 세 가지가 있다. clone 후 `./scripts/dev-setup.sh`를 실행하면 설치되고 모든 target의 Cargo 의존도 받는다. `git config core.hooksPath .githooks`로 직접 설정할 수도 있다. 셸 스크립트를 커밋하려면 PATH에 `shellcheck`가 필요하다.
 
-CI에서도 실행하는 검사와 로컬 훅에서만 실행하는 검사는 [ci-gates](ci-gates.md)에서 확인한다. 브랜치 규칙과 merge 커밋을 허용하는 경우는 [브랜치 전략](branching.md)에 있다.
+CI에서도 실행하는 검사와 로컬 훅에서만 실행하는 검사는 [ci-gates](ci-gates.md)에서 확인한다. 브랜치 규칙은 [브랜치 전략](branching.md)에 있다.
 
 ## pre-commit
 
@@ -10,7 +10,7 @@ CI에서도 실행하는 검사와 로컬 훅에서만 실행하는 검사는 [c
 
 | ID | 검사 | 범위와 수정 방법 |
 |----|------|------------------|
-| M.1 | merge 커밋 차단 | 충돌을 해결한 merge 커밋을 [merge 커밋 판정](#merge-커밋-판정)으로 확인한다. 역병합과 승격이 아니면 진행 중인 merge를 취소하고 rebase 후 fast-forward merge한다. |
+| M.1 | merge 커밋 차단 | 충돌을 해결한 뒤 커밋하려는 merge 커밋을 모두 막는다([pre-merge-commit](#pre-merge-commit)). 진행 중인 merge를 취소하고 rebase 후 fast-forward merge한다. |
 | A.1 | `mod`와 `use` 선언 순서 | 커밋 대상 Rust 파일의 선언 영역에서 `mod`를 `use`보다 앞에 둔다. |
 | A.3 | 셸 스크립트 정적 검사 | `scripts/check-shell-assets.sh`에 커밋 대상 파일을 전달한다. `shellcheck`가 없거나 warning 이상의 문제가 있으면 중단한다. |
 | C.6 | `let _ =`의 사유 주석 | 추가된 코드(테스트 코드 포함)에서 값을 무시하는 이유를 같은 줄, 윗줄 또는 `let _ =`가 있는 줄의 다음 줄의 주석으로 설명한다. 윗줄을 찾을 때 빈 줄과 속성 줄(`#[`·`#![`, `#`·`!` 뒤에 공백을 둔 꼴 포함)은 건너뛴다(여러 줄 속성의 안쪽 줄에서는 멈추고, 판정기 사본이 없으면 바로 윗줄만 본다). |
@@ -141,7 +141,7 @@ B.9는 Git이 전달한 ref별 커밋을 검사한다. 원격 커밋을 로컬�
 - 판정: 커밋마다 결과가 `all` 하나이거나 `nocompile`·`compile` 하나씩이어야 하고, 항목 줄은 모두 결과 줄이 있는 묶음에 속해야 하고, 묶음마다 결과 줄이 이번 요청·이번 push의 커밋·트리·ref 줄·실행 중인 훅과 맞고, 원격 작업 트리가 검사 전후로 커밋과 같았고, 그 묶음 목록의 검사가 순서대로 모두 통과했을 때만 push한다. 확장의 종료 코드가 0이 아니거나(전송 실패, 원격 칸 없음), 결과 파일이 없거나, 커밋 하나라도 어긋나면 전체를 막는다. 정확한 조건은 훅의 R.1 구역(`verify_result_file_lines`·`verify_remote_result`·`verify_group_result`)이 정본이다.
 - 막는 설치 상태: 공용 git 디렉터리를 찾지 못함, 확장 파일이 있지만 실행할 수 없음, 확장이 맡긴 실행 안에 다시 확장이 있음(되풀이 위임).
 - 훅 판: 위임하기 전에 push할 커밋마다 그 커밋의 `.githooks/pre-push`가 지금 도는 훅 파일과 같은지 본다. `core.hooksPath`가 다른 작업 트리를 가리켜 훅 판이 다르거나, 훅 판이 서로 다른 커밋 여럿을 한 번에 push하면 막힌다. 훅을 바꾼 커밋은 그 훅이 도는 작업 트리에서 push한다.
-- 훅 판이 다른 커밋의 push: 도는 훅은 `core.hooksPath`가 가리키는 파일 하나이므로, `main`·release hotfix tip이나 옛 커밋에 붙이는 태그처럼 지금 훅과 판이 다른 커밋은 확장이 있으면 언제나 막힌다. 이런 push는 그 push 동안만 확장을 내려 로컬 실행으로 돌린다. 공용 git 디렉터리의 `hooks/pre-push.remote`를 다른 이름으로 옮기고, `tasty.prePushRemote`가 `required`이면 `git config --unset tasty.prePushRemote`로 지운 뒤 push하고, 끝나면 둘을 되돌린다. 로컬 실행은 지금 작업 트리에서 검사하므로 push할 커밋을 체크아웃한 깨끗한 작업 트리에서 push한다. 이 절차를 대신하는 환경 변수는 없다.
+- 훅 판이 다른 커밋의 push: 도는 훅은 `core.hooksPath`가 가리키는 파일 하나이므로, `release`·`main`의 끝이나 옛 커밋에 붙이는 태그처럼 지금 훅과 판이 다른 커밋은 확장이 있으면 언제나 막힌다. 이런 push는 그 push 동안만 확장을 내려 로컬 실행으로 돌린다. 공용 git 디렉터리의 `hooks/pre-push.remote`를 다른 이름으로 옮기고, `tasty.prePushRemote`가 `required`이면 `git config --unset tasty.prePushRemote`로 지운 뒤 push하고, 끝나면 둘을 되돌린다. 로컬 실행은 지금 작업 트리에서 검사하므로 push할 커밋을 체크아웃한 깨끗한 작업 트리에서 push한다. 이 절차를 대신하는 환경 변수는 없다.
 - ref 줄: 주석 태그처럼 커밋이 아닌 객체는 커밋으로 풀어 맡기고, 풀 수 없으면 막는다. 같은 커밋을 가리키는 ref 여럿은 한 번만 맡긴다. 삭제할 ref는 이 머신의 B.9가 생략을 기록한다(빌드 도구를 부르지 않는다). 삭제만 하는 push와 직접 실행은 HEAD를 B.9 없이 맡긴다. push할 ref가 없으면 지금처럼 아무것도 하지 않는다.
 - 원격 쪽 B.9는 Git이 넘긴 원격 커밋이 원격 체크아웃에도 있어야 한다. 없으면 B.9가 그 커밋을 찾지 못해 실패하고 push가 막힌다. B.9는 판정기 빌드(B.11)보다 먼저 돌아 판정기가 없는 새 체크아웃에서는 test 전용 범위를 빼지 못해 넓게 비교하고, 모든 target의 의존(`cargo fetch --locked`)을 받아 두지 않은 체크아웃에서는 판정 불가로 멈춘다.
 - 이 판정은 설치된 확장과 확장이 쓰는 원격 실행 경로를 신뢰한다는 전제 위에 있다. 확장이 결과 줄을 꾸며 내는 것은 막지 못한다.
@@ -162,31 +162,13 @@ B.10은 루트 크레이트를 시험 프로필로 따로 컴파일하므로 루
 
 ## pre-merge-commit
 
-fast-forward가 아닌 merge 커밋 중 역병합과 승격이 아닌 것을 막는다([merge 커밋 판정](#merge-커밋-판정)). 차단되면 `git merge --abort`로 현재 merge를 취소한다. 작업 브랜치에서 `git rebase <대상-브랜치>`를 실행한 뒤 대상 브랜치로 전환해 `git merge --ff-only <작업-브랜치>`로 반영한다.
+merge 커밋을 모두 막는다. 현재 브랜치와 합치는 브랜치가 무엇이든 결과는 같고, 허용하는 예외는 없다([merge 커밋을 만들지 않는다](branching.md#merge-커밋을-만들지-않는다)). fast-forward merge에는 Git이 이 훅을 실행하지 않으므로 `git merge --ff-only`는 그대로 된다.
 
-충돌한 merge는 이 훅 대신 충돌 해결 후 실행하는 `git commit`의 pre-commit M.1에서 같은 판정으로 확인한다. 충돌을 해결할 때는 양쪽 변경이 필요한 이유를 확인하고 내용을 합친다.
+차단되면 `git merge --abort`로 현재 merge를 취소한다. 작업 브랜치에서 `git rebase <대상-브랜치>`를 실행한 뒤 대상 브랜치로 전환해 `git merge --ff-only <작업-브랜치>`로 반영한다.
 
-### merge 커밋 판정
+충돌한 merge에는 Git이 이 훅을 실행하지 않는다. 충돌을 해결한 뒤 실행하는 `git commit`의 pre-commit M.1이 `MERGE_HEAD`가 있으면 그 커밋을 막는다.
 
-pre-merge-commit과 M.1은 `scripts/lib/merge-policy.sh`의 `merge_commit_allowed`로 판정한다. 합치는 커밋을 포함하는 장기 브랜치(출처) 가운데 하나라도 아래 다섯 경우에 해당하면 허용한다.
-
-| 현재 브랜치 | 출처 브랜치 |
-|---|---|
-| `release` | `main` |
-| `develop` | `main` |
-| `develop` | `release` |
-| `release` | `develop` |
-| `main` | `release` |
-
-- 현재 브랜치는 `HEAD`가 가리키는 브랜치 이름이다. detached HEAD에서는 거부한다.
-- 합치는 커밋은 M.1에서는 `MERGE_HEAD` 파일에서 읽는다. pre-merge-commit이 실행될 때는 Git이 `MERGE_HEAD`를 아직 쓰지 않으므로, `git merge`가 합치는 커밋마다 넘기는 `GITHEAD_<커밋>` 환경 변수에서 읽는다(Git 2.43.0에서 확인).
-- 출처는 합치는 커밋을 포함하는(그 커밋이 tip이거나 조상인, `git merge-base --is-ancestor`) `develop`·`release`·`main`이다. 장기 브랜치마다 로컬 브랜치와 `origin/<이름>` 중 있는 것을 모두 보고, 그중 하나라도 커밋을 포함하면 그 브랜치를 출처로 인정한다. 둘 다 공유 장기 브랜치의 기록이므로 로컬 브랜치가 `origin`보다 뒤처져도 `origin` 쪽 커밋을 합칠 수 있다. `origin`에서도 `develop`·`release`·`main` 이름만 보므로 `origin/<작업 브랜치>`는 출처가 되지 않는다. 둘 다 없는 브랜치는 출처 후보에서 빠진다.
-- 그래서 `develop`에서 고른 과거 시점을 `release`에 비-fast-forward로 합치거나 `release`의 과거 시점을 `main`에 합칠 수 있다. 해시로 지정해도 결과는 같다. 커밋이 장기 브랜치 둘에 있으면 그중 하나라도 허용 방향이면 허용한다.
-- 어느 장기 브랜치에도 없는 커밋(작업 브랜치 tip, 갈라진 원격 사본 등)은 출처가 없어 거부한다.
-- 커밋 두 개 이상을 한 번에 합치는 merge, 합치는 커밋을 `MERGE_HEAD`와 `GITHEAD_*` 어디에서도 찾지 못한 경우는 거부한다.
-- 판정 파일이 없는 트리에서는 모든 merge 커밋을 막는다.
-
-`scripts/tests/merge-policy.sh`가 판정 표 전체와 일회용 저장소의 실제 merge를 확인한다. 일회용 저장소에는 이 저장소의 pre-commit·pre-merge-commit을 설치하고, pre-commit의 다른 검사가 부르는 검사 스크립트는 항상 성공하는 대역으로 바꾼다. 확인하는 경우는 허용 다섯 방향, 장기 브랜치의 과거 시점, 장기 브랜치 둘에 있는 커밋, 로컬 브랜치 없이 `origin/`만 있는 경우, 로컬 브랜치가 `origin`보다 뒤처진 경우(역병합과 과거 시점 승격), `origin/<작업 브랜치>`에만 있는 커밋, 작업 브랜치 tip(이름과 해시), detached HEAD, 여러 커밋 merge, merge 상태가 아닌 판정, merge가 아닌 커밋의 pre-commit 통과, 충돌을 해결한 merge의 pre-commit 판정이다. `githooks_are_pinned` 시험이 이 스크립트를 실행한다.
+`scripts/tests/merge-policy.sh`가 일회용 저장소의 실제 merge로 두 훅을 확인한다. 일회용 저장소에는 이 저장소의 pre-commit·pre-merge-commit을 설치하고, pre-commit의 다른 검사가 부르는 검사 스크립트는 항상 성공하는 대역으로 바꾼다. 확인하는 경우는 merge가 아닌 커밋의 pre-commit 통과, 작업 브랜치와 장기 브랜치의 fast-forward 통과, 작업 브랜치 merge(이름과 해시), `develop`·`release`·`main` 사이 여섯 방향의 merge, 장기 브랜치의 과거 시점, `origin/<이름>`을 합치는 merge, detached HEAD, 여러 커밋 merge, 충돌을 해결한 merge의 pre-commit 차단이며, 끝에 저장소에 merge 커밋이 하나도 남지 않았는지 본다. `githooks_are_pinned` 시험이 이 스크립트를 실행한다.
 
 ## 검사 추가와 검증
 

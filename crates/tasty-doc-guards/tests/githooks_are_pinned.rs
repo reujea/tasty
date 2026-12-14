@@ -612,10 +612,10 @@ fn pre_push_delegates_to_the_remote_extension_and_checks_its_results() {
     );
 }
 
-/// 역병합·승격 merge 커밋만 허용하는 판정을 일회용 저장소의 실제 `git merge` 로 확인한다.
-/// 허용 범위: docs/dev-guide/git-hooks.md#merge-커밋-판정
+/// 훅이 merge 커밋을 모두 막고 fast-forward 는 통과시키는지 일회용 저장소의 실제 `git merge` 로 확인한다.
+/// 규칙: docs/dev-guide/branching.md#merge-커밋을-만들지-않는다
 #[test]
-fn merge_commits_are_allowed_only_for_back_merges_and_promotions() {
+fn hooks_refuse_every_merge_commit() {
     let scratch = tasty_doc_guards::temp_scratch::Scratch::new("merge-policy");
     let output = hook_bash_command()
         .arg(hook_path(

@@ -125,7 +125,7 @@ scripts/fetch-official-plugins.sh --platform <p> --out <폴더> [--all] [--lock 
 
 릴리스 검사: `bash scripts/release-epaint-check.sh`. 먼저 `cargo fetch --locked`로 포크 Git 객체를 준비하고(실패하면 그 사유로 끝난다), `official_plugins_lock`의 ignored 시험 `the_release_fork_and_lock_match_the_contract_row`를 그 이름으로 골라 돌리고, 그 시험이 정확히 한 번 통과해야 성공한다. 시험은 행과 포크 소스를 다시 대조하고 잠금의 `epaint_patch_tree`가 행의 트리인지 본다. 도는 곳:
 
-- 태그의 `release.yml` `create-release`가 draft를 만들기 전에 그 태그 커밋에서 돌린다. 실패하면 draft와 빌드·공개가 진행되지 않는다. 표준 릴리스와 hotfix 모두 태그 push로 이 잡을 지난다.
+- 태그의 `release.yml` `create-release`가 draft를 만들기 전에 그 태그 커밋에서 돌린다. 실패하면 draft와 빌드·공개가 진행되지 않는다. hotfix를 포함해 모든 릴리스가 태그 push로 이 잡을 지난다.
 - `doc-guards.yml`이 `release`·`main` push, 그 두 가지를 향한 PR, 그 두 ref의 수동 실행에서 미리 돌린다. 배포를 막지는 않는다.
 - [릴리스 절차](release.md) §1의 잠금 파일 확인과 §5의 push 직전에 손으로 돌린다.
 

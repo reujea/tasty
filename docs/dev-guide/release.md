@@ -12,7 +12,7 @@
 
 ### 본체 (`Cargo.toml` 루트)
 
-- **패치 버전**: 사용자가 빌드를 요청했을 때, 마지막 빌드 이후 새 커밋이 있고 사용자가 막지 않았다면 AI가 자동으로 +1 한다. 올리는 커밋은 `release` 브랜치에 넣고 `develop`은 역병합으로 따라간다. 예외로 hotfix의 patch는 `main`에서 올리고, `release`와 `develop`은 역병합으로 따라간다. 브랜치 규칙은 [브랜치 전략](branching.md)에 있다.
+- **패치 버전**: 사용자가 빌드를 요청했을 때, 마지막 빌드 이후 새 커밋이 있고 사용자가 막지 않았다면 AI가 자동으로 +1 한다. 올리는 커밋(버전 커밋)은 `develop`에 만들고, `release`와 `main`은 그 커밋으로 fast-forward한다. hotfix도 같다. 브랜치 규칙은 [브랜치 전략](branching.md)에 있다.
 - **README 버전 배지 동기화 (필수)**: 본체 patch를 올리면 `README.md`와 `README.ko.md`의 `badge/version-X.Y.Z-blue`도 같은 값으로 바꿔 같은 커밋에 넣는다. `crates/tasty-doc-guards/tests/readme_badge_parity.rs`가 Cargo.toml과 배지의 일치를 확인한다. 이 시험은 `cargo test -p tasty-doc-guards`에 들어 있고, 그 명령을 돌리는 `.github/workflows/doc-guards.yml`은 경로 필터 없이 develop·release·main push와 PR에서 실행된다([CI 가이드](ci-gates.md)). push 전에는 CI가 돌지 않으므로 커밋 전에도 직접 검사한다.
 - **마이너 / 메이저**: 사용자가 직접 지정한다. 임의로 올리지 않는다.
 - **자체 검증용 빌드** (`cargo build` / `cargo test`): 버전을 올리지 않는다.
@@ -42,7 +42,7 @@
 
 위 "버전 정책"의 운영 형태:
 
-- **본체** (`Cargo.toml` 루트): `release` 브랜치에서 올린다. `develop`의 버전은 역병합으로 따라간다. 예외로 hotfix의 patch는 `main`에서 올리고, `release`와 `develop`은 역병합으로 따라간다.([브랜치 전략](branching.md#버전)) 사용자가 *빌드를 요청* 했고, 마지막 빌드 이후 새 커밋이 있으며, 사용자가 막지 않았으면 **patch +1**. AI 자체 검증 빌드(`cargo build`/`test`)는 올리지 않는다.
+- **본체** (`Cargo.toml` 루트): `develop`의 버전 커밋에서 올린다. `release`와 `main`은 그 커밋으로 fast-forward한다.([브랜치 전략](branching.md#버전)) 사용자가 *빌드를 요청* 했고, 마지막 빌드 이후 새 커밋이 있으며, 사용자가 막지 않았으면 **patch +1**. AI 자체 검증 빌드(`cargo build`/`test`)는 올리지 않는다.
 - **Plugin** (`crates/tasty-plugin-*/Cargo.toml`, 매니페스트 id가 잠금 파일에 있는 공식 플러그인 제외): 위 "버전 정책"의 Plugin 절이 정한 조건이면 **patch +1 을 같은 커밋에** 포함. 여러 plugin 변경 시 각각 독립 적용. 본체 규칙과 독립. 병렬 lane 작업 트리에서는 lane이 버전 줄을 건드리지 않고, 병합 단계가 `scripts/plugin-bump-fixup.sh`로 커밋마다 붙인다. `develop`에 반영된 커밋이 증가를 함께 담는다는 점은 같다([git-hooks](git-hooks.md#lane-작업-트리의-플러그인-버전-증가)).
 - **Plugin 매니페스트 lockstep** (`crates/tasty-plugin-*/tasty-plugin.toml`): 위 patch +1 과 함께 매니페스트 `version` 을 **동일 값**으로 맞춰 같은 커밋에 포함(`.sig` 는 `.gitignore` 된 빌드 산출물이라 커밋하지 않는다). Cargo.toml 만 올리면 `plugin.list`·업그레이드 판정이 노출·비교하는 매니페스트 version 이 어긋난다(version drift). `crates/tasty-doc-guards/tests/plugin_manifest_version_parity.rs` 가 정합을 강제한다(채널은 [ci-gates](ci-gates.md)). 자동 잡은 push 된 커밋만 보므로 커밋 전에는 직접 돌린다.
 - **minor / major**: 사용자가 직접 지정. AI 가 임의로 올리지 않는다.
@@ -53,25 +53,29 @@
 
 ## 릴리스 단계
 
-§1~§4는 `release` 브랜치에서 한다. 시작 전에 `release`를 `develop`에서 고른 커밋으로 올리고 push해 릴리스 후보의 CI를 돌린다. `release`가 그 커밋의 조상이면 fast-forward로, 아니면 merge 커밋으로 합친다([release 승격](branching.md#release-승격)).
+커밋은 모두 `develop`에 만들고 `release`와 `main`은 fast-forward로만 옮긴다. merge 커밋은 만들지 않는다([브랜치 전략](branching.md)). 시작 전에 `release`를 `develop`에서 고른 커밋으로 fast-forward하고 push해 릴리스 후보의 CI를 돌린다([release 승격](branching.md#release-승격)).
 
 ```bash
 git fetch origin
 git switch release
 git merge --ff-only origin/release
-git merge <develop에서 고른 커밋>
+git merge --ff-only <develop에서 고른 커밋>
 git push origin release
 ```
 
-릴리스 후보의 실제 실행 검증도 이 `release`에서 한다. 검증 중 고친 버그는 `release`에 커밋한다.
+fast-forward가 거부되면 `release`에 `develop`에 없는 커밋이 있는 것이다. merge로 합치지 않고, 릴리스를 멈추고 그 커밋이 왜 생겼는지부터 확인한다.
+
+릴리스 후보의 실제 실행 검증은 이 `release`에서 한다. 검증 중 찾은 버그는 `develop`에 고쳐 넣고, `release`를 그 커밋으로 다시 fast-forward해 push한다. `release`에 직접 커밋하지 않는다.
+
+§1~§4의 버전 커밋은 `develop`에서 만든다. 버전 커밋은 `develop` 끝에 올라가므로 릴리스에는 그때까지 `develop`에 들어온 커밋이 모두 들어간다.
 
 `release` push는 평상시 검사와 함께 `.github/workflows/build-check.yml`의 패키징 빌드(`build-macos`·`build-windows`·`build-linux-x64`)도 시작한다. 배포 패키징 스크립트의 결함을 태그 전에 드러내기 위해서다. ARM64 패키징은 여기에 없고 태그 release에서만 돈다([ARM64 잡은 릴리스에서만](ci-gates.md#arm64-잡은-릴리스에서만)). 같은 `release`에 새 push가 오면 앞선 실행은 취소되고 최신 후보만 잰다.
 
 - 세 잡이 모두 성공해야 §1로 넘어간다. 러너가 offline이라 잡이 Queued로 남으면 결과가 나올 때까지 태그를 만들지 않는다.
-- 같은 조건을 태그 전 마지막 후보에도 적용한다. §5는 버전 커밋을 `release`에 먼저 push하고, 그 SHA의 세 잡이 성공한 뒤에 같은 SHA로 `main`과 태그를 push한다. 그 SHA는 §1~§4에서 바꾼 패키징 입력(공식 플러그인 잠금 파일과 픽스처 등)을 모두 담으므로, 태그 대상은 늘 이 성공 조건을 지난 최종 후보다.
-- 잡이 실패하면 태그를 만들지 않는다. 잡 로그에서 실패한 단계를 찾아 원인을 `release`에 커밋해 고치고 다시 push한다. 같은 결함이 `develop`에도 있으면 §5의 역병합이 그 고침을 `develop`에 옮긴다. 러너 환경(도구 미설치, 디스크 부족 등)이 원인이면 러너를 고친 뒤 실행을 다시 돌린다(`gh run rerun <run-id> --failed`).
+- 같은 조건을 태그 전 마지막 후보에도 적용한다. §5는 `release`를 버전 커밋으로 fast-forward해 먼저 push하고, 그 SHA의 세 잡이 성공한 뒤에 같은 SHA로 `main`과 태그를 push한다. 그 SHA는 §1~§4에서 바꾼 패키징 입력(공식 플러그인 잠금 파일과 픽스처 등)을 모두 담으므로, 태그 대상은 늘 이 성공 조건을 지난 최종 후보다.
+- 잡이 실패하면 태그를 만들지 않는다. 잡 로그에서 실패한 단계를 찾아 원인을 `develop`에 고쳐 넣고 `release`를 그 커밋으로 fast-forward해 다시 push한다. 러너 환경(도구 미설치, 디스크 부족 등)이 원인이면 러너를 고친 뒤 실행을 다시 돌린다(`gh run rerun <run-id> --failed`).
 - 실행 결과는 `gh run list --workflow=build-check.yml --commit <sha>`로 그 SHA의 실행을 찾고 `gh run view <run-id> --json jobs`로 세 잡의 `conclusion`이 모두 `success`인지 본다.
-- hotfix(`main`에서 버전 커밋을 만들어 `main`과 태그를 바로 push하는 경로, [hotfix](branching.md#hotfix))는 이 `release` push를 지나지 않는다. 그래서 hotfix의 패키징 결함은 태그 release에서 처음 드러난다.
+- hotfix도 같은 `release` push를 지나므로 같은 조건을 적용한다([hotfix](branching.md#hotfix)).
 
 ### 1. 버전 + CHANGELOG
 
@@ -148,28 +152,33 @@ Fix the reported issue and describe the corrected behavior.
 
 ### 5. 태그 + push
 
-릴리스 노트는 태그 커밋의 본문에서 만들므로 태그는 merge 커밋이 아니라 버전 커밋에 붙인다. `release.yml`은 태그 커밋이 `origin/main`의 조상이 아니면 실패한다.
+릴리스 노트는 태그 커밋의 본문에서 만들므로 태그는 버전 커밋에 붙인다. `release.yml`은 태그 커밋이 `origin/main`의 조상이 아니면 실패한다.
 
-버전 커밋을 push하기 전에 `main`이 그 커밋으로 fast-forward되는지 확인한다. `main`에 `release`에 없는 hotfix가 있으면 이 확인이 실패한다. 그때는 먼저 `main`을 `release`에 역병합하고 그 위에서 §1~§4의 버전 커밋을 다시 만든다. 이 확인을 push 전에 하므로 세 잡을 기다린 뒤에 역병합을 하느라 패키징을 다시 기다리는 일이 없다.
+버전 커밋을 push하기 전에 `release`와 `main`이 그 커밋으로 fast-forward되는지 확인한다. 세 브랜치의 이력이 한 줄이면 늘 성공한다. 실패하면 `release`나 `main`에 `develop`에 없는 커밋이 있는 것이다. merge로 합치지 않고, 릴리스를 멈추고 그 커밋이 왜 생겼는지부터 확인한다. 이 확인을 push 전에 하므로 세 잡을 기다린 뒤에야 `main`이 fast-forward되지 않는 것을 알게 되는 일이 없다.
 
 ```bash
-git switch release
+git switch develop   # 끝이 §4의 버전 커밋
 git fetch origin
-git merge-base --is-ancestor origin/main release && echo ff-ok   # ff-ok가 없으면 역병합부터
+git merge-base --is-ancestor origin/main origin/release \
+  && git merge-base --is-ancestor origin/release develop && echo ff-ok   # ff-ok가 없으면 멈춘다
 ```
 
-버전 커밋을 `release`에 push하고, 그 SHA를 변수에 남긴다. 그 SHA의 Build Check 세 잡(`build-macos`·`build-windows`·`build-linux-x64`)이 모두 성공할 때까지 기다린다([릴리스 단계](#릴리스-단계)).
+버전 커밋을 `develop`에 push하고, `release`를 그 커밋으로 fast-forward해 push한다. 그 SHA를 변수에 남긴다. 그 SHA의 Build Check 세 잡(`build-macos`·`build-windows`·`build-linux-x64`)이 모두 성공할 때까지 기다린다([릴리스 단계](#릴리스-단계)).
 
 ```bash
+git push origin develop
+git switch release
+git merge --ff-only origin/release
+git merge --ff-only develop
 git push origin release
 SHA=$(git rev-parse release)
 gh run list --workflow=build-check.yml --commit "$SHA"
 gh run view <run-id> --json jobs   # 세 잡의 conclusion이 모두 success
 ```
 
-실패하면 태그를 만들지 않는다. 이미 push한 버전 커밋은 고쳐 쓰지 않는다. 고침을 `release`에 커밋하고, 그 위에 [§4](#4-커밋--body-로-릴리스-노트를-만든다)의 버전 커밋(노트 본문을 담은 커밋, 파일 변경이 없으면 `git commit --allow-empty`)을 다시 만들어 push한다. 그 새 SHA로 세 잡 확인부터 다시 한다.
+실패하면 태그를 만들지 않는다. 이미 push한 버전 커밋은 고쳐 쓰지 않는다. 고침을 `develop`에 커밋하고, 그 위에 [§4](#4-커밋--body-로-릴리스-노트를-만든다)의 버전 커밋(노트 본문을 담은 커밋, 파일 변경이 없으면 `git commit --allow-empty`)을 다시 만들어 `develop`에 push하고, `release`를 그 커밋으로 fast-forward해 push한다. 그 새 SHA로 세 잡 확인부터 다시 한다.
 
-세 잡이 성공하면 `main`의 fast-forward와 태그를 `release`의 현재 끝이 아니라 확인한 `$SHA`로 한다. push 직전에 `main` 끝·태그 대상·`origin/release` 끝이 모두 `$SHA`와 같은지 확인한다. 하나라도 다르면(기다리는 사이 `release`에 새 커밋이 들어왔으면) `main`과 태그를 push하지 않는다. 새 끝이 버전 커밋이 아니면 위 실패 때처럼 그 위에 버전 커밋을 다시 만들어 push하고, 그 새 SHA로 세 잡 확인부터 다시 한다. 로컬에 만든 `main` 이동과 태그는 새 SHA로 다시 만든다.
+세 잡이 성공하면 `main`의 fast-forward와 태그를 `release`의 현재 끝이 아니라 확인한 `$SHA`로 한다. push 직전에 `main` 끝·태그 대상·`origin/release` 끝이 모두 `$SHA`와 같은지 확인한다. 하나라도 다르면(기다리는 사이 `release`가 다른 커밋으로 움직였으면) `main`과 태그를 push하지 않는다. 새 끝이 버전 커밋이 아니면 위 실패 때처럼 `develop`에 버전 커밋을 다시 만들어 `release`를 그 커밋으로 fast-forward하고, 그 새 SHA로 세 잡 확인부터 다시 한다. 로컬에 만든 `main` 이동과 태그는 새 SHA로 다시 만든다.
 
 ```bash
 git fetch origin
@@ -190,18 +199,11 @@ git push --atomic origin main vX.Y.Z
 
 push 앞의 `bash scripts/release-epaint-check.sh`는 버전 커밋(`$SHA`로 옮긴 `main`)에서 도는 릴리스 검사다. 태그 실행의 `create-release`가 같은 검사로 draft 전에 멈추므로, 여기서 실패하면 push하지 않는다.
 
-태그 실행이 `create-release`에서 실패하면 브랜치와 태그는 이미 원격에 있고 draft는 없다. 태그를 옮기지 않는다. 이미 올라간 `release` 끝에서 원인을 고치고(잠금 갱신은 §1의 5번) patch 버전을 올린 새 버전 커밋을 만들어 새 태그로 이 절을 다시 한다. 아래 역병합과 [8. 사이트 게시](#8-사이트-게시), [9. 공식 플러그인 승격 요청](#9-공식-플러그인-승격-요청)은 배포가 성공한 뒤에만 한다.
+태그 실행이 `create-release`에서 실패하면 브랜치와 태그는 이미 원격에 있고 draft는 없다. 태그를 옮기지 않는다. `develop`에서 원인을 고치고(잠금 갱신은 §1의 5번) patch 버전을 올린 새 버전 커밋을 만들어 새 태그로 이 절을 다시 한다. [8. 사이트 게시](#8-사이트-게시), [9. 공식 플러그인 승격 요청](#9-공식-플러그인-승격-요청)은 배포가 성공한 뒤에만 한다.
 
-실행이 성공하면 `release`의 버전 커밋과 릴리스 버그 수정을 `develop`에 역병합한다. 이때 `release`와 `main`은 같은 커밋이다(§5의 fast-forward). `develop`이 앞서 있으면 merge 커밋이 된다.
+실행이 성공하면 `release`와 `main`은 같은 버전 커밋이고 `develop`은 그 커밋을 이미 담고 있다. 릴리스 뒤에 브랜치를 맞추는 단계는 없다.
 
-```bash
-git switch develop
-git merge --ff-only origin/develop
-git merge release
-git push origin develop
-```
-
-hotfix는 `main`에서 갈라 `main`에 반영하고, `main`에서 patch를 올린 버전 커밋에서 `bash scripts/release-epaint-check.sh`를 돌린 뒤 태그를 붙여 `git push --atomic origin main vX.Y.Z`로 push하고, 태그 실행이 성공하면 `main`을 `release`와 `develop`에 역병합한다([hotfix](branching.md#hotfix)). 사이트 승격([8. 사이트 게시](#8-사이트-게시))은 `main`을 `release`에 역병합한 뒤에 한다. 그 전에 승격하면 tasty-page `release` 검사가 hotfix가 빠진 Tasty `release`와 대조된다.
+hotfix에 별도 경로는 없다. 수정을 `develop`에 반영하고 `develop`에 patch를 올린 버전 커밋을 만들어 위와 같은 순서로 `release`와 `main`을 fast-forward하고 태그를 붙인다([hotfix](branching.md#hotfix)). 그래서 hotfix 릴리스에는 버전 커밋까지 `develop`에 들어온 커밋이 모두 들어간다.
 
 ### 6. 워크플로 (release.yml)
 
@@ -224,7 +226,7 @@ publish-release가 끝나 GitHub Release가 공개된 뒤 tasty-page의 최신 �
 2. `release`를 `main`에 merge 커밋으로 합치고 태그를 붙인다.
 3. `git push --atomic origin main <태그>`로 `main`과 태그를 함께 push한다. 이 `main` push가 배포다.
 
-1번의 tasty-page `release` 검사는 Tasty `release`와 대조한다. 그래서 hotfix 릴리스는 Tasty가 `main`을 `release`에 역병합한 뒤에 승격한다([hotfix](branching.md#hotfix)의 3번).
+1번의 tasty-page `release` 검사는 Tasty `release`와 대조한다. Tasty 릴리스가 끝나면 Tasty의 `release`와 `main`은 같은 버전 커밋이므로(hotfix 릴리스도 같다) 승격 전에 Tasty 쪽에서 따로 맞출 것이 없다.
 
 태그 이름, 검사와 배포 워크플로의 이름, 브랜치마다 대조하는 Tasty ref는 [tasty-page 사이트 개발 문서](https://github.com/tasty-terminal/tasty-page/blob/develop/docs/dev/site.md)를 따른다.
 
