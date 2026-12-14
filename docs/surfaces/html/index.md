@@ -293,8 +293,9 @@ OS별 구현은 다음과 같다.
       - 대가로 그 사이에 오는 앞 로드의 종료도 현재 로드로 보아 상태를 바꾼다. 뒤이은 시작 신호가 다시 Loading으로 둔다.
     - web process 종료(Windows `ProcessFailed`의 렌더러·브라우저 종료, macOS `webViewWebContentProcessDidTerminate:`)는 세대와 관계없이 Failed로 둔다. 종료 신호에는 navigation이 없고 화면 문서를 잃었기 때문이다.
     - Linux도 같은 함수를 따른다. WebKitGTK의 종료 신호에는 navigation 식별자가 없어 신호 순서로 세대를 매긴다(`load_generation::SignalOrderLoads`).
-      - `load_url`·`load_html`이 새 세대를 현재 로드로 둔다. 요청 없이 온 main frame `STARTED`(링크·뒤로 가기)도 새 세대다.
+      - `load_url`·`load_html`과 허용 직후 재로드는 요청 시점에 새 세대를 현재 로드로 둔다. 요청 없이 온 main frame `STARTED`(링크·뒤로 가기)도 새 세대다.
       - `load-failed`와 `FINISHED`는 마지막 `STARTED`를 받은 로드의 것으로 본다. `FINISHED`가 그 로드를 비우고, web process 종료도 비운다.
+      - 이전 로드가 끝나기 전에 원격 콘텐츠나 스크립트를 허용하면 WebKitGTK가 이전 로드의 취소를 먼저 알린다. 이전 세대의 실패와 종료는 화면과 스크립트 게이트에 반영하지 않는다. 허용한 항목의 재로딩 안내는 다음 문서가 커밋될 때까지 유지된다.
       - `load_uri`로 앞 로드를 취소하면 앞 로드의 `load-failed`("Load request cancelled")와 `FINISHED`가 새 로드의 navigation 결정과 `STARTED`보다 먼저 온다. 이 두 신호는 앞 로드의 늦은 종료가 되어 chrome은 Loading에 머문다. 판정 전에는 새 `STARTED`가 올 때까지 Failed였다(측정: FIFO `file://` 로드를 걸어 둔 채 다른 파일로 바꾸기, 판정 전 3회·판정 후 4회, WebKitGTK 2.50.4). 없는 파일처럼 현재 로드가 실패하면 Failed가 되고, 뒤따르는 `FINISHED`가 Done으로 덮지 않는다(측정 1회).
       - 앞 로드가 끝나기 전에 요청한 로드가 `STARTED` 없이 실패하면 그 실패도 앞 로드의 것으로 보아 Loading에 남는다. 측정한 순서에서는 앞 로드의 종료가 먼저 와서 생기지 않았다.
 

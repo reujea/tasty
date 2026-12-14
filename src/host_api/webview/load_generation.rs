@@ -54,7 +54,7 @@ impl SignalOrderLoads {
         self.next
     }
 
-    /// `load_url`·`load_html`. 시작 신호 전부터 이 로드가 현재 로드다.
+    /// `load_url`·`load_html`·허용 직후 재로드. 시작 신호 전부터 이 로드가 현재 로드다.
     pub(super) fn requested(&mut self) {
         self.current = Some(self.fresh());
         self.requested = true;
@@ -269,6 +269,56 @@ mod tests {
         assert_eq!(loads.finished(), None);
         loads.started();
         assert_eq!(loads.finished(), Some(NavState::Done));
+    }
+
+    #[test]
+    fn cancelled_load_does_not_clear_either_allow_reload_before_commit() {
+        use tasty_html_script::{BannerPhase, HtmlScriptState};
+        let url = "http://example.test/slow";
+        let mut gate = HtmlScriptState::new(true);
+        let mut loads = SignalOrderLoads::default();
+        gate.on_user_load_requested();
+        loads.started();
+        gate.on_load_started();
+        gate.on_main_response(url, None);
+        gate.on_committed(Some(url));
+        gate.update_banner();
+        for remote in [true, false] {
+            if remote {
+                gate.allow_remote_current().unwrap();
+            } else {
+                gate.allow_current().unwrap();
+            }
+            assert!(gate.take_reload_request());
+            loads.requested();
+            if loads.failed().is_some() {
+                gate.on_load_failed();
+            }
+            if loads.finished().is_some() {
+                gate.on_load_finished();
+            }
+            loads.started();
+            gate.on_load_started();
+            gate.update_banner();
+            let phases = (gate.remote_banner_phase(), gate.banner_phase());
+            use BannerPhase::{Hidden, Reloading};
+            assert_eq!(
+                phases,
+                if remote {
+                    (Reloading, Hidden)
+                } else {
+                    (Hidden, Reloading)
+                }
+            );
+            gate.on_main_response(url, None);
+            gate.on_committed(Some(url));
+            gate.update_banner();
+            assert_ne!(gate.remote_banner_phase(), Reloading);
+            assert_ne!(gate.banner_phase(), Reloading);
+        }
+        assert_eq!(loads.finished(), Some(NavState::Done));
+        gate.on_load_finished();
+        assert!(!gate.loading_before_commit());
     }
 
     #[test]

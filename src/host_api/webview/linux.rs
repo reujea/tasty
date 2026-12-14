@@ -348,12 +348,13 @@ impl PlatformWebView {
                     gate_step(wv, &gate, &remote, |g| Some(g.committed(uri.as_deref())));
                 }
                 LoadEvent::Finished => {
-                    let state = loads.borrow_mut().finished();
-                    // 앞 로드의 늦은 종료는 새 로드의 top-level 허용을 닫지 않는다.
-                    if state.is_some() {
-                        remote.end_top_level();
+                    // A cancelled load can finish before the replacement emits STARTED.
+                    // Neither its chrome nor its script gate belongs to the new request.
+                    if loads.borrow_mut().finished().is_none() {
+                        return;
                     }
-                    if state.is_some() && nav.get() != NavState::Failed {
+                    remote.end_top_level();
+                    if nav.get() != NavState::Failed {
                         tracing::debug!("WebView surface {surface_id}: load finished");
                         nav.set(NavState::Done);
                     }
@@ -428,9 +429,10 @@ impl PlatformWebView {
                     "WebView surface {surface_id}: WebKitGTK load-failed \
                      uri={failing_uri} err={error}"
                 );
-                if let Some(state) = loads.borrow().failed() {
-                    nav.set(state);
-                }
+                let Some(state) = loads.borrow().failed() else {
+                    return true;
+                };
+                nav.set(state);
                 if let Some(gate) = gate.borrow().as_ref() {
                     gate.failed();
                 }
@@ -949,11 +951,13 @@ impl PlatformWebView {
             match document.session().bodies.replay_once(body.head().id) {
                 Ok(()) => {
                     self.edit_guard.bump();
+                    self.loads.borrow_mut().requested();
                     self.webview.reload_bypass_cache();
                 }
                 Err(error) => tracing::warn!(?error, "native HTTP script response replay refused"),
             }
         } else {
+            self.loads.borrow_mut().requested();
             self.reload();
         }
     }
