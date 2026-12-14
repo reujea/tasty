@@ -36,7 +36,7 @@
 
 ### Removed
 
-- **(BREAK) 내장 이슈 workflow 제거**: `tasty agent workflow-submit --conductor`, `tasty-workflow native`·`conductor` 하위 명령, runner task `workflow.review`·`workflow.integrate`, `workflow-pool.json`의 `integration` 설정, 별도 CLI 계획 파일의 `merge` job을 없앴다. 구현·리뷰·병합 순서는 `workflow-submit`에 내는 정의로 직접 작성한다. `integration` 키가 남은 `workflow-pool.json`과 `merge` job이 남은 계획 파일은 읽지 못한다. `workflow.place`와 노드 배치, 별도 CLI의 `run`·`nodes`·`status`·`cancel`은 그대로다.
+- **(BREAK) 내장 이슈 workflow 제거**: `tasty agent workflow-submit --conductor`, `tasty-workflow native`·`conductor` 하위 명령, runner task `workflow.review`·`workflow.integrate`, `workflow-pool.json`의 `integration` 설정, 별도 CLI 계획 파일의 `merge` job을 없앴다. `workflow.place`의 `feedback` 인자는 `context`로 바뀌었고, 앞 task의 결과를 형식 검사 없이 agent 지시문 뒤에 데이터로 붙인다(전에는 `verdict`·`reviewed_sha`·`findings` 형식만 받았다). 구현·리뷰·병합 순서는 `workflow-submit`에 내는 정의로 직접 작성한다. `integration` 키가 남은 `workflow-pool.json`과 `merge` job이 남은 계획 파일은 읽지 못한다. `workflow.place`와 노드 배치, 별도 CLI의 `run`·`nodes`·`status`·`cancel`은 그대로다.
 
 ### Fixed
 

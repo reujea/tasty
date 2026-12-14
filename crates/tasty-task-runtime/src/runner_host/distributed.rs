@@ -102,7 +102,7 @@ impl HostExecutor {
             .to_owned();
         let attempt = dispatch_attempt(task).ok_or("placement requires a typed attempt")?;
         let ws = task.workspace_id;
-        for (param, dest) in [("source", "input"), ("feedback", "feedback")] {
+        for (param, dest) in [("source", "input"), ("context", "context")] {
             if let Some(id) = params.as_object_mut().and_then(|o| o.remove(param)) {
                 let result =
                     self.dependency_output(task, id.as_str().ok_or("invalid upstream id")?)?;
@@ -110,9 +110,9 @@ impl HostExecutor {
                     params["input"] = result;
                 } else {
                     if !params["input"].is_object() {
-                        return Err("feedback requires source".into());
+                        return Err("context requires source".into());
                     }
-                    params["input"]["feedback"] = result;
+                    params["input"]["context"] = result;
                 }
             }
         }

@@ -68,10 +68,10 @@ impl Plan {
             .map(|s| state.jobs[s].session.clone().context("session unavailable"))
             .transpose()?;
         Ok(Request::Place {
-            feedback: job
+            context: job
                 .source
                 .as_ref()
-                .and_then(|src| state.jobs[src].feedback.clone())
+                .and_then(|src| state.jobs[src].context.clone())
                 .map(Box::new),
             queue: state.jobs[&job.id].queue,
             recipe: job.recipe.clone().context("recipe")?,

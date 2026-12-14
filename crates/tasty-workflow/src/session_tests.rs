@@ -42,7 +42,7 @@ fn only_the_returned_surface_on_the_original_node_can_resume() -> Result<()> {
         cfg.prepare(
             &digest(b"fix"),
             Request::Place {
-            feedback:Some(Box::new(json!({"verdict":"revise","reviewed_sha":sha,"findings":{"codex":["missing test"]}}))),
+                context: Some(Box::new(json!({"notes":["missing test"]}))),
                 queue: false,
                 recipe: "fix".into(),
                 resources: empty(),

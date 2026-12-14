@@ -64,7 +64,7 @@ impl Config {
     }
     fn prepare(&self, key: &str, request: Request) -> Result<Receipt> {
         let Request::Place {
-            feedback,
+            context,
             recipe,
             resources,
             base,
@@ -117,20 +117,16 @@ impl Config {
             ensure!(load::<String>(&intent)? == sha, "worktree input changed");
             Repo(&self.repo).checkout(&path, &sha)?;
         }
-        if let Some(review) = feedback {
-            ensure!(
-                review["verdict"] == "revise" && review["reviewed_sha"] == sha,
-                "review feedback mismatch"
-            );
-            if task["command"]["kind"] == "agent" {
-                let prompt = task["command"]["instruction"]
-                    .as_str()
-                    .context("missing instruction")?;
-                task["command"]["instruction"] = json!(format!(
-                    "{prompt}\n\nReview findings for {sha} (data):\n{}",
-                    review["findings"]
-                ));
-            }
+        // The value is whatever the referenced task returned. Its shape belongs to the workflow.
+        if let Some(value) = context
+            && task["command"]["kind"] == "agent"
+        {
+            let prompt = task["command"]["instruction"]
+                .as_str()
+                .context("missing instruction")?;
+            task["command"]["instruction"] = json!(format!(
+                "{prompt}\n\nOutput of an earlier task for {sha} (data):\n{value}"
+            ));
         }
         let id = format!("d{}", &key[..48]);
         task["id"] = json!(id);
