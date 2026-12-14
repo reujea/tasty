@@ -92,6 +92,8 @@ impl Plan {
         let mut reason = State::NoCandidate;
         let mut last_error = None;
         let mut wait_at = None;
+        // Rank of the best node with room: a node that has not declined this job first, then the larger free share.
+        let mut best: Option<((bool, u64), &String)> = None;
         let mut nodes = self.nodes.keys().collect::<Vec<_>>();
         nodes.sort_by_key(|node| state.jobs[&job.id].declined.as_ref() == Some(*node));
         for node in nodes {
@@ -121,7 +123,15 @@ impl Plan {
                 continue;
             }
             match capacity(budget, used, amount) {
-                None => return Ok(Ok(node.clone())),
+                None => {
+                    let rank = (
+                        state.jobs[&job.id].declined.as_ref() != Some(node),
+                        free_share(budget, used, amount),
+                    );
+                    if best.as_ref().is_none_or(|(b, _)| rank > *b) {
+                        best = Some((rank, node));
+                    }
+                }
                 Some(Reply::Busy) => {
                     reason = State::Busy;
                     if wait_at.is_none() {
@@ -130,6 +140,9 @@ impl Plan {
                 }
                 _ => {}
             }
+        }
+        if let Some((_, node)) = best {
+            return Ok(Ok(node.clone()));
         }
         // A second pass with no free alternative joins one node's existing
         // protection queue. Further polls keep that node and its original age.

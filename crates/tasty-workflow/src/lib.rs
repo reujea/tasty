@@ -294,6 +294,25 @@ fn capacity(budget: Budget, used: Amount, amount: Amount) -> Option<Reply> {
     remaining.exceeded_by(amount).then_some(Reply::Busy)
 }
 
+/// The smallest share of any budgeted resource left after `amount`, in millionths.
+/// A node without a budget for either resource counts as fully free.
+fn free_share(budget: Budget, used: Amount, amount: Amount) -> u64 {
+    let left = |total: Option<u32>, used: u32, want: u32| {
+        total.filter(|t| *t > 0).map(|t| {
+            let rest = u64::from(t).saturating_sub(u64::from(used) + u64::from(want));
+            rest * 1_000_000 / u64::from(t)
+        })
+    };
+    [
+        left(budget.cpu_millis, used.cpu_millis, amount.cpu_millis),
+        left(budget.memory_mib, used.memory_mib, amount.memory_mib),
+    ]
+    .into_iter()
+    .flatten()
+    .min()
+    .unwrap_or(1_000_000)
+}
+
 pub use manager::{run, status};
 pub fn nodes(path: &Path, output: impl std::io::Write) -> Result<()> {
     manager::nodes(load(path)?, output)

@@ -295,3 +295,27 @@ fn pool_updates_refresh_unassigned_attempts_but_never_replace_an_uncertain_devic
     assert!(advance(&plan, None, false).is_err());
     Ok(())
 }
+
+#[test]
+fn the_node_with_the_largest_free_share_wins() {
+    let budget = |cpu, mem| Budget {
+        cpu_millis: Some(cpu),
+        memory_mib: Some(mem),
+    };
+    let used = |cpu, mem| Amount {
+        cpu_millis: cpu,
+        memory_mib: mem,
+    };
+    let want = used(1000, 1024);
+    // 16 cores with 12 in use leaves less than 8 cores with 2 in use.
+    assert!(
+        free_share(budget(16000, 65536), used(12000, 0), want)
+            < free_share(budget(8000, 65536), used(2000, 0), want)
+    );
+    // The scarcer resource decides.
+    assert!(
+        free_share(budget(16000, 4096), used(0, 2048), want)
+            < free_share(budget(8000, 65536), used(0, 0), want)
+    );
+    assert_eq!(free_share(Budget::default(), used(0, 0), want), 1_000_000);
+}
