@@ -52,6 +52,7 @@ fn only_an_open_popup_of_an_opted_in_plugin_gets_an_edit_request() {
 fn ask(instance: u64) -> PluginEditAsk {
     PluginEditAsk {
         target: PluginCopyTarget::Popup(instance),
+        relay: None,
         plugin_id: None,
         edit: EditKey::Paste,
         text: Some("/tmp/a.md".into()),
@@ -133,6 +134,7 @@ fn a_keyless_edit_holds_no_key_and_replays_nothing() {
 fn surface_ask(plugin_id: Option<&str>) -> PluginEditAsk {
     PluginEditAsk {
         target: PluginCopyTarget::Surface(5),
+        relay: None,
         plugin_id: plugin_id.map(str::to_string),
         edit: EditKey::Cut,
         text: None,
@@ -461,4 +463,50 @@ fn window_input_interrupts_awaits_and_the_app_applies_them_in_order() {
         )),
         "재생이 만든 새 기다림을 다시 끝내지 않는다"
     );
+}
+
+#[test]
+fn mirror_reply_is_bound_to_one_request_and_one_surface_lifetime() {
+    use crate::plugin::manager::PluginEditResult;
+    use crate::remote::mesh_frames::AttachMeshFrameStore;
+    let mut mgr = mgr();
+    let mut frames = AttachMeshFrameStore::default();
+    frames.set_edit_support(5, true);
+    let slot = frames.edits[&5].clone();
+    let mut input = surface_ask(None);
+    input.relay = Some(slot.clone());
+    let request = edit_request(&mut mgr, &input).unwrap();
+    let id = request.edit_id;
+    slot.receive(id + 1, Some(true), 0, true, Some("wrong".into()));
+    assert!(slot.take().is_none());
+    slot.receive(id, Some(true), 0, false, Some("한".into()));
+    assert!(slot.take().is_none());
+    slot.receive(id, Some(true), 1, true, Some("글".into()));
+    let result = slot.take().unwrap();
+    assert_eq!(result.result, PluginEditResult::Acted);
+    assert_eq!(result.copied.as_deref(), Some("한글"));
+    slot.receive(id, Some(true), 1, true, Some("duplicate".into()));
+    assert!(slot.take().is_none());
+    frames.remove(5);
+    frames.set_edit_support(5, true);
+    let next = &frames.edits[&5];
+    next.receive(id, Some(false), 0, true, None);
+    assert!(next.take().is_none());
+    let new_id = next.begin(&mut mgr, 5, EditKey::Copy).edit_id;
+    next.receive(new_id, Some(false), 0, true, None);
+    assert_eq!(next.take().unwrap().result, PluginEditResult::NotActed);
+}
+
+#[test]
+fn missing_copy_chunk_or_unsolicited_paste_text_never_reaches_the_clipboard() {
+    use crate::remote::mesh_frames::edits::ClientEdits;
+    let slot = ClientEdits::default();
+    let mut mgr = mgr();
+    let id = slot.begin(&mut mgr, 1, EditKey::Copy).edit_id;
+    slot.receive(id, Some(true), 0, false, Some("a".into()));
+    slot.receive(id, Some(true), 2, true, Some("b".into()));
+    assert!(slot.take().is_none());
+    let id = slot.begin(&mut mgr, 1, EditKey::Paste).edit_id;
+    slot.receive(id, Some(true), 0, true, Some("x".into()));
+    assert!(slot.take().is_none());
 }

@@ -11,6 +11,27 @@ struct Cursor {
     rect: [f32; 4],
 }
 impl Pending {
+    pub(super) fn accept(&mut self, msg: &tasty_ipc::stream::StreamControl) -> bool {
+        if let tasty_ipc::stream::StreamControl::MeshImeCursor {
+            surface_id,
+            frame_id,
+            generation,
+            frame_seq,
+            cursor_rect,
+        } = msg
+        {
+            self.set(
+                *surface_id,
+                *frame_id,
+                *generation,
+                *frame_seq,
+                *cursor_rect,
+            );
+            true
+        } else {
+            false
+        }
+    }
     pub(super) fn set(
         &mut self,
         surface: u32,

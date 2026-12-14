@@ -560,27 +560,13 @@ egui-mesh surface(번들 image 와 커스텀 plugin 의 egui-mesh kind — 서�
   그 surface 의 미러를 dirty 로 표시해(`MeshMirrorRegistry::mark_invalidated`) 같은 호출에서
   context 가 나간다(대기 입력이 없으면 빈 입력, 있으면 그 입력과 함께. [egui-mesh-channel.md](egui-mesh-channel.md#plugin-self-repaint-out-of-band-상태-변경)).
   client reader 스레드는 `tasty_ipc::mesh_stream::MeshFrameAssembler` 로 청크를 재조립해
-  `MirrorEvent::Mesh(remote_surface_id, generation, frame_seq, full_textures, bytes)` 를
+  `MirrorEvent::Mesh(remote_surface_id, generation, frame_seq, full_textures, bytes, cursor)` 를
   메인 스레드 버퍼에 쌓고, `AttachMeshFrameStore::update`(`src/remote/mesh_frames.rs`)에
   저장된 것을 GPU 렌더 경로(`render_attach_mesh_surfaces`, `src/gfx/gpu/egui_mesh_prepare.rs`)
   가 소비해 화면에 그린다.
-- **frame 소비·forward (gui-as-server, 살아있는 window)**: gui 인스턴스가 attach 서버이고
-  그 mesh surface 가 실제로 window 를 가진 경우는 `MainView::forward_mesh_to_attach_subscribers`
-  (`src/view/main/egui_mesh.rs`, 매 redraw 마다 `forward_egui_mesh_context` 직후 호출)가
-  대칭 역할을 한다. 다만 로컬 창의 `forward_egui_mesh_context` 가 화면에 보이는 mesh surface
-  의 `set_context` 를 이미 매 프레임 권위 있게 구동하므로, 이 훅은 위 `forward_mesh_frames_for_engine`
-  전체가 아니라 그 꼬리 로직(`plugin_bridge::mesh_forward::relay_mesh_frame_if_new`)만
-  재사용해 별도 `set_context` 를 보내지 않고 **이미 만들어진 `EguiMeshFrame` 바이트를 읽어
-  relay** 만 한다(로컬 authoritative loop 와 경합 회피 — mesh_mirror ctx 의 width_px/height_px
-  는 attach client 가 요청한 값이라 로컬 렌더 해상도와 다를 수 있다). 예외는 attach 구독
-  대상이 로컬 어디에서도 렌더되지 않는 surface(다른 탭/워크스페이스에 있어 로컬 target
-  목록에 전혀 없음)인 경우뿐 — 이땐 plugin 이 그 surface_id 자체를 모르므로 경합 없이 이
-  훅이 최소 `surface.create` + `set_context` bootstrap 을 1회 대신 보낸다(`find_egui_mesh_surface`
-  로 메타데이터 조회). 이미 렌더 중인 surface 에 새 구독이 들어와 전체 텍스처가 필요하면
-  (신규 구독/명시 재전송), 직접 보내지 않고 로컬 `MeshForwardState::pending_full` 메커니즘에
-  위임해 다음 tick 의 authoritative loop 가 `need_full_textures` 를 실어 보내게 한다 —
-  그동안(next tick 까지) 이 훅은 캐시된(델타뿐일 수 있는) frame 을 새 구독자에 흘리지 않고
-  건너뛴다.
+- **창이 있는 서버**의 `relay_subscribed_mesh`는 최초 렌더 또는 대기 입력이 있을 때 플러그인에 컨텍스트를 보내고, 평소에는 로컬에서 그린 프레임을 전달한다. 전체 텍스처가 필요한데 입력이 없으면 창의 다음 렌더에 요청한다.
+- **편집 결과**는 descriptor의 `mesh_edit_relay`, 클라이언트의 `MeshContext.mesh_edit_relay`, 서버의 surface별 `MeshEditSupport`로 협상한다. 플러그인이 지원하지 않으면 원래 키가 전달된다. 서버는 요청 번호를 발급하고 점유·연결·활성화 세대에 묶인 구독에 원래 번호를 보관한다. 각 pump에서 로컬 편집 보류를 처리하기 전에 구독을 확인하고 `MeshEditOutcome`을 보낸다. 새 화면을 기다리지 않는다.
+- 복사 텍스트는 UTF-8 경계로 96 KiB씩 분리한다. 클라이언트는 8 MiB 이하의 연속된 조각만 합친다. 요청한 창이 키를 잃거나 세션이 종료되면 폐기한다. 1초 안에 실행하지 않았다는 회신을 받은 경우에만 원래 키를 한 번 더 처리한다. 유실·시간 초과·상태 불명은 재생하지 않는다.
 - **`MeshFullResendRequest` 복구**: 텍스처 델타 체인이 깨졌다고 판단되면(로컬 `EguiMeshRenderTarget` 의 generation 검증 실패 등) client 가 `attach_mesh_full_requests`(`GpuState`)에 surface_id 를 쌓고, `App::dispatch_pending_mesh_full_resend_forwards`가 `MeshFullResendRequest{surface_id}` 를 서버로 forward 한다. 서버는 이를 받으면 `MeshMirrorRegistry::request_full_resend` 로 해당 surface 의 다음 프레임을 풀 텍스처 포함(full_textures=true)으로 강제한다. 서버는 표시만 세우므로 같은 요청을 여러 번 받아도 풀 프레임은 한 번 나가고, 재요청은 진행 중인 요청을 취소하지 않는다. 그래서 client 는 단절을 발견하면 바로 한 번 보내고, 풀 프레임을 받지 못한 동안에는 0.5초에서 시작해 두 배씩, 최대 5초 간격으로만 다시 보낸다(`src/gfx/gpu/egui_mesh_prepare/full_request.rs`). 간격이 차지 않은 동안에는 요청도 redraw 표시도 만들지 않고 그 시각에 다시 그리도록 예약한다. 매 프레임 다시 보내면 바쁜 서버에 요청이 쌓여 서버 회차를 잡아먹고, client 도 응답을 기다리며 계속 다시 그린다. 풀 프레임을 받으면 간격은 처음으로 돌아간다. 로컬 plugin 경로는 응답이 latest-wins 버퍼에서 덮일 수 있어 지금처럼 매 tick 다시 요청한다([egui-mesh-channel](egui-mesh-channel.md)).
 - **`MeshError` — 명시적 단발 실패**: 구독 안 된 surface 로의 `MeshInput`(홀더 불일치 포함, `EngineMut::apply_attached_mesh_input` 의 holder 검증) 등은 조용히 drop 하지 않고 `MeshError{surface_id, reason}` 를 1회 회신한다(설계 결정: 조용한 drop 보다 명시적 실패가 디버깅에 유리). client 측 소비는 현재 로그 레벨 처리만(재시도/toast 없음) — 세션이 정상이면 애초에 발생하지 않는 방어적 경로.
 - **View/App 실행 경계를 건너는 forward 요청**: `MainView`는 `EngineRead`로 표시 값을 읽고 입력·geometry를 모은 뒤 원 `SurfaceBinding`을 담은 프레임 효과 `InputEffect::RemoteMesh`/`DrawEffect::RemoteMeshFull`을 큐에 넣는다. App의 프레임 효과 적용이 binding을 확인해 `RemoteState.pending_mesh_*`를 갱신한다. View가 실행 큐나 socket writer를 직접 빌리지 않는다. 이후 `App::about_to_wait`의 `dispatch_pending_mesh_*_forwards`가 owning 세션의 remote ID로 치환해 전송한다. resize도 App의 `resize_terminals` 실행에서 forward 큐에 넣고 같은 세션 경계를 따른다.

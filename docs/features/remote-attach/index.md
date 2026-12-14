@@ -8,6 +8,10 @@
 - **코드**: `src/core/attach.rs`(`OccupancyRegistry`), `src/remote/server.rs`, `src/app/auto_attach.rs`, `src/adapters/ipc/handler/attach.rs`, `src/app/ipc/app_methods.rs`(`remote.workspaces`/`remote.attach`), `crates/tasty-remote/src/browse.rs`(브라우징 코어), CLI `crates/tasty-cli/src/commands/remote.rs`(clap 선언) · `crates/tasty-cli/src/local/{attach,remote_check,remote_workspaces}.rs`(실행)
 - **화면**: [아래 절](#화면)
 
+## 원격 플러그인 편집
+
+양쪽 Tasty와 원격 플러그인이 지원하면 mesh 화면의 복사·잘라내기·텍스트 붙여넣기 단축키는 클라이언트의 클립보드를 사용한다. 복사 결과는 요청한 창의 같은 화면에만 표시한다. 한 번에 8 MiB까지 전달하고 조각이 빠졌거나 연결이 바뀌면 클립보드를 덮어쓰지 않는다. 한글 입력 후보창은 받은 프레임의 커서를 따라간다.
+
 ## 목적
 
 다른 호스트(또는 동일 머신의 다른 인스턴스)의 surface/workspace 를 **점유(occupy)** 해 mirror 로 보고 조작하는 기능. tasty 는 자체 원격 프로토콜·암호화를 만들지 않고 **SSH 에 위임**한다 — "그 호스트에 SSH 로 들어올 수 있는 사람 = attach 자격"(tmux 모델). 원격 접속 사용자가 tasty 화면을 mirror 로 보고 조작하는 경로이며(SSH 셸·터널로 CLI·IPC 를 쓰는 것은 에이전트와 같은 조건이다), [actors](../../concepts/actors.md) 의 **점유 모델**이 실제로 구현되는 지점이다.

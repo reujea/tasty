@@ -13,6 +13,25 @@ use tasty_remote::client_session::{MirrorEvent, OutFrame, SharedFrameSender};
 /// 제어 프레임을 mirror 이벤트로 변환한다. 어느 파서에서도 인식하지 못하면 무시한다.
 pub(super) fn mirror_event_from_control(payload: &[u8]) -> Option<MirrorEvent> {
     match serde_json::from_slice::<StreamControl>(payload) {
+        Ok(StreamControl::MeshEditSupport {
+            surface_id,
+            enabled,
+        }) => Some(MirrorEvent::MeshEditSupport(surface_id, enabled)),
+        Ok(StreamControl::MeshEditOutcome {
+            surface_id,
+            edit_id,
+            acted,
+            index,
+            last,
+            copied,
+        }) => Some(MirrorEvent::MeshEditOutcome {
+            surface_id,
+            edit_id,
+            acted,
+            index,
+            last,
+            copied,
+        }),
         Ok(StreamControl::Resize {
             surface_id,
             cols,

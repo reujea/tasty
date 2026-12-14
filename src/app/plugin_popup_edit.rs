@@ -147,6 +147,9 @@ fn popup_edit_plan(mgr: Option<&mut PluginManager>, ask: PluginEditAsk) -> Popup
 /// `ask` 대상의 플러그인에 보낼 편집 요청. 팝업은 열린 팝업에서 플러그인을 찾고, surface 는 view 가 키 시점에
 /// 읽은 플러그인이다. 팝업이 닫혔거나 그 플러그인이 회신을 약속하지 않았으면 `None`이고 원래 키를 넘긴다.
 fn edit_request(mgr: &mut PluginManager, ask: &PluginEditAsk) -> Option<PluginEditRequest> {
+    if let (Some(relay), PluginCopyTarget::Surface(sid)) = (&ask.relay, ask.target) {
+        return Some(relay.begin(mgr, sid, ask.edit));
+    }
     let plugin_id = match ask.target {
         PluginCopyTarget::Popup(instance) => mgr
             .popup_instances()

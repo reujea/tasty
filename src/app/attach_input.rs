@@ -12,8 +12,14 @@ impl App {
             match event {
                 InputEvent::Data(bytes) => self.apply_input_frames_batch([(client, bytes)]),
                 InputEvent::Mesh { surface_id, input } => {
-                    if !self.any_engine(|engine| {
-                        engine.apply_attached_mesh_input(surface_id, client, input.clone())
+                    let manager = &mut self.plugin_manager;
+                    if !self.engines.all_sessions_mut().any(|engine| {
+                        engine.borrow_mut().apply_attached_mesh_input(
+                            surface_id,
+                            client,
+                            input.clone(),
+                            manager.as_mut(),
+                        )
                     }) {
                         super::event_handler::reply_mesh_error(
                             hub,
@@ -34,6 +40,7 @@ impl App {
                             context.theme.clone(),
                             context.focused,
                             context.ime_cursor,
+                            context.mesh_edit_relay,
                         )
                     }) {
                         super::event_handler::reply_mesh_error(

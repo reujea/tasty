@@ -509,6 +509,10 @@ fn begin_resync(sess: &mut AttachClientSession, host: &mut MirrorHost<'_, '_>, f
             // 늦은 응답을 버린다.
             t.break_stream();
         }
+        host.engine
+            .remote
+            .attach_mesh_frames
+            .set_edit_support(local, false);
         host.break_copies(local);
     }
     if let Some(total) = sess.state.resync_pending.as_mut() {

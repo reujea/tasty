@@ -420,6 +420,19 @@ impl App {
             .as_mut()
             .map(|mgr| mgr.take_edit_outcomes())
             .unwrap_or_default();
+        for session in self.engines.all_sessions_mut() {
+            crate::remote::mesh_mirror::route_edit_outcomes(
+                &mut session.borrow_mut(),
+                &mut outcomes,
+            );
+        }
+        for session in self.engines.all_sessions() {
+            for slot in session.remote.attach_mesh_frames.edits.values() {
+                if let Some(outcome) = slot.take() {
+                    outcomes.push(outcome);
+                }
+            }
+        }
         let arrivals = self.take_plugin_paste_arrivals();
         let views = &self.view.views;
         let engines = &self.engines;

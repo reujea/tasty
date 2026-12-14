@@ -313,6 +313,9 @@ pub(super) fn apply_one_mirror_event(
                 push_markdown_changed(plugin_manager, local);
             }
         }
+        event @ (MirrorEvent::MeshEditSupport(..) | MirrorEvent::MeshEditOutcome { .. }) => {
+            apply_edit(sess, host, event)
+        }
         MirrorEvent::Mesh(remote_id, generation, frame_seq, full, bytes, cursor) => {
             if let Some(&local) = sess.state.remote_to_local.get(&remote_id) {
                 host.engine
@@ -332,5 +335,41 @@ impl MirrorHost<'_, '_> {
             && self.state.window_drawn
             && !self.state.fullscreen_stage_active()
             && self.state.draws_surface(self.engine.core, local)
+    }
+}
+
+fn apply_edit(sess: &AttachClientSession, host: &mut MirrorHost<'_, '_>, event: MirrorEvent) {
+    if !sess.transport.mesh_edit_relay
+        || !sess.transport.frame_tx.epoch().is_active()
+        || sess.state.resync_pending.is_some()
+    {
+        return;
+    }
+    match event {
+        MirrorEvent::MeshEditSupport(remote, enabled) => {
+            if let Some(&local) = sess.state.remote_to_local.get(&remote) {
+                host.engine
+                    .remote
+                    .attach_mesh_frames
+                    .set_edit_support(local, enabled);
+            }
+        }
+        MirrorEvent::MeshEditOutcome {
+            surface_id,
+            edit_id,
+            acted,
+            index,
+            last,
+            copied,
+        } => {
+            if let Some(&local) = sess.state.remote_to_local.get(&surface_id)
+                && host.draws_mirror(local)
+                && let Some(slot) = host.engine.remote.attach_mesh_frames.edits.get(&local)
+            {
+                slot.receive(edit_id, acted, index, last, copied);
+                (host.engine.runtime.waker)();
+            }
+        }
+        _ => unreachable!("only mesh edit messages"),
     }
 }

@@ -1,6 +1,8 @@
 //! 클라이언트가 조립한 mesh frame을 로컬 surface ID별로 보관한다.
 //! SharedBuffer footer는 포함하지 않는다. update는 generation·frame_seq를 비교하지 않고 받은 값으로 덮어쓴다.
 
+#[cfg(feature = "gui")]
+pub(crate) mod edits;
 use std::{collections::HashMap, sync::Arc};
 
 #[derive(Debug)]
@@ -23,6 +25,8 @@ pub(crate) struct MeshSurfaceFrame {
 #[derive(Debug, Default)]
 pub(crate) struct AttachMeshFrameStore {
     frames: HashMap<u32, Arc<AttachMeshFrame>>,
+    #[cfg(feature = "gui")]
+    pub(crate) edits: HashMap<u32, Arc<edits::ClientEdits>>,
 }
 
 impl AttachMeshFrameStore {
@@ -59,7 +63,17 @@ impl AttachMeshFrameStore {
         }
     }
 
+    #[cfg(feature = "gui")]
+    pub(crate) fn set_edit_support(&mut self, sid: u32, enabled: bool) {
+        if enabled {
+            self.edits.entry(sid).or_default();
+        } else {
+            self.edits.remove(&sid);
+        }
+    }
     pub(crate) fn remove(&mut self, surface_id: u32) {
+        #[cfg(feature = "gui")]
+        self.edits.remove(&surface_id);
         self.frames.remove(&surface_id);
     }
 }

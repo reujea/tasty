@@ -141,6 +141,17 @@ impl PluginManager {
         Some(request)
     }
 
+    /// 원격 편집도 같은 창의 보류 번호 공간을 쓴다. 로컬 플러그인 회신 명부에는 넣지 않는다.
+    pub fn begin_mirror_edit(&mut self, surface: u32, run: Weak<()>) -> PluginEditRequest {
+        self.edit_outcomes.last_id += 1;
+        PluginEditRequest {
+            edit_id: self.edit_outcomes.last_id,
+            plugin_id: String::new(),
+            target: PluginCopyTarget::Surface(surface),
+            run,
+        }
+    }
+
     /// 보내지 못했거나 더 기다리지 않는 요청을 지운다. 그 뒤 오는 회신은 버린다.
     pub fn cancel_edit_request(&mut self, edit_id: u64) {
         self.edit_outcomes.pending.remove(&edit_id);

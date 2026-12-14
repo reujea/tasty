@@ -100,7 +100,9 @@ pub(crate) fn pump_plugins(app: &mut App, state: &mut RequestContext, engine: &m
         drop(mgr.take_invalidated_banners());
         // 복사 결과를 쓸 GUI 클립보드가 없다. 버려서 쌓이지 않게 한다.
         drop(mgr.take_copied_texts());
-        distribute_headless_edit_outcomes(mgr.take_edit_outcomes());
+        let mut replies = mgr.take_edit_outcomes();
+        crate::remote::mesh_mirror::route_edit_outcomes(engine, &mut replies);
+        distribute_headless_edit_outcomes(replies);
         crate::app::plugin_failure_notice::report_plugin_failures(mgr, engine);
         (hello_pairs, mgr.take_invalidated_surfaces())
     };

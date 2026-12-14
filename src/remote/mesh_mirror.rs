@@ -1,6 +1,8 @@
 //! 서버의 mesh 구독 상태. 실제 plugin context 전송과 frame 중계는 PluginManager를 가진 계층이 맡는다.
 //! GUI·헤드리스가 같은 상태를 갱신하며 각 전송 루프가 변경 표시와 입력을 소비한다.
 
+mod edits;
+pub(crate) use edits::route_edit_outcomes;
 use std::collections::HashMap;
 
 use crate::core::attach::AttachClientId;
@@ -18,6 +20,7 @@ pub(crate) struct MeshMirrorContext {
     pub(crate) theme: Option<ThemeWire>,
     pub(crate) focused: bool,
     pub(crate) ime_cursor: bool,
+    edits: edits::ServerEdits,
     /// 바뀐 context나 입력만 보내도록 전송 루프가 소비하는 표시.
     pub(crate) dirty: bool,
     /// 신규 구독이나 재전송 요청에서 전체 texture를 요구한다.
@@ -98,6 +101,7 @@ impl MeshMirrorRegistry {
                         theme,
                         focused,
                         ime_cursor: false,
+                        edits: Default::default(),
                         dirty: true,
                         // 새 구독은 이전 texture delta를 못 받았으므로 전체 texture가 필요하다.
                         need_full_textures: true,
@@ -112,9 +116,10 @@ impl MeshMirrorRegistry {
         }
     }
 
-    pub(crate) fn set_ime_cursor(&mut self, surface_id: u32, enabled: bool) {
+    pub(crate) fn set_features(&mut self, surface_id: u32, enabled: bool, relay: bool) {
         if let Some(c) = self.contexts.get_mut(&surface_id) {
             c.ime_cursor = enabled;
+            c.edits.enabled = relay;
         }
     }
     pub(crate) fn get(&self, surface_id: u32) -> Option<&MeshMirrorContext> {

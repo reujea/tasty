@@ -210,6 +210,13 @@ impl MainView {
         target: crate::plugin::manager::PluginCopyTarget,
         wire: RawInputEventWire,
     ) {
+        if let crate::plugin::manager::PluginCopyTarget::Surface(sid) = target
+            && let Some(remote) = self.attach_mesh_input.get_mut(&sid)
+        {
+            remote.push_event(wire);
+            self.mark_dirty();
+            return;
+        }
         queue_edit_request(
             &mut self.state.plugin_popup_edit_requests,
             &mut self.egui_mesh,

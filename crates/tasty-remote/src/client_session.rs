@@ -82,6 +82,15 @@ pub enum MirrorEvent {
         volume: Option<u64>,
     },
     /// 재조립된 mesh frame. bytes는 서버가 footer를 제거한 payload다.
+    MeshEditSupport(u32, bool),
+    MeshEditOutcome {
+        surface_id: u32,
+        edit_id: u64,
+        acted: Option<bool>,
+        index: u32,
+        last: bool,
+        copied: Option<String>,
+    },
     Mesh(u32, u64, u64, bool, Vec<u8>, Option<[f32; 4]>),
     /// git_query_result의 kind별 JSON은 호스트가 해석하지 않고 플러그인으로 전달한다.
     GitQueryResult {
@@ -396,6 +405,7 @@ pub struct ClientTransport {
     /// 서버가 생성 요청의 cwd 상속 원본(`inherit_cwd`)을 따른다. 구 서버는 필드를 무시하므로 "상속 안 함"이
     /// 지켜지지 않는다. client 는 이 값과 관계없이 원본을 싣는다.
     pub inherit_cwd: bool,
+    pub mesh_edit_relay: bool,
     /// 서버가 터미널 유래 알림을 직접 만들어 그 소리를 넘긴다(`NOTIFICATION_SOUND_CAPABILITY`). 참이면
     /// mirror가 같은 바이트로 만든 터미널 유래 알림은 소리 없이 기록한다.
     pub notification_sounds: bool,
@@ -648,6 +658,8 @@ impl MirrorEvent {
             })
         }
         std::mem::size_of::<Self>().saturating_add(match self {
+            Self::MeshEditSupport(..) => 0,
+            Self::MeshEditOutcome { copied, .. } => copied.as_ref().map_or(0, String::capacity),
             Self::Data(_, bytes, _) | Self::Mesh(_, _, _, _, bytes, _) => bytes.capacity(),
             Self::Cwd(_, value) | Self::Foreground(_, value) | Self::StructuralFailed(_, value) => {
                 text(value)

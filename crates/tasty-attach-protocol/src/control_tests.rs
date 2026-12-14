@@ -698,6 +698,7 @@ fn stream_control_mesh_context_roundtrip() {
 
     let msg = StreamControl::MeshContext {
         ime_cursor: true,
+        mesh_edit_relay: true,
         surface_id: 5,
         width_px: 800,
         height_px: 600,
@@ -716,6 +717,7 @@ fn stream_control_mesh_context_roundtrip() {
 
     let no_theme = StreamControl::MeshContext {
         ime_cursor: true,
+        mesh_edit_relay: true,
         surface_id: 6,
         width_px: 100,
         height_px: 100,
@@ -778,6 +780,7 @@ fn stream_control_mesh_error_roundtrip() {
 fn mesh_events_are_distinct_from_each_other_and_existing_events() {
     let ctx = serde_json::to_string(&StreamControl::MeshContext {
         ime_cursor: true,
+        mesh_edit_relay: true,
         surface_id: 1,
         width_px: 1,
         height_px: 1,

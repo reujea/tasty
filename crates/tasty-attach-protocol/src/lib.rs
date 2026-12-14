@@ -382,6 +382,9 @@ pub enum StreamControl {
         /// Client accepts a frame-bound caret in surface-local logical points.
         #[serde(default)]
         ime_cursor: bool,
+        /// Only clients declaring support receive edit replies.
+        #[serde(default)]
+        mesh_edit_relay: bool,
         /// Whether the local mirror pane currently has keyboard focus.
         #[serde(default)]
         focused: bool,
@@ -396,6 +399,17 @@ pub enum StreamControl {
     /// 서버는 다음 set_context에 need_full_textures를 켠다. 별도 ack 대신
     /// 해당 surface의 full_textures=true인 MeshData가 도착했는지 확인한다.
     MeshFullResendRequest { surface_id: u32 },
+    /// The server and current plugin accept surface edit requests.
+    MeshEditSupport { surface_id: u32, enabled: bool },
+    /// UTF-8 chunks. Only an explicit negative result permits replay.
+    MeshEditOutcome {
+        surface_id: u32,
+        edit_id: u64,
+        acted: Option<bool>,
+        index: u32,
+        last: bool,
+        copied: Option<String>,
+    },
     /// Sent immediately before the matching mesh chunks, only for interested focused clients.
     MeshImeCursor {
         surface_id: u32,

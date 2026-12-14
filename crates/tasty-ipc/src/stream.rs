@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+pub const MESH_EDIT_CAPABILITY: &str = "mesh_edit_relay";
 pub use tasty_net_frame::{
     BULK_CHUNK_HEADER_LEN, FRAME_HEADER_LEN, MAX_FRAME_LEN, ReadFailure, StreamFrame, StreamTag,
     decode_bulk_chunk, decode_mux, encode_bulk_chunk, encode_mux, read_frame, write_frame,

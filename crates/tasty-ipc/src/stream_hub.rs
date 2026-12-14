@@ -136,6 +136,7 @@ pub struct MeshInputContext {
     pub pixels_per_point: f32,
     pub theme: Option<tasty_plugin_protocol::protocol::ThemeWire>,
     pub ime_cursor: bool,
+    pub mesh_edit_relay: bool,
     pub focused: bool,
 }
 
@@ -965,6 +966,7 @@ impl StreamHub {
                                     pixels_per_point,
                                     theme,
                                     ime_cursor,
+                                    mesh_edit_relay,
                                     focused,
                                 }) => {
                                     out.input_events.push((
@@ -976,6 +978,7 @@ impl StreamHub {
                                             pixels_per_point,
                                             theme,
                                             ime_cursor,
+                                            mesh_edit_relay,
                                             focused,
                                         }),
                                     ));
@@ -2119,6 +2122,7 @@ mod tests {
         let (tx, inbound_rx) = mpsc::channel();
         let payload = serde_json::to_vec(&crate::stream::StreamControl::MeshContext {
             ime_cursor: true,
+            mesh_edit_relay: true,
             surface_id: 7,
             width_px: 800,
             height_px: 600,
@@ -2144,6 +2148,7 @@ mod tests {
                     pixels_per_point: 2.0,
                     theme: None,
                     ime_cursor: true,
+                    mesh_edit_relay: true,
                     focused: true
                 })
             )]

@@ -18,6 +18,7 @@ use crate::runtime::engine_read::EngineRead;
 pub(crate) struct PluginEditAsk {
     /// 키를 보낸 때 키를 받던 팝업 instance 나 surface. 회신과 재생은 이 대상으로 짝짓는다.
     pub(crate) target: PluginCopyTarget,
+    pub(crate) relay: Option<std::sync::Arc<crate::remote::mesh_frames::edits::ClientEdits>>,
     /// surface 대상의 플러그인. 팝업 대상은 App이 열린 팝업에서 찾는다.
     pub(crate) plugin_id: Option<String>,
     pub(crate) edit: EditKey,
@@ -124,6 +125,7 @@ impl MainView {
             self.plugin_edit_ask = Some(PluginEditAsk {
                 target: PluginCopyTarget::Popup(instance),
                 plugin_id: None,
+                relay: None,
                 edit,
                 text: clip.text().map(str::to_string),
                 original: Some(event.clone()),
@@ -206,6 +208,7 @@ mod tests {
         PluginEditAsk {
             target: PluginCopyTarget::Popup(7),
             plugin_id: None,
+            relay: None,
             edit,
             text: text.map(str::to_string),
             original: Some(WindowEvent::Focused(true)),

@@ -198,6 +198,7 @@ impl App {
             pixels_per_point: ctx.pixels_per_point,
             theme: ctx.theme,
             ime_cursor: true,
+            mesh_edit_relay: sess.transport.mesh_edit_relay,
             focused: ctx.focused,
         })
         .unwrap_or_default();

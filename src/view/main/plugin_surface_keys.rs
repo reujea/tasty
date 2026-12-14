@@ -1,7 +1,6 @@
 //! 플러그인 egui-mesh surface 가 키를 받는 동안의 편집 키(복사·잘라내기·붙여넣기) 판정. 팝업과 같이
 //! egui-winit 과 단축키 디스패치보다 먼저 한 번 한다. 회신을 약속한 플러그인의 surface 만 판정하고, 그 밖의
-//! surface 는 기존 단축키 경로(`run_copy`·`handle_paste_shortcut`)가 받는다. 원격 mirror surface 의 편집 키는 원격 결과를
-//! 받을 길이 없어 넘긴다. 계약: `docs/design/policies/key-mapping.md`의 "플러그인 입력칸" 절.
+//! surface 는 기존 단축키 경로(`run_copy`·`handle_paste_shortcut`)가 받는다. 원격 mirror는 현재 구독에서 편집 회신을 지원할 때만 요청한다. 계약: `docs/design/policies/key-mapping.md`의 "플러그인 입력칸" 절.
 
 use winit::event::{ElementState, WindowEvent};
 
@@ -25,6 +24,10 @@ pub(super) enum SurfaceEditTarget {
     },
     /// 원격 egui-mesh mirror. 편집 이벤트를 보내지 않고 원래 키를 원격 플러그인에 넘긴다.
     Mirror,
+    Relay {
+        surface: u32,
+        slot: std::sync::Arc<crate::remote::mesh_frames::edits::ClientEdits>,
+    },
 }
 
 /// 키를 받는 surface 의 편집 판정 대상. 키가 호스트 egui(팝업·모달·무대)로 가거나, 포커스 surface 가
@@ -63,7 +66,7 @@ fn surface_capability(edit: EditKey, clip: &PluginClip, format_paste: bool) -> C
 }
 
 /// surface 판정이 키에 하는 일과 남길 편집 요청. 대상이 없으면 `None`이고 다음 판정이 받는다. 뗌은 그대로
-/// 보낸다. mirror 는 넘기고, 회신을 약속한 로컬 surface 는 팝업과 같은 규칙으로 판정해 기다리는 키를 Tasty 가
+/// 보낸다. 회신을 지원하지 않는 mirror는 넘기고, 지원하는 surface는 팝업과 같은 규칙으로 판정해 기다리는 키를 Tasty 가
 /// 가져가고 원래 키를 붙잡은 요청을 남긴다. 붙여넣을 글자는 붙여넣기 바인딩일 때만 읽는다. `egui_paste`
 /// surface 는 글자가 없어도 형식 붙여넣기 요청을 남긴다. 글자를 읽는 중이면 그 기다림을 남긴다.
 pub(super) fn surface_key(
@@ -77,13 +80,14 @@ pub(super) fn surface_key(
     if !pressed {
         return Some((EguiKey::Free, None));
     }
-    let (surface, plugin_id, format_paste) = match target {
+    let (surface, plugin_id, format_paste, relay) = match target {
         SurfaceEditTarget::Mirror => return Some((mirror_key(binding), None)),
+        SurfaceEditTarget::Relay { surface, slot } => (surface, None, false, Some(slot)),
         SurfaceEditTarget::Local {
             surface,
             plugin_id,
             format_paste,
-        } => (surface, plugin_id, format_paste),
+        } => (surface, Some(plugin_id), format_paste, None),
     };
     let mut clip = PluginClip::Empty;
     let judged = verdict(binding, |edit| {
@@ -95,7 +99,8 @@ pub(super) fn surface_key(
     let (key, asked) = popup_key(judged);
     let ask = asked.map(|edit| PluginEditAsk {
         target: PluginCopyTarget::Surface(surface),
-        plugin_id: Some(plugin_id),
+        plugin_id,
+        relay,
         edit,
         text: clip.text().map(str::to_string),
         original: Some(original.clone()),
@@ -165,6 +170,7 @@ impl MainView {
                 self.plugin_edit_ask = Some(PluginEditAsk {
                     target: PluginCopyTarget::Surface(surface),
                     plugin_id: Some(plugin_id),
+                    relay: None,
                     edit,
                     text: clip.text().map(str::to_string),
                     original: None,
@@ -181,7 +187,8 @@ impl MainView {
     pub(crate) fn plugin_surface_key_target(&self, engine: &EngineRead<'_>) -> Option<u32> {
         let sid = crate::adapters::ui::input::key_nodes::edit_key_surface(&self.state, engine)?;
         // 최소화한 surface 는 키를 받지 않는다. 보류 중이던 편집도 대상을 잃는다.
-        (self.focused_egui_mesh_surface_id(engine) == Some(sid)
+        ((self.focused_egui_mesh_surface_id(engine) == Some(sid)
+            || engine.attach_mesh_frames.edits.contains_key(&sid))
             && !engine.live.display_modes.is_minimized(sid))
         .then_some(sid)
     }
@@ -221,7 +228,17 @@ impl MainView {
                 .is_some_and(|kind| kind.egui_paste);
             (sid, plugin_id.as_str(), reports, format_paste)
         });
-        surface_edit_target(overlay, local, surface.attach_mesh().is_some())
+        match surface_edit_target(overlay, local, surface.attach_mesh().is_some()) {
+            Some(SurfaceEditTarget::Mirror)
+                if let Some(slot) = engine.attach_mesh_frames.edits.get(&sid) =>
+            {
+                Some(SurfaceEditTarget::Relay {
+                    surface: sid,
+                    slot: slot.clone(),
+                })
+            }
+            other => other,
+        }
     }
 
     /// 키를 받는 surface 가 이 판정의 대상일 때의 편집 키 판정. 다른 대상이면 `None`이고 다음 판정이 받는다.

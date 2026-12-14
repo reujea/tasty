@@ -580,6 +580,16 @@ impl App {
                 std::mem::take(&mut sess.state.capture_uploads),
             )
         };
+        // 닫힌 연결의 편집 결과를 새 구독이나 보류 중인 붙여넣기로 넘기지 않는다.
+        let locals = &self.remote.sessions[idx].state.remote_to_local;
+        for session in self.engines.all_sessions_mut() {
+            for &local in locals.values() {
+                session
+                    .remote
+                    .attach_mesh_frames
+                    .set_edit_support(local, false);
+            }
+        }
         self.abandon_capture_uploads(abandoned_captures);
         // 기다리던 원문 요청을 request_id=0으로 취소하고 표시 중인 원문도 끊김 상태로 바꾼다.
         for local in markdown_locals {

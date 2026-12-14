@@ -115,6 +115,18 @@ pub(crate) fn relay_mesh_frame_if_new(
     else {
         return;
     };
+    let plugin = engine
+        .surface_object(sid)
+        .and_then(|s| {
+            s.as_any()
+                .downcast_ref::<crate::runtime::egui_mesh_surface::EguiMeshSurface>()
+        })
+        .map(|s| s.plugin_id.clone());
+    engine.remote.mesh_mirror.offer_edits(
+        sid,
+        plugin.filter(|id| mgr.supports_edit_outcome(id)),
+        stream_hub,
+    );
     let Some(frame) = mgr.egui_mesh_frame(sid) else {
         return;
     };

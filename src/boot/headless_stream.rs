@@ -98,7 +98,12 @@ fn apply_input_events(app: &mut App, engine: &mut EngineMut<'_>, outcome: &mut P
         match event {
             InputEvent::Data(bytes) => apply_input_frames(app, engine, [(client, bytes)]),
             InputEvent::Mesh { surface_id, input } => {
-                if !engine.apply_attached_mesh_input(surface_id, client, input) {
+                if !engine.apply_attached_mesh_input(
+                    surface_id,
+                    client,
+                    input,
+                    app.plugin_manager.as_mut(),
+                ) {
                     push_mesh_error(app, client, surface_id);
                 }
             }
@@ -112,6 +117,7 @@ fn apply_input_events(app: &mut App, engine: &mut EngineMut<'_>, outcome: &mut P
                     context.theme,
                     context.focused,
                     context.ime_cursor,
+                    context.mesh_edit_relay,
                 ) {
                     push_mesh_error(app, client, context.surface_id);
                 }

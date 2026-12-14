@@ -80,6 +80,7 @@ impl EngineMut<'_> {
         theme: Option<tasty_plugin_protocol::protocol::ThemeWire>,
         focused: bool,
         ime_cursor: bool,
+        mesh_edit_relay: bool,
     ) -> bool {
         let Some(grant) = self.as_ref().attached_mesh_grant(surface_id, client_id) else {
             return false;
@@ -109,7 +110,7 @@ impl EngineMut<'_> {
         );
         self.remote
             .mesh_mirror
-            .set_ime_cursor(surface_id, ime_cursor);
+            .set_features(surface_id, ime_cursor, mesh_edit_relay);
         true
     }
 
@@ -141,7 +142,8 @@ impl EngineMut<'_> {
         &mut self,
         surface_id: SurfaceId,
         client_id: AttachClientId,
-        input: tasty_plugin_protocol::protocol::RawInputWire,
+        mut input: tasty_plugin_protocol::protocol::RawInputWire,
+        mgr: Option<&mut crate::plugin::PluginManager>,
     ) -> bool {
         let Some(hub) = self.remote.notifier() else {
             return false;
@@ -157,6 +159,9 @@ impl EngineMut<'_> {
         {
             return false;
         }
+        self.remote
+            .mesh_mirror
+            .bind_edits(surface_id, mgr, &mut input.events);
         if self.remote.mesh_mirror.push_input(surface_id, input) {
             true
         } else {
@@ -1458,6 +1463,7 @@ fn descriptor_capabilities() -> Vec<&'static str> {
     // notifications, so a headless server leaves those sounds to the mirror.
     let mut capabilities = vec![
         tasty_ipc::stream::RESIZE_ACK_CAPABILITY,
+        tasty_ipc::stream::MESH_EDIT_CAPABILITY,
         tasty_ipc::stream::INPUT_ACK_CAPABILITY,
         tasty_ipc::stream::INPUT_RECEIPT_CAPABILITY,
         tasty_ipc::stream::WORKSPACE_CLOSE_CAPABILITY,
