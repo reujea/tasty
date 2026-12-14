@@ -39,7 +39,7 @@ pub(super) fn persist(
     original: &str,
     profiles: &RemoteProfiles,
 ) -> anyhow::Result<()> {
-    let mut file = Registry::open(path.to_owned())?;
+    let mut file = Registry::try_open(path.to_owned())?;
     anyhow::ensure!(
         std::fs::read_to_string(path)? == original,
         "profiles changed while loading"
@@ -107,6 +107,11 @@ name = " Mac"
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("remote-profiles.toml");
         std::fs::write(&path, raw).unwrap();
+        {
+            let _busy = tasty_utils::file_replace::lock(&path).unwrap();
+            assert!(persist(&path, raw, &profiles).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+        }
         persist(&path, raw, &profiles).unwrap();
         let saved = std::fs::read_to_string(&path).unwrap();
         assert!(saved.contains("future = 9") && saved.contains("# retained"));

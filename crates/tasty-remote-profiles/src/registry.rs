@@ -16,9 +16,24 @@ pub(crate) struct Registry {
 }
 impl Registry {
     pub fn open(path: PathBuf) -> Result<Self> {
+        Self::open_with(path, file_replace::lock)
+    }
+
+    /// A forgiving load may run on the event loop or inside another participant.
+    pub fn try_open(path: PathBuf) -> Result<Self> {
+        Self::open_with(path, |p| {
+            file_replace::try_lock(p)?
+                .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::WouldBlock))
+        })
+    }
+
+    fn open_with(
+        path: PathBuf,
+        acquire: impl FnOnce(&Path) -> std::io::Result<WriteLock>,
+    ) -> Result<Self> {
         fs::create_dir_all(path.parent().context("registry has no parent")?)?;
         let target = file_replace::resolve_link(&path)?;
-        let guard = file_replace::lock(&path)?;
+        let guard = acquire(&path)?;
         if file_replace::resolve_link(&path)? != target {
             bail!("registry symlink changed while locking");
         }
