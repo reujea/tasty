@@ -74,14 +74,16 @@ fn read_approved(
     name: &str,
     entry: &tasty_settings::ScriptEntry,
 ) -> Result<String, SystemNotice> {
-    let source = std::fs::read_to_string(&entry.path).map_err(|e| {
-        tracing::warn!(
-            target: "tasty_lua",
-            "autofire '{event}': script read failed {}: {e}",
-            entry.path.display()
-        );
-        autofire_notice(event, name, AutofireProblem::ReadFailed(&e.to_string()))
-    })?;
+    let source = tasty_settings::ScriptEntry::resolve_path(&entry.path)
+        .and_then(std::fs::read_to_string)
+        .map_err(|e| {
+            tracing::warn!(
+                target: "tasty_lua",
+                "autofire '{event}': script read failed {}: {e}",
+                entry.path.display()
+            );
+            autofire_notice(event, name, AutofireProblem::ReadFailed(&e.to_string()))
+        })?;
     if tasty_settings::hash_bytes(source.as_bytes()) != entry.sha256 {
         tracing::warn!(
             target: "tasty_lua",

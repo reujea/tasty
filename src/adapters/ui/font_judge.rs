@@ -78,7 +78,7 @@ pub(crate) fn load_ui_custom(
     path: &str,
     family: &str,
 ) -> Result<FontFileFace<Vec<u8>>, LocaleFontError> {
-    let bytes = std::fs::read(path).map_err(LocaleFontError::Read)?;
+    let bytes = tasty_font::read_custom_font(path).map_err(LocaleFontError::Read)?;
     let face = terminal_face_index(&bytes, family);
     tasty_i18n::font::validate_face(&bytes, face)?;
     Ok(FontFileFace { file: bytes, face })
@@ -368,6 +368,21 @@ mod tests {
     fn a_normal_file_passes_both() {
         assert!(!file_rejected(FontRenderer::Ui, VALID));
         assert!(!file_rejected(FontRenderer::Terminal, VALID));
+    }
+
+    #[test]
+    fn both_renderers_read_relative_fonts_from_the_launch_folder() {
+        use tasty_utils::path_resolve::{
+            LaunchDir, pop_launch_dir_override, push_launch_dir_override,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("relative.ttf"), VALID).unwrap();
+        push_launch_dir_override(LaunchDir::Known(dir.path().to_owned()));
+        let ui = load_ui_custom("relative.ttf", "");
+        let terminal = judge_terminal_file("relative.ttf", "");
+        pop_launch_dir_override();
+        assert_eq!(ui.unwrap().file, VALID);
+        assert!(terminal.is_ok());
     }
 
     #[test]

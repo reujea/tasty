@@ -177,7 +177,7 @@ pub fn judge_terminal_bytes(bytes: Vec<u8>, family: &str) -> Result<u32, Termina
 
 /// 이 경로의 파일에서 터미널이 쓸 면을 판정한다.
 pub fn judge_terminal_file(path: &str, family: &str) -> Result<u32, TerminalFontRejection> {
-    let bytes = std::fs::read(path).map_err(TerminalFontRejection::Read)?;
+    let bytes = crate::read_custom_font(path).map_err(TerminalFontRejection::Read)?;
     judge_terminal_bytes(bytes, family)
 }
 
@@ -198,7 +198,7 @@ pub fn file_provides_family(path: &str, family: &str) -> bool {
     if path.is_empty() {
         return false;
     }
-    std::fs::read(path).is_ok_and(|bytes| bytes_provide_family(&bytes, family))
+    crate::read_custom_font(path).is_ok_and(|bytes| bytes_provide_family(&bytes, family))
 }
 
 impl FontConfig {
@@ -212,7 +212,7 @@ impl FontConfig {
     ) -> Result<(), TerminalFontRejection> {
         let mut found = false;
         if !custom_path.is_empty()
-            && let Ok(bytes) = std::fs::read(custom_path)
+            && let Ok(bytes) = crate::read_custom_font(custom_path)
             && bytes_provide_family(&bytes, family)
         {
             found = true;

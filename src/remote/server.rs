@@ -419,7 +419,7 @@ pub(crate) fn resolve_bulk_transfer_dir(
     if configured.is_empty() {
         default_bulk_transfer_dir()
     } else {
-        Some(std::path::PathBuf::from(configured))
+        tasty_utils::path_resolve::resolve_path(configured).ok()
     }
 }
 
@@ -450,14 +450,22 @@ pub(crate) fn begin_bulk_transfer(
     filename: String,
     total_size: u64,
 ) {
-    let dir = resolve_bulk_transfer_dir(&engine.runtime.settings);
+    let Some(dir) = resolve_bulk_transfer_dir(&engine.runtime.settings) else {
+        reject_bulk_transfer(
+            hub,
+            client_id,
+            transfer_id,
+            "transfer directory unavailable",
+        );
+        return;
+    };
     let max_bytes = engine
         .runtime
         .settings
         .remote_transfer
         .max_mb
         .saturating_mul(1024 * 1024);
-    let used = dir.as_deref().map(dir_used_bytes).unwrap_or(0);
+    let used = dir_used_bytes(&dir);
     if exceeds_capacity(used, total_size, max_bytes) {
         tracing::warn!(
             "bulk transfer: capacity exceeded (used={used}, incoming={total_size}, max={max_bytes}) — rejecting begin"
@@ -517,7 +525,7 @@ pub(crate) fn finalize_bulk_transfer(
     } else {
         match (taken, dir) {
             (None, _) => Err("no uploaded bytes for this transfer_id".to_string()),
-            (Some(_), None) => Err("no tasty home directory".to_string()),
+            (Some(_), None) => Err("transfer directory unavailable".to_string()),
             (Some((filename, owner, bytes)), Some(d))
                 if owner.current(&engine.as_ref(), hub, client_id) =>
             {
@@ -1020,6 +1028,16 @@ mod mesh_descriptor_display_name_tests {
 #[cfg(test)]
 mod bulk_capacity_tests {
     use super::{dir_used_bytes, exceeds_capacity};
+
+    #[test]
+    fn relative_transfer_folder_uses_the_launch_directory() {
+        let mut settings = tasty_settings::Settings::default();
+        settings.remote_transfer.dir = " incoming ".into();
+        let folder = super::resolve_bulk_transfer_dir(&settings).unwrap();
+        assert!(folder.is_absolute() && folder.ends_with("incoming"));
+        settings.remote_transfer.dir = "https://example.org".into();
+        assert!(super::resolve_bulk_transfer_dir(&settings).is_none());
+    }
 
     #[test]
     fn dir_used_bytes_sums_top_level_files() {

@@ -20,27 +20,17 @@ pub(crate) fn start_directory(value: &str) -> PathBuf {
     let home = directories::BaseDirs::new()
         .map(|d| d.home_dir().to_path_buf())
         .unwrap_or_else(|| PathBuf::from("/"));
-    let path = if value == "~" {
-        home.clone()
-    } else if let Some(tail) = value.strip_prefix("~/") {
-        home.join(tail)
-    } else {
-        PathBuf::from(value)
+    let Ok(path) = tasty_utils::path_resolve::resolve_path(value) else {
+        return home;
     };
-    let directory = if path.is_dir() {
-        Some(path)
+    if path.is_dir() {
+        path
     } else {
-        path.parent().filter(|p| p.is_dir()).map(PathBuf::from)
-    };
-    directory
-        .and_then(|path| {
-            if path.is_absolute() {
-                Some(path)
-            } else {
-                std::env::current_dir().ok().map(|cwd| cwd.join(path))
-            }
-        })
-        .unwrap_or(home)
+        path.parent()
+            .filter(|p| p.is_dir())
+            .map(PathBuf::from)
+            .unwrap_or(home)
+    }
 }
 
 pub(crate) struct WindowFileChooser {

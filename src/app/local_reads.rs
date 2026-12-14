@@ -134,17 +134,19 @@ impl Request {
             Self::Writable(path, sender) => sender.send(Ok(can_write(&path))).is_ok(),
             Self::Script(path, sender) => {
                 use std::io::Read;
-                let result = std::fs::File::open(&path).and_then(|file| {
-                    let mut text = String::new();
-                    file.take(MAX_SCRIPT_BYTES + 1).read_to_string(&mut text)?;
-                    if text.len() as u64 > MAX_SCRIPT_BYTES {
-                        return Err(io::Error::other("script exceeds 8 MiB"));
-                    }
-                    Ok(ScriptSource {
-                        hash: tasty_settings::hash_bytes(text.as_bytes()),
-                        source: text,
-                    })
-                });
+                let result = tasty_settings::ScriptEntry::resolve_path(&path)
+                    .and_then(std::fs::File::open)
+                    .and_then(|file| {
+                        let mut text = String::new();
+                        file.take(MAX_SCRIPT_BYTES + 1).read_to_string(&mut text)?;
+                        if text.len() as u64 > MAX_SCRIPT_BYTES {
+                            return Err(io::Error::other("script exceeds 8 MiB"));
+                        }
+                        Ok(ScriptSource {
+                            hash: tasty_settings::hash_bytes(text.as_bytes()),
+                            source: text,
+                        })
+                    });
                 sender.send(result).is_ok()
             }
         };

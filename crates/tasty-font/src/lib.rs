@@ -42,10 +42,16 @@ pub struct FontFileFace<F> {
 /// instead of the file.
 pub const CUSTOM_FILE_FAMILY: &str = "Tasty Custom Font File";
 
+/// Load the configured font from the same location for validation, preview and rendering.
+pub fn read_custom_font(path: &str) -> std::io::Result<Vec<u8>> {
+    let resolved = tasty_utils::path_resolve::resolve_path(path).map_err(std::io::Error::other)?;
+    std::fs::read(resolved)
+}
+
 /// Reads the custom file and judges the face the terminal would use. Returns
 /// the bytes and that face's number, or `None` after logging why it is skipped.
 fn usable_custom_file(path: &str, family: &str) -> Option<(Vec<u8>, u32)> {
-    let bytes = std::fs::read(path)
+    let bytes = read_custom_font(path)
         .map_err(|error| tracing::warn!("Failed to load custom font file {}: {}", path, error))
         .ok()?;
     match judge::judge_terminal_bytes(bytes.clone(), family) {
