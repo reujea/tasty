@@ -109,6 +109,7 @@ impl App {
             FramePhase::Inputs,
         );
         let t0 = std::time::Instant::now();
+        let mut mesh_full_pending = false;
         if let Some(manager) = self.plugin_manager.as_ref() {
             for update in super::view_mesh::relay_subscribed_mesh(
                 &mut session.borrow_mut(),
@@ -120,7 +121,8 @@ impl App {
                         view.note_mesh_bootstrap(*boot)
                     }
                     super::view_mesh::MeshViewUpdate::Full { surface } => {
-                        view.request_mesh_full(surface)
+                        view.request_mesh_full(surface);
+                        mesh_full_pending = true;
                     }
                 }
             }
@@ -200,6 +202,11 @@ impl App {
         };
         if let Some(shown) = shown {
             view.finish_surface_frame(&session.read(), shown);
+        }
+        // Relay runs after the input drain. Beginning the surface frame clears dirty,
+        // so the pending texture request needs a new input tick even on an idle window.
+        if mesh_full_pending {
+            crate::view::ui::View::mark_dirty(view);
         }
         // A banner decision from this frame must update its gate before native reload/sync.
         apply_frame_effects(
