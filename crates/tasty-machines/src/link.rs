@@ -1,5 +1,9 @@
 //! 머신의 Tasty 로 가는 통로와, 그 머신이 지금 얼마나 쓰이고 있는지.
 
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpStream;
+use std::time::Duration;
+
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -12,6 +16,15 @@ pub struct Link {
     /// SSH 터널. loopback 포트로 바로 닿는 프로필이면 없다.
     _tunnel: Option<SshTunnel>,
     port: u16,
+}
+
+impl std::fmt::Debug for Link {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Link")
+            .field("port", &self.port)
+            .field("tunnel", &self._tunnel.is_some())
+            .finish()
+    }
 }
 
 impl Link {
@@ -44,12 +57,82 @@ impl Link {
         tasty_remote::browse::probe_method(self.port, method, params)
     }
 
+    /// JSON-RPC 요청 하나를 보낸다. `key` 는 같은 요청을 다시 보낼 때 그 머신이 한 번만 실행하게 하는
+    /// 멱등 키다. 그 머신이 오류로 답한 것([`CallError::Refused`])과 답을 받지 못한 것
+    /// ([`CallError::Unreachable`])을 구분한다.
+    pub fn request(
+        &self,
+        method: &str,
+        params: Value,
+        key: Option<&str>,
+    ) -> Result<Value, CallError> {
+        let unreachable = |error: std::io::Error| CallError::Unreachable(error.to_string());
+        let stream = TcpStream::connect(("127.0.0.1", self.port)).map_err(unreachable)?;
+        tasty_utils::socket_inherit::disable_inherit(&stream).map_err(unreachable)?;
+        stream
+            .set_read_timeout(Some(REQUEST_TIMEOUT))
+            .map_err(unreachable)?;
+        stream
+            .set_write_timeout(Some(REQUEST_TIMEOUT))
+            .map_err(unreachable)?;
+        let mut request = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": method, "params": params,
+        });
+        if let Some(key) = key {
+            request["idempotency_key"] = Value::from(key);
+        }
+        let mut writer =
+            tasty_utils::socket_inherit::try_clone_uninherited(&stream).map_err(unreachable)?;
+        writeln!(writer, "{request}").map_err(unreachable)?;
+        writer.flush().map_err(unreachable)?;
+        let mut line = String::new();
+        BufReader::new(stream)
+            .read_line(&mut line)
+            .map_err(unreachable)?;
+        let answer: Value = serde_json::from_str(line.trim())
+            .map_err(|error| CallError::Unreachable(format!("unreadable answer: {error}")))?;
+        if let Some(error) = answer.get("error").filter(|e| !e.is_null()) {
+            return Err(CallError::Refused {
+                code: error.get("code").and_then(Value::as_i64).unwrap_or(0),
+                message: error
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            });
+        }
+        Ok(answer.get("result").cloned().unwrap_or(Value::Null))
+    }
+
     /// 그 머신의 예산 장부에서 한도와 지금 쓰는 양을 읽는다.
     pub fn capacity(&self) -> Result<Capacity> {
         let view = self.call("agent.budget_list", serde_json::json!({}))?;
         serde_json::from_value(view).context("agent.budget_list answered an unexpected shape")
     }
 }
+
+/// [`Link::request`] 가 소켓 읽기·쓰기 하나를 기다리는 상한.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// [`Link::request`] 의 실패.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CallError {
+    /// 그 머신의 Tasty 가 오류로 답했다. 같은 요청을 다른 때 다시 보내도 같은 답일 수 있다.
+    Refused { code: i64, message: String },
+    /// 답을 받지 못했다(접속 실패, 시간 초과, 읽을 수 없는 답). 요청이 실행됐는지는 알 수 없다.
+    Unreachable(String),
+}
+
+impl std::fmt::Display for CallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused { code, message } => write!(f, "refused (code {code}): {message}"),
+            Self::Unreachable(why) => write!(f, "unreachable: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for CallError {}
 
 /// CPU(1/1000 코어)와 메모리(MiB)의 양.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

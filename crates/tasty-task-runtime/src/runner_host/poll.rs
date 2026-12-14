@@ -22,11 +22,17 @@ impl HostExecutor {
             interval_ms,
             deadline_ms,
             poll_method,
+            poll_params,
+            workspace_id,
             ..
         } = handle
         else {
             return self.poll_handle(handle);
         };
+        // 배치를 맡긴 task 는 IPC 로 묻지 않고 그 task 의 스레드가 적어 둔 상태를 읽는다.
+        if poll_method == tasty_agent::task::workflow::placed::RUN_METHOD {
+            return self.poll_network(task_id, *workspace_id, poll_params);
+        }
         let now = self.holding_clock.now_ms();
         if self.next_poll_ms.get(task_id).is_some_and(|due| now < *due) {
             // 조회 간격이 길어도 기한 처리를 미루지 않는다. due인 조회는 기존대로

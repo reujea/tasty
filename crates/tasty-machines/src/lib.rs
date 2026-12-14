@@ -12,5 +12,5 @@
 mod link;
 mod registry;
 
-pub use link::{Capacity, Limit, Link, Usage};
+pub use link::{CallError, Capacity, Limit, Link, Usage};
 pub use registry::{Machine, Machines, RegistryError, valid_label, valid_name};

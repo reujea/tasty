@@ -13,6 +13,7 @@ mod dispatch;
 pub(crate) mod holding_warning;
 mod holdings;
 mod late_answer;
+mod network;
 mod poll;
 mod postprocess;
 mod record_room;
@@ -216,6 +217,8 @@ pub(crate) struct HostExecutor {
     ctx: RunnerContext,
     /// Child는 watcher가 소유하고 Clone 가능한 DispatchHandle에는 PID만 남긴다.
     shell_children: HashMap<u32, ShellChildEntry>,
+    /// 머신 네트워크에 배치를 맡긴 task 의 진행.
+    placements: HashMap<TaskId, network::Flight>,
     /// 이 executor가 얻은 permit. 재시작 시 메모리 기록은 없어져 러너 시작 단계에서 저장된 holder를 정리한다.
     held_permits: HashMap<TaskId, (u32, String, String)>,
     /// 이 executor가 얻은 lease. 재시작 정리는 metadata.resource와 task ID holder로 찾은 Running 작업에 한정된다.
@@ -252,6 +255,7 @@ impl HostExecutor {
         Self {
             ctx,
             shell_children: HashMap::new(),
+            placements: HashMap::new(),
             held_permits: HashMap::new(),
             held_leases: HashMap::new(),
             held_handles: HashMap::new(),
@@ -475,6 +479,9 @@ impl TaskExecutor for HostExecutor {
 
     fn release_permit(&mut self, task_id: &TaskId) {
         self.next_poll_ms.remove(task_id);
+        if let Some(flight) = self.placements.remove(task_id) {
+            flight.cancel();
+        }
         // 실행 중인 후처리·Run 은 끝내고, 종료를 확인한 뒤(maintain)에야 자원을 놓는다.
         if !self.postprocess.cancel(task_id) && !self.stop_run(task_id) {
             self.release_resources(task_id);

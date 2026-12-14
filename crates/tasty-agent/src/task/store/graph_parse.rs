@@ -66,7 +66,9 @@ impl WorkflowSpec {
             .map(|name| declared::standalone(value, name))
             .transpose()
             .map_err(at)?;
-        let value = &declared::expand(alone.as_ref().unwrap_or(value)).map_err(at)?;
+        let mut value = declared::expand(alone.as_ref().unwrap_or(value)).map_err(at)?;
+        super::super::workflow::placed::rewrite(&mut value).map_err(at)?;
+        let value = &value;
         let spec: Self = serde_json::from_value(value.clone())
             .map_err(|e| AgentError::InvalidArgument(format!("invalid 'workflow': {e}")))?;
         let jobs = value

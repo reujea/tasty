@@ -24,6 +24,8 @@
 - Windows에서 스크린샷을 저장하기 전에 영역을 선택할 수 있다. 캡처를 취소하면 클립보드를 그대로 두고 취소 알림을 표시한다.
 - 플러그인이 화면을 만들거나 복원할 때 키 포커스 상태를 받을 수 있다.
 - 터미널이 프로그램에서 지정한 다섯 가지 밑줄과 밑줄 색, 취소선, 윗줄을 표시한다.
+- **task 의 실행을 등록된 머신에 맡긴다.** workflow 의 task 에 `"placement": "network"` 를 적으면 [머신 목록](docs/features/machines/index.md)에 등록된 머신 가운데 라벨(`labels`)이 맞고 `metadata.resources` 의 요청을 더 받고도 예산 한도 안인 머신을 골라, 남는 비율이 가장 큰 머신에 그 task 를 맡기고 출력만 돌려받는다. 받을 머신이 없으면 기다린다. 적지 않거나 `"local"` 이면 지금처럼 이 머신에서 실행한다. 맡길 수 있는 것은 `run` task 다. ([agent-runner](docs/dev-guide/agent-runner.md))
+
 - **요청을 보낼 수 있는 머신을 이름으로 등록한다.** `tasty tool machine add <이름> --profile <tasty-attach 프로필> [--label <라벨>]...` 이 머신을 Tasty 데이터 폴더의 `machines.json` 에 등록하고, `list` 가 목록을, `remove` 가 삭제를, `status [<이름>]` 이 각 머신에 접속해 예산 한도와 지금 쓰는 양을 JSON 으로 출력한다. 접속은 프로필이 정한 길을 그대로 쓰며 받는 머신에 따로 켤 설정은 없다. ([머신 목록](docs/features/machines/index.md))
 
 - **workflow 에 입력을 선언하고 실행할 때 값을 준다.** workflow 정의의 `inputs` 에 이름과 타입(기본값 포함)을 적고, task 는 binding `{"from_input": "<이름>"}` 으로 읽는다. 값은 `agent.workflow_submit` 의 `inputs` 로 주며 CLI 는 `tasty agent workflow-submit --input NAME=VALUE`(문자열)와 `--input-json NAME=JSON` 을 받는다. 값은 제출 때 타입으로 검증하고 실행 기록과 `workflow_get` 의 `run.inputs` 에 남는다.

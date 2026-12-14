@@ -6517,6 +6517,7 @@ dependencies = [
  "tasty-agent",
  "tasty-ipc",
  "tasty-latency-control",
+ "tasty-machines",
  "tasty-memory",
  "tasty-reaper",
  "tasty-test-support",

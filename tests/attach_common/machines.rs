@@ -38,3 +38,138 @@ fn a_link_reads_the_limit_and_use_of_a_running_instance() {
         .expect("workspace.list");
     assert!(list.is_array(), "{list}");
 }
+
+/// `central` 의 데이터 홈에 `node` 를 가리키는 프로필과 머신 목록을 쓴다.
+fn register(central: &TastyInstance, node: &TastyInstance, name: &str, labels: &[&str]) {
+    let home = central.tasty_home();
+    std::fs::write(
+        home.join("remote-profiles.toml"),
+        format!(
+            "version = 1\n\n[[profile]]\nname = \"{name}\"\nkind = \"tasty-attach\"\n\n\
+             [profile.fields]\nhost = \"127.0.0.1:{}\"\nport_mode = \"auto\"\nremote_tasty = \"tasty\"\n",
+            node.port()
+        ),
+    )
+    .expect("profile");
+    let mut list = tasty_machines::Machines::default();
+    list.add(
+        name,
+        tasty_machines::Machine {
+            profile: name.to_string(),
+            labels: labels.iter().map(|l| (*l).to_string()).collect(),
+        },
+    )
+    .expect("machine");
+    list.save_to(&home.join("machines.json")).expect("list");
+}
+
+fn finished(server: &TastyInstance, ws: u64, submitted: &Value) -> Value {
+    let id = submitted["id"].as_str().expect("workflow id").to_string();
+    let mut last = Value::Null;
+    let done = tasty_utils::test_wait::holds_by_every(
+        std::time::Instant::now() + Duration::from_secs(60),
+        Duration::from_millis(100),
+        |_| {
+            last = server.call(
+                "agent.workflow_get",
+                json!({"workspace_id":ws,"id":id,"format":"json"}),
+            );
+            last["run"]["state"] == "finished"
+        },
+    );
+    assert!(done, "the run did not finish: {last}");
+    last["run"].clone()
+}
+
+fn placed_definition(ws: u64, labels: &[&str]) -> Value {
+    json!({
+        "contract_version":2,
+        "inputs":{"commit":{"type":"string"}},
+        "jobs":[{"id":"main",
+            "graph":{"tasks":[{
+                "id":"build","placement":"network","labels":labels,
+                "bindings":{"sha":{"from_input":"commit"}},
+                "input_schema":{"type":"object","fields":{"sha":{"type":"string"}}},
+                "input_mapping":{"stdin":true},
+                "metadata":{"resources":{"cpu":"1"}},
+                "postprocess":{"command":["sh","-c","printf '{\"built\":\"on-the-node\"}'"],
+                               "timeout_ms":10000},
+                "command":{"workspace_id":ws,"kind":"run",
+                           "command":["sh","-c","grep -q abc123"]}}]},
+            "result":{"out":{"from_task":"build"}}}]})
+}
+
+/// 배치를 맡긴 task 는 등록된 머신에서 돌고, 이 머신은 그 출력만 돌려받는다. 입력은 그 머신의
+/// 스크립트까지 가고, 자원 요청은 그 머신의 예산에서 잡힌다.
+#[test]
+fn a_task_placed_on_the_network_runs_on_the_registered_machine() {
+    let node = TastyInstance::spawn();
+    node.call("agent.budget_set", json!({"cpu":"2"}));
+    let central = TastyInstance::spawn();
+    register(&central, &node, "node-a", &["linux"]);
+    let ws = central.create_workspace("workflow").id;
+    central.call(
+        "agent.task_run",
+        json!({"workspace_id":ws,"action":"start"}),
+    );
+
+    let submitted = central.call(
+        "agent.workflow_submit",
+        json!({"workspace_id":ws,"workflow":placed_definition(ws, &["linux"]),
+               "inputs":{"commit":"abc123"}}),
+    );
+    let run = finished(&central, ws, &submitted);
+    let job = &run["jobs"][0];
+    assert_eq!(job["state"], "succeeded", "{run}");
+    assert_eq!(
+        job["result"]["outputs"]["out"],
+        json!({"built":"on-the-node"}),
+        "{run}"
+    );
+
+    // 이 머신의 task 는 맡긴 곳을 기록하고, 그 머신에는 실행이 하나 남는다.
+    let stored = format!("{}.build", submitted["run_id"].as_str().expect("run id"));
+    let task = central.call("agent.task_get", json!({"workspace_id":ws,"id":stored}));
+    assert!(task.to_string().contains("node-a"), "{task}");
+    let remote_ws = node
+        .call("workspace.list", json!({}))
+        .as_array()
+        .expect("list")
+        .iter()
+        .find(|row| row["name"] == "remote-tasks")
+        .map(|row| row["id"].as_u64().expect("id"))
+        .expect("the node has the remote-tasks workspace");
+    let runs = node.call("agent.workflow_list", json!({"workspace_id":remote_ws}));
+    assert_eq!(runs["total"], 1, "{runs}");
+    // 이 머신의 예산에는 그 요청이 잡히지 않았다.
+    let budget = central.call("agent.budget_list", json!({}));
+    assert_eq!(budget["used"]["cpu_millis"], 0, "{budget}");
+}
+
+/// 라벨이 맞는 머신이 하나도 등록돼 있지 않으면 기다리지 않고 실패한다.
+#[test]
+fn a_placed_task_fails_when_no_registered_machine_has_its_labels() {
+    let node = TastyInstance::spawn();
+    let central = TastyInstance::spawn();
+    register(&central, &node, "node-a", &["linux"]);
+    let ws = central.create_workspace("workflow").id;
+    central.call(
+        "agent.task_run",
+        json!({"workspace_id":ws,"action":"start"}),
+    );
+    let submitted = central.call(
+        "agent.workflow_submit",
+        json!({"workspace_id":ws,"workflow":placed_definition(ws, &["mac"]),
+               "inputs":{"commit":"abc123"}}),
+    );
+    let run = finished(&central, ws, &submitted);
+    assert_eq!(run["jobs"][0]["state"], "failed", "{run}");
+    // 실패 사유는 그 task 의 기록에 남는다.
+    let stored = format!("{}.build", submitted["run_id"].as_str().expect("run id"));
+    let task = central.call("agent.task_get", json!({"workspace_id":ws,"id":stored}));
+    assert!(
+        task.to_string()
+            .contains("no registered machine has the labels"),
+        "{task}"
+    );
+}
