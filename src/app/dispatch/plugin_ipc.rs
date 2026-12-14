@@ -188,7 +188,7 @@ impl App {
     /// 외부 IPC와 같은 메서드다. 메인 루프가 답하는 system.info로 대상 포트의 상대를 확인하므로
     /// engine 처리기 대신 App 층에서 판정한 뒤 답한다.
     fn defer_plugin_attach_into_gui(&mut self, call: &PendingPluginCall) -> bool {
-        if call.method != "attach.into_gui" {
+        if !cfg!(debug_assertions) || call.method != "attach.into_gui" {
             return false;
         }
         self.plugin_dispatch_attach_into_gui(call);

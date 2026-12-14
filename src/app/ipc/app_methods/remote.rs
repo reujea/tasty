@@ -177,9 +177,8 @@ impl App {
         }
         // 같은 연결 대상의 저장된 원격 행이 있으면 새 mirror를 만들지 않고 그 행을 연결한다.
         if let RemoteAttachTarget::Existing(remote_ws) = &target
-            && let Some(profile) = conn.profile.as_deref()
             && let Some(row) = self.saved_row_for_binding(&crate::model::RemoteBinding {
-                profile: profile.to_owned(),
+                profile: conn.profile.clone(),
                 remote_workspace: *remote_ws,
             })
         {
@@ -207,16 +206,15 @@ impl App {
             RemoteAttachTarget::Create { .. } => None,
         };
         let manual = match &target {
-            RemoteAttachTarget::Existing(remote_ws) => Some(format!(
-                "profile {:?} ssh {:?} workspace {remote_ws}",
-                conn.profile, conn.ssh
-            )),
+            RemoteAttachTarget::Existing(remote_ws) => {
+                Some(format!("profile {:?} workspace {remote_ws}", conn.profile))
+            }
             RemoteAttachTarget::Create { .. } => None,
         };
         let target_binding = match self.mirror_install_target(None, None, None, false) {
             Ok(target) => crate::app::attach_client::pending::PendingMirrorInstall {
                 manual,
-                profile: conn.profile.clone(),
+                profile: Some(conn.profile.clone()),
                 ..target.with_run(run)
             },
             Err(error) => {
@@ -295,35 +293,19 @@ impl RemoteConnParams {
     /// 대상이 loopback 직결이면 그 포트. 프로필은 파일에서 읽어 해석하며, 해석에 실패하면
     /// 판정하지 않고 워커의 해석 오류에 맡긴다.
     fn loopback_port(&self) -> Option<u16> {
-        let (target, ..) = tasty_remote::browse::resolve_connection_spec(
-            self.profile.as_deref(),
-            self.ssh.as_deref(),
-            &self.remote_tasty,
-            &self.remote_port_mode,
-        )
-        .ok()?;
+        let (target, ..) = tasty_remote::browse::resolve_connection_spec(&self.profile).ok()?;
         tasty_remote::browse::parse_loopback_port(&target.destination)
     }
     /// SSH 접속 준비는 블로킹하므로 워커에서 호출한다.
     /// attach 경로: loopback 직결이면 그 포트, 아니면 SSH 경로.
     fn attach_way(&self) -> anyhow::Result<tasty_remote::transport::AttachWay> {
-        let (target, rt, pm, pf) = tasty_remote::browse::resolve_connection_spec(
-            self.profile.as_deref(),
-            self.ssh.as_deref(),
-            &self.remote_tasty,
-            &self.remote_port_mode,
-        )?;
+        let (target, rt, pm, pf) = tasty_remote::browse::resolve_connection_spec(&self.profile)?;
         tasty_remote::transport::AttachWay::resolve(target, &rt, &pm, pf)
     }
 
     /// 새 workspace 생성(JSON-RPC)에 쓰는 터널 또는 loopback 포트.
     fn resolve_endpoint(&self) -> anyhow::Result<(Option<tasty_ssh::SshTunnel>, u16)> {
-        let (target, rt, pm, pf) = tasty_remote::browse::resolve_connection_spec(
-            self.profile.as_deref(),
-            self.ssh.as_deref(),
-            &self.remote_tasty,
-            &self.remote_port_mode,
-        )?;
+        let (target, rt, pm, pf) = tasty_remote::browse::resolve_connection_spec(&self.profile)?;
         tasty_remote::browse::resolve_endpoint(&target, &rt, &pm, pf.as_deref())
     }
 }

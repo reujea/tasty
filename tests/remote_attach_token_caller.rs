@@ -58,10 +58,6 @@ mod gui {
         record.publish(&path).expect("publish for the client user")
     }
 
-    fn loopback(server: &TastyInstance) -> String {
-        format!("127.0.0.1:{}", server.port())
-    }
-
     fn mirrors(client: &TastyInstance) -> Vec<Value> {
         client
             .call("workspace.list", json!({}))
@@ -129,7 +125,7 @@ mod gui {
             client,
             &token,
             "remote.attach",
-            json!({ "ssh": loopback(&server), "remote_workspace": remote.id }),
+            json!({ "profile": client.loopback_profile(server.port()), "remote_workspace": remote.id }),
         );
         let accepted = &reply["result"];
         assert_eq!(accepted["attaching"], true, "{reply}");
@@ -144,7 +140,7 @@ mod gui {
             client,
             &token,
             "remote.attach",
-            json!({ "ssh": loopback(&server), "new_workspace": true, "name": "token-new" }),
+            json!({ "profile": client.loopback_profile(server.port()), "new_workspace": true, "name": "token-new" }),
         );
         let created = &reply["result"];
         assert_eq!(created["created"], true, "{reply}");
@@ -162,13 +158,13 @@ mod gui {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
             listener.local_addr().expect("addr").port()
         };
-        let target = format!("127.0.0.1:{closed}");
+        let target = client.loopback_profile(closed);
 
         let reply = call_as(
             client,
             &token,
             "remote.attach",
-            json!({ "ssh": target, "remote_workspace": 1 }),
+            json!({ "profile": target, "remote_workspace": 1 }),
         );
         assert_eq!(reply["result"]["attaching"], true, "{reply}");
         let finished = wait_for_run(client, &token, &reply["result"]["run"]);
@@ -178,7 +174,7 @@ mod gui {
             client,
             &token,
             "remote.attach",
-            json!({ "ssh": target, "new_workspace": true, "name": "token-unreachable" }),
+            json!({ "profile": target, "new_workspace": true, "name": "token-unreachable" }),
         );
         assert_eq!(created["error"]["code"], -32050, "{created}");
         assert!(
@@ -205,7 +201,7 @@ mod gui {
             client,
             &token,
             "remote.attach",
-            json!({ "ssh": loopback(client), "remote_workspace": 1 }),
+            json!({ "profile": client.loopback_profile(client.port()), "remote_workspace": 1 }),
         );
         assert_eq!(reply["error"]["code"], -32602, "{reply}");
     }
@@ -222,7 +218,7 @@ fn a_headless_daemon_still_does_not_support_them_for_a_token() {
             daemon,
             &token,
             method,
-            json!({ "ssh": "127.0.0.1:1", "remote_workspace": 1 }),
+            json!({ "profile": "unused", "remote_workspace": 1 }),
         );
         assert_eq!(reply["error"]["code"], -32017, "{method}: {reply}");
     }

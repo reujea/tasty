@@ -97,6 +97,7 @@ impl From<Vec<String>> for FieldValue {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteProfile {
     /// 고유 식별자(워크스페이스 매핑·소비자가 참조).
+    #[serde(default)]
     pub name: String,
     /// UI 표시용 라벨(옵션, 사용자 자유 입력 — i18n 대상 아님).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -349,7 +350,12 @@ impl RemoteProfiles {
         };
         match fs::read_to_string(&path) {
             Ok(contents) => match toml::from_str::<RemoteProfiles>(&contents) {
-                Ok(p) => {
+                Ok(mut p) => {
+                    if crate::profile_names::assign(&mut p)
+                        && let Err(error) = crate::profile_names::persist(&path, &contents, &p)
+                    {
+                        tracing::warn!(%error, "using repaired profile names in memory only");
+                    }
                     tracing::info!(
                         "loaded {} remote profile(s) from {}",
                         p.profiles.len(),

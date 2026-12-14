@@ -191,7 +191,7 @@ impl AttachEndpoint {
     fn connection(&mut self, cancel: &remote_link::AttemptCancel) -> anyhow::Result<Connection> {
         self.resolve_profile(|profile| {
             let (target, remote_tasty, port_mode, port_file) =
-                crate::browse::resolve_connection_spec(Some(profile), None, "", "")?;
+                crate::browse::resolve_connection_spec(profile)?;
             Ok(AttachWay::resolve(target, &remote_tasty, &port_mode, port_file)?.deferred())
         })?;
         match &self.route {

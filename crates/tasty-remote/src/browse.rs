@@ -9,7 +9,8 @@ use anyhow::{Context, Result, bail};
 use tasty_ipc::protocol::{JsonRpcRequest, JsonRpcResponse};
 use tasty_remote_profiles::{Passkeys, RemoteProfiles};
 
-use tasty_ssh::{self as ssh, PortMode, SshTarget, SshTunnel};
+pub use tasty_ssh::SshTarget;
+use tasty_ssh::{self as ssh, PortMode, SshTunnel};
 
 /// 개별 소켓 읽기·쓰기 timeout. 연결 수립과 부분 입력을 합친 전체 호출 시간의 상한은 아니다.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -35,40 +36,13 @@ pub struct RemoteWorkspace {
     pub mirror: bool,
 }
 
-/// `--profile` / `--ssh` 입력을 `(SshTarget, remote_tasty, port_mode, port_file)` 로
-/// resolve 한다. CLI 선처리와 호스트 IPC 워커가 공유한다(중복 제거).
-///
-/// - `profile`: 저장된 tasty-attach 프로필 → [`ssh::resolve_attach_target`](비활성 게이트
-///   포함). `remote_tasty`/`remote_port_mode` 는 프로필 값으로 대체된다.
-/// - `ssh`: 1회성 대상(`user@host`/alias/`127.0.0.1:PORT`). CLI 인자의 `remote_tasty`/
-///   `remote_port_mode` 를 그대로 쓴다.
-///
-/// 둘 다 지정/둘 다 없음은 호출자가 사전에 거부한다(여기서는 profile 우선).
-pub fn resolve_connection_spec(
-    profile: Option<&str>,
-    ssh: Option<&str>,
-    remote_tasty: &str,
-    remote_port_mode: &str,
-) -> Result<(SshTarget, String, String, Option<String>)> {
-    match profile {
-        Some(name) => {
-            let profiles = RemoteProfiles::load();
-            let passkeys = Passkeys::load();
-            let p = profiles
-                .get(name)
-                .with_context(|| tasty_i18n::t_fmt("cli.remote_profile.not_found", name))?;
-            ssh::resolve_attach_target(p, &profiles, &passkeys)
-        }
-        None => match ssh {
-            Some(dest) => Ok((
-                SshTarget::parse(dest),
-                remote_tasty.to_string(),
-                remote_port_mode.to_string(),
-                None,
-            )),
-            None => bail!("원격 대상이 필요합니다 (--ssh 또는 --profile)."),
-        },
-    }
+/// Resolve a saved attach profile for CLI and GUI requests.
+pub fn resolve_connection_spec(name: &str) -> Result<(SshTarget, String, String, Option<String>)> {
+    let profiles = RemoteProfiles::load();
+    let p = profiles
+        .get(name)
+        .with_context(|| tasty_i18n::t_fmt("cli.remote_profile.not_found_list_hint", name))?;
+    ssh::resolve_attach_target(p, &profiles, &Passkeys::load())
 }
 
 /// `127.0.0.1:PORT` / `localhost:PORT` / `[::1]:PORT` 면 PORT 를 돌려준다(loopback 직결).

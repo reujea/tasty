@@ -27,7 +27,7 @@ impl Link {
     /// `tasty-attach` 프로필로 통로를 연다. 프로필과 passkey 는 지금 저장된 것을 읽는다.
     pub fn open(profile: &str) -> Result<Self> {
         let (target, remote_tasty, port_mode, port_file) =
-            tasty_remote::browse::resolve_connection_spec(Some(profile), None, "", "")?;
+            tasty_remote::browse::resolve_connection_spec(profile)?;
         let (tunnel, port) = tasty_remote::browse::resolve_endpoint(
             &target,
             &remote_tasty,

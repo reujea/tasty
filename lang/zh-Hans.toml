@@ -2132,12 +2132,10 @@ created = "已创建远程工作区 #{} '{}'，位于 {}（索引={}）"
 [cli.remote_profile]
 unknown_shell = "未知的 --shell '{}'（powershell|cmd|bash|zsh|auto）"
 ssh_added = "已添加：ssh 配置档 '{}'（{}）。"
-ssh_updated = "已更新：ssh 配置档 '{}'（{}）。"
 attach_ref_xor_host = "--ssh-ref 和 --host 不能同时使用。选择一种连接方式。"
 attach_needs_ref_or_host = "tasty-attach 需要 --ssh-ref <name> 或直接指定的 --host。"
 attach_ref_missing = "警告：引用的 ssh 配置档 '{}' 尚不存在（可稍后添加）。"
 attach_added = "已添加：tasty-attach 配置档 '{}'。"
-attach_updated = "已更新：tasty-attach 配置档 '{}'。"
 list_empty = "未保存远程配置档（tasty tool remote-profile add-ssh ...）。"
 list_header = "名称             类型          主机/引用                详情             状态"
 not_found = "未找到远程配置档 '{}'。"
@@ -2357,9 +2355,6 @@ attach_profile_not_found = "未找到 tasty-attach 配置档 '{}'（tasty tool a
 surface_workspace_exclusive = "surface 和 --workspace 不能同时使用。"
 raw_workspace_exclusive = "--raw 不能用于工作区附加（多路复用流）。"
 attach_target_required = "需要附加目标：<surface_id> 或 --workspace <id>。"
-ssh_profile_exclusive = "--ssh 和 --profile 不能同时使用。"
-remote_attach_target_required = "需要远程附加目标（--ssh 或 --profile）。本地附加使用 `tasty debug attach`（调试构建）。"
-remote_check_target_required = "需要远程检查目标（--ssh 或 --profile）。"
 
 [cli.argv]
 not_utf8 = "错误：第 {} 个参数包含无效的 UTF-8。程序名后的第一个参数编号为 1。未执行任何操作，也未发送任何内容。"
@@ -3293,11 +3288,8 @@ help = "URL（用于 html 类型）"
 about = "通过远程（SSH）附加到其他主机上的 Surface/工作区——`remote attach`"
 
 [cli.help._root.remote.attach]
-about = "通过 SSH 附加到远程 Surface/工作区（一次性）"
-long = """
-通过 SSH 附加到远程 Surface/工作区（一次性）。
-
-打开 `ssh -L` 隧道并通过该隧道运行附加会话；远程目标由 `--ssh` 或 `--profile` 指定。"""
+about = "使用已保存的配置连接远程表面或工作区"
+long = "使用已保存的配置连接远程表面或工作区\n\n使用 --profile <NAME> 选择已保存的 tasty-attach 配置。连接和端口发现设置均从配置中读取。"
 
 [cli.help._root.remote.attach.arg.surface]
 help = "目标 Surface ID（显式指定，绝不根据焦点推断）。与 `--workspace` 互斥"
@@ -3317,23 +3309,14 @@ help = "在工作区模式下接收 `--send` 输入的远程 Surface ID"
 [cli.help._root.remote.attach.arg.raw]
 help = "原始桥接模式：透传 stdin/stdout（按 Ctrl+\\ 分离）"
 
-[cli.help._root.remote.attach.arg.ssh]
-help = "远程 SSH 目标，例如 --ssh user@host 或 --ssh host。与 `--profile` 互斥"
-
 [cli.help._root.remote.attach.arg.profile]
-help = "使用已保存的 tasty-attach 配置档名称附加。从 `~/.tasty/remote-profiles.toml` 解析配置档，提供用户、端口、身份密钥及额外选项。与 `--ssh` 互斥。配置档中的值替代 `--remote-tasty` 和 `--remote-port-mode`"
-
-[cli.help._root.remote.attach.arg.remote_tasty]
-help = "远程主机上 tasty 二进制文件的路径，用于端口发现的子命令步骤（`ssh host <path> port`）。默认为 \"tasty\"（假定在远程 PATH 中）"
-
-[cli.help._root.remote.attach.arg.remote_port_mode]
-help = "远程端口发现模式：auto（默认）| subcommand | file-unix | file-windows"
+help = "已保存的 tasty-attach 配置名称"
 
 [cli.help._root.remote.attach.arg.no_reconnect]
 help = "禁用自动重新连接（默认在 SSH 断开时，会话按退避策略重新连接）"
 
 [cli.help._root.remote.attach.arg.into_gui]
-help = "请求本地 GUI 作为客户端，将远程工作区重建为镜像，不移动焦点。指定 `--ssh` 或 `--profile` 时，GUI 自行打开隧道（`remote.attach` IPC），命令等待连接结果。指定 `--target-port` 时，连接到已转发的端口（`attach.into_gui` IPC），不使用 `--ssh`/`--profile`。需指定 `--workspace`，或同时指定 `--new-workspace` 与 `--ssh`/`--profile`"
+help = "在本地 GUI 中镜像远程工作区并保持焦点不变。请指定 --workspace 或 --new-workspace。命令将等待连接结果。"
 
 [cli.help._root.remote.attach.arg.target_port]
 help = "供 `--into-gui` 使用的远程 tasty 服务器回环端口（GUI 连接的端口）"
@@ -3342,7 +3325,7 @@ help = "供 `--into-gui` 使用的远程 tasty 服务器回环端口（GUI 连�
 help = "供 `--target-port` 使用的远程 tasty 服务器连接记录文件。省略时，在当前用户的已知 Tasty 主目录中查找记录"
 
 [cli.help._root.remote.attach.arg.new_workspace]
-help = "与 `--into-gui` 一起使用时，在远程创建工作区并镜像。响应包含新远程工作区的 ID。与 `--workspace` 和 `--target-port` 互斥"
+help = "使用 --into-gui 创建并镜像远程工作区。不能与 --workspace 同时使用。"
 
 [cli.help._root.remote.attach.arg.name]
 help = "由 `--new-workspace` 创建的工作区名称（省略时使用远程默认值）"
@@ -3357,38 +3340,15 @@ long = """
 
 使用 `tasty port` 或端口文件查找远程端口，打开 `ssh -L` 隧道，然后发送 `system.info` 请求。成功响应表示实例可达。连接失败、超时、无效响应或错误响应表示检查失败；仅凭这些不能判断服务器已停止。参数名称与 `remote attach` 相同。"""
 
-[cli.help._root.remote.check.arg.ssh]
-help = "远程 SSH 目标，例如 --ssh user@host 或 --ssh host。与 `--profile` 互斥"
-
 [cli.help._root.remote.check.arg.profile]
-help = "使用已保存的 tasty-attach 配置档名称检查。从 `~/.tasty/remote-profiles.toml` 解析配置档，提供用户、端口、身份密钥及额外选项。与 `--ssh` 互斥。配置档中的值替代 `--remote-tasty` 和 `--remote-port-mode`"
-
-[cli.help._root.remote.check.arg.remote_tasty]
-help = "远程主机上 tasty 二进制文件的路径，用于端口发现的子命令步骤（`ssh host <path> port`）。默认为 \"tasty\"（假定在远程 PATH 中）"
-
-[cli.help._root.remote.check.arg.remote_port_mode]
-help = "远程端口发现模式：auto（默认）| subcommand | file-unix | file-windows"
+help = "已保存的 tasty-attach 配置名称"
 
 [cli.help._root.remote.workspaces]
 about = "通过 SSH 列出远程 tasty 实例的工作区"
-long = """
-通过 SSH 列出远程 tasty 实例的工作区。
-
-连接到 SSH 目标或附加配置档，获取远程 `workspace.list` 和 `attach.list` 并合并：每个工作区均报告其 ID、名称、窗格数、忙碌标志，以及是否已被其他客户端附加。用于查找 `remote attach --workspace` 所需的工作区 ID。只读；不改变本地用户状态（焦点等）。`--ssh 127.0.0.1:<port>` 通过回环直接连接，无需隧道（本地端到端检查）。
-
-本地 IPC 方法 `remote.workspaces` 提供相同功能。"""
-
-[cli.help._root.remote.workspaces.arg.ssh]
-help = "远程 SSH 目标，例如 --ssh user@host、--ssh host 或 --ssh 127.0.0.1:45123。与 `--profile` 互斥"
+long = "列出远程工作区、窗格数量和占用情况，并保留本地选择。\n\n使用 --profile <NAME> 选择已保存的 tasty-attach 配置。连接和端口发现设置均从配置中读取。"
 
 [cli.help._root.remote.workspaces.arg.profile]
-help = "使用已保存的 tasty-attach 配置档名称列出。与 `--ssh` 互斥。配置档中的值替代 `--remote-tasty` 和 `--remote-port-mode`"
-
-[cli.help._root.remote.workspaces.arg.remote_tasty]
-help = "远程主机上 tasty 二进制文件的路径（用于端口发现的子命令步骤）。默认为 \"tasty\""
-
-[cli.help._root.remote.workspaces.arg.remote_port_mode]
-help = "远程端口发现模式：auto（默认）| subcommand | file-unix | file-windows"
+help = "已保存的 tasty-attach 配置名称"
 
 [cli.help._root.remote.workspaces.arg.json]
 help = "输出 JSON 数组，替代供人阅读的文本（供脚本和界面调用方使用）"
@@ -3400,17 +3360,8 @@ long = """
 
 与 `remote workspaces` 对应的写入命令。将输出的 ID 传给 `tasty remote attach --workspace <id>`，即可在远程创建工作区并附加。远程的活动工作区不变。若还需在本地 GUI 中镜像，使用 `tasty remote attach --into-gui --new-workspace`。"""
 
-[cli.help._root.remote.new-workspace.arg.ssh]
-help = "远程 SSH 目标，例如 --ssh user@host、--ssh host 或 --ssh 127.0.0.1:45123。与 `--profile` 互斥"
-
 [cli.help._root.remote.new-workspace.arg.profile]
-help = "使用已保存的 tasty-attach 配置档名称创建。与 `--ssh` 互斥。配置档中的值替代 `--remote-tasty` 和 `--remote-port-mode`"
-
-[cli.help._root.remote.new-workspace.arg.remote_tasty]
-help = "远程主机上 tasty 二进制文件的路径（用于端口发现的子命令步骤）。默认为 \"tasty\""
-
-[cli.help._root.remote.new-workspace.arg.remote_port_mode]
-help = "远程端口发现模式：auto（默认）| subcommand | file-unix | file-windows"
+help = "已保存的 tasty-attach 配置名称"
 
 [cli.help._root.remote.new-workspace.arg.name]
 help = "新工作区名称（省略时使用远程默认值）"

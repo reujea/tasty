@@ -1,5 +1,7 @@
 # 원격 접속 프로필 + Passkey (remote_tool)
 
+프로필 이름은 종류와 관계없이 고유해야 한다. 대소문자와 앞뒤 공백을 구별한다. 기존 파일의 빈 이름에는 `unnamed(1)`부터, 중복 이름에는 첫 항목을 제외하고 `이름(1)`부터 비어 있는 번호를 붙인다. 저장에 실패하면 이번 실행에서 보정된 이름을 사용하고 경고를 남긴다.
+
 > Status: Implemented. 도구 메뉴 > **Remote connections**. 화면: [remote-tool](screens/remote-tool.md).
 > 설계 근거: 이 문서의 연결 프로필 구조와 [에이전트 메모리 시스템](../../design/systems/memory.md)의 비밀 저장 규칙.
 

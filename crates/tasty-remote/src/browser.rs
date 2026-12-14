@@ -137,7 +137,7 @@ impl Remote {
             let result = list_endpoint(
                 || {
                     let (target, tasty, mode, file) =
-                        crate::browse::resolve_connection_spec(Some(&profile), None, "", "")?;
+                        crate::browse::resolve_connection_spec(&profile)?;
                     crate::browse::resolve_endpoint(&target, &tasty, &mode, file.as_deref())
                 },
                 &token,

@@ -2125,12 +2125,10 @@ created = "リモートワークスペース #{} '{}' を作成しました — 
 [cli.remote_profile]
 unknown_shell = "不明な --shell '{}' (powershell|cmd|bash|zsh|auto)"
 ssh_added = "追加: ssh プロファイル '{}' ({})。"
-ssh_updated = "更新: ssh プロファイル '{}' ({})。"
 attach_ref_xor_host = "--ssh-ref と --host は同時に指定できません。接続方法をどちらか選んでください。"
 attach_needs_ref_or_host = "tasty-attach には --ssh-ref <name> または直接指定した --host が必要です。"
 attach_ref_missing = "警告: 参照先の ssh プロファイル '{}' はまだ存在しません (後から追加できます)。"
 attach_added = "追加: tasty-attach プロファイル '{}'。"
-attach_updated = "更新: tasty-attach プロファイル '{}'。"
 list_empty = "保存されたリモートプロファイルがありません (tasty tool remote-profile add-ssh ...)。"
 list_header = "名前             種類          ホスト/参照              詳細             状態"
 not_found = "リモートプロファイル '{}' が見つかりません。"
@@ -2341,9 +2339,6 @@ attach_profile_not_found = "tasty-attach プロファイル '{}' が見つかり
 surface_workspace_exclusive = "surface と --workspace は同時に使用できません。"
 raw_workspace_exclusive = "--raw は workspace attach と同時に使用できません (多重化ストリーム)。"
 attach_target_required = "attach 対象が必要です: <surface_id> または --workspace <id>。"
-ssh_profile_exclusive = "--ssh と --profile は同時に使用できません。"
-remote_attach_target_required = "リモート attach 対象が必要です (--ssh または --profile)。ローカル attach は `tasty debug attach` (debug ビルド) を使用してください。"
-remote_check_target_required = "リモート check 対象が必要です (--ssh または --profile)。"
 
 [cli.argv]
 not_utf8 = "エラー: {} 番目の引数に無効な UTF-8 が含まれています。プログラム名の直後の引数を 1 番として数えます。何も実行しておらず、送信もしていません。"
@@ -3232,8 +3227,8 @@ help = "URL（html 種別のとき）"
 about = "別ホストのサーフェス・ワークスペースにリモート（SSH）で attach する — `remote attach`"
 
 [cli.help._root.remote.attach]
-about = "SSH経由でリモートのサーフェス/ワークスペースに一度だけattach"
-long = "SSH 経由でリモートのサーフェスやワークスペースに一時的に接続します。\n\n`ssh -L` トンネルを通して attach セッションを実行します。接続先は `--ssh` または `--profile` で指定してください。"
+about = "保存済みのプロファイルでリモートのサーフェスまたはワークスペースに接続します"
+long = "保存済みのプロファイルでリモートのサーフェスまたはワークスペースに接続します\n\n--profile <NAME> で保存済みの tasty-attach プロファイルを選択します。接続とポート検出の設定はプロファイルから読み込みます。"
 
 [cli.help._root.remote.attach.arg.surface]
 help = "対象サーフェスID（明示指定。フォーカスから推測しません）。`--workspace` と併用不可"
@@ -3253,23 +3248,14 @@ help = "ワークスペースモードで `--send` の入力を受け取るリ�
 [cli.help._root.remote.attach.arg.raw]
 help = "生のブリッジモード：stdin/stdoutをそのまま転送（Ctrl+\\\\でdetach）"
 
-[cli.help._root.remote.attach.arg.ssh]
-help = "リモートSSH接続先（例：--ssh user@host、--ssh host）。`--profile` と併用不可"
-
 [cli.help._root.remote.attach.arg.profile]
-help = "保存済みの tasty-attach プロファイルで接続します。`~/.tasty/remote-profiles.toml` からユーザー、ポート、認証鍵、追加オプションを読み取ります。`--ssh` とは併用できません。`--remote-tasty` と `--remote-port-mode` の代わりにプロファイルの値を使います。"
-
-[cli.help._root.remote.attach.arg.remote_tasty]
-help = "リモートホストの tasty 実行ファイルのパスです。ポート照会コマンド (`ssh host <path> port`) に使います。既定値は \"tasty\" で、リモートの PATH 上にある必要があります。"
-
-[cli.help._root.remote.attach.arg.remote_port_mode]
-help = "リモートのポート発見方式: auto (既定) | subcommand | file-unix | file-windows"
+help = "保存済みの tasty-attach プロファイル名"
 
 [cli.help._root.remote.attach.arg.no_reconnect]
 help = "自動再接続を無効化（既定ではSSH切断時に待機時間を延ばしながら再接続）"
 
 [cli.help._root.remote.attach.arg.into_gui]
-help = "ローカルGUIにクライアントとしてリモートワークスペースをミラーに再構成するよう要求します。フォーカスは移動しません。`--ssh` または `--profile` を指定するとGUIがトンネルを自分で開き（`remote.attach` IPC）、コマンドは接続結果を待ちます。`--target-port` を指定すると転送済みのポートに接続し（`attach.into_gui` IPC）、`--ssh`・`--profile` は使いません。`--workspace`、または `--ssh`・`--profile` と `--new-workspace` が必須"
+help = "フォーカスを移さずにローカル GUI でリモートのワークスペースをミラーします。--workspace または --new-workspace を指定します。接続結果を待ちます。"
 
 [cli.help._root.remote.attach.arg.target_port]
 help = "`--into-gui` 用のリモートtastyサーバーのループバックポート（GUIの接続先）"
@@ -3278,7 +3264,7 @@ help = "`--into-gui` 用のリモートtastyサーバーのループバックポ
 help = "`--target-port` 用のリモートtastyサーバーの接続レコードファイル。省略時は、現在のユーザーの既知の Tasty のホームディレクトリからレコードを検索します"
 
 [cli.help._root.remote.attach.arg.new_workspace]
-help = "`--into-gui` と併用すると、リモートにワークスペースを作成してミラーします。応答に新しいリモートワークスペースIDが含まれます。`--workspace`・`--target-port` とは併用できません"
+help = "--into-gui でリモートのワークスペースを作成してミラーします。--workspace と併用できません。"
 
 [cli.help._root.remote.attach.arg.name]
 help = "`--new-workspace` で作成するワークスペース名（省略時はリモートの既定値）"
@@ -3290,33 +3276,15 @@ help = "`--new-workspace` で作成するワークスペースの作業ディレ
 about = "SSH経由でリモートtastyインスタンスの稼働を確認"
 long = "SSH 経由でリモートの tasty インスタンスに接続できるか確認します。\n\n`tasty port` またはポートファイルでリモートポートを探し、`ssh -L` トンネルを開いて `system.info` を要求します。成功応答を受け取ると接続可能と判断します。接続失敗、タイムアウト、不正な応答、エラー応答は確認に失敗したことを示しますが、それだけでサーバーの終了を意味するわけではありません。引数名は `remote attach` と同じです。"
 
-[cli.help._root.remote.check.arg.ssh]
-help = "リモートSSH接続先（例：--ssh user@host、--ssh host）。`--profile` と併用不可"
-
 [cli.help._root.remote.check.arg.profile]
-help = "保存済みの tasty-attach プロファイルで確認します。`~/.tasty/remote-profiles.toml` からユーザー、ポート、認証鍵、追加オプションを読み取ります。`--ssh` とは併用できません。`--remote-tasty` と `--remote-port-mode` の代わりにプロファイルの値を使います。"
-
-[cli.help._root.remote.check.arg.remote_tasty]
-help = "リモートホストの tasty 実行ファイルのパスです。ポート照会コマンド (`ssh host <path> port`) に使います。既定値は \"tasty\" で、リモートの PATH 上にある必要があります。"
-
-[cli.help._root.remote.check.arg.remote_port_mode]
-help = "リモートのポート発見方式: auto (既定) | subcommand | file-unix | file-windows"
+help = "保存済みの tasty-attach プロファイル名"
 
 [cli.help._root.remote.workspaces]
 about = "SSH経由でリモートtastyインスタンスのワークスペースを一覧表示"
-long = "SSH経由でリモートtastyインスタンスのワークスペースを一覧表示します。SSH接続先またはattachプロファイルに接続し、リモートの `workspace.list` と `attach.list` を統合します。各ワークスペースのID、名前、ペイン数、処理中フラグ、他クライアントのattach状態を表示します。`remote attach --workspace` のIDを探す際に使います。読み取り専用でローカルユーザーの状態（フォーカスなど）を変更しません。`--ssh 127.0.0.1:<port>` はトンネルなしでループバックへ直接接続します（ローカルのエンドツーエンド検証）。ローカルIPC `remote.workspaces` も同じ機能を提供します。"
-
-[cli.help._root.remote.workspaces.arg.ssh]
-help = "リモートSSH接続先（例：--ssh user@host、--ssh host、--ssh 127.0.0.1:45123）。`--profile` と併用不可"
+long = "ローカルの選択を維持したままリモートのワークスペース、ペイン数、占有状況を一覧表示します。\n\n--profile <NAME> で保存済みの tasty-attach プロファイルを選択します。接続とポート検出の設定はプロファイルから読み込みます。"
 
 [cli.help._root.remote.workspaces.arg.profile]
-help = "保存済みtasty-attachプロファイル名で一覧表示。`--ssh` と併用不可。プロファイルの値が `--remote-tasty` と `--remote-port-mode` を置き換えます"
-
-[cli.help._root.remote.workspaces.arg.remote_tasty]
-help = "リモートhostのtastyバイナリのパス（ポート探索サブコマンドで使用）。既定値は \"tasty\""
-
-[cli.help._root.remote.workspaces.arg.remote_port_mode]
-help = "リモートのポート発見方式: auto (既定) | subcommand | file-unix | file-windows"
+help = "保存済みの tasty-attach プロファイル名"
 
 [cli.help._root.remote.workspaces.arg.json]
 help = "人向けのテキストの代わりにJSON配列を出力（スクリプト・UI向け）"
@@ -3325,17 +3293,8 @@ help = "人向けのテキストの代わりにJSON配列を出力（スクリ�
 about = "SSH経由でリモートtastyインスタンスに新しいワークスペースを作成"
 long = "SSH経由でリモートtastyインスタンスに新しいワークスペースを作成します。`remote workspaces` に対応する書き込みコマンドです。出力されたIDを `tasty remote attach --workspace <id>` に渡すと、リモートで作成後にattachできます。リモートのアクティブワークスペースは変わりません。ローカルGUIにミラーするには `tasty remote attach --into-gui --new-workspace` を使います。"
 
-[cli.help._root.remote.new-workspace.arg.ssh]
-help = "リモートSSH接続先（例：--ssh user@host、--ssh host、--ssh 127.0.0.1:45123）。`--profile` と併用不可"
-
 [cli.help._root.remote.new-workspace.arg.profile]
-help = "保存済みtasty-attachプロファイル名で作成。`--ssh` と併用不可。プロファイルの値が `--remote-tasty` と `--remote-port-mode` を置き換えます"
-
-[cli.help._root.remote.new-workspace.arg.remote_tasty]
-help = "リモートhostのtastyバイナリのパス（ポート探索サブコマンドで使用）。既定値は \"tasty\""
-
-[cli.help._root.remote.new-workspace.arg.remote_port_mode]
-help = "リモートのポート発見方式: auto (既定) | subcommand | file-unix | file-windows"
+help = "保存済みの tasty-attach プロファイル名"
 
 [cli.help._root.remote.new-workspace.arg.name]
 help = "新しいワークスペース名（省略時はリモートの既定値）"

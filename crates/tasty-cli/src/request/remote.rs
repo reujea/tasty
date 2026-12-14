@@ -1,4 +1,4 @@
-//! `tasty remote attach --into-gui --ssh|--profile`의 `remote.attach` 인자.
+//! `tasty remote attach --into-gui --profile`의 `remote.attach` 인자.
 
 use crate::commands::RemoteCommands;
 
@@ -6,10 +6,7 @@ use crate::commands::RemoteCommands;
 pub(super) fn attach_params(command: &RemoteCommands) -> serde_json::Value {
     let RemoteCommands::Attach {
         workspace,
-        ssh,
         profile,
-        remote_tasty,
-        remote_port_mode,
         new_workspace,
         name,
         cwd,
@@ -18,12 +15,8 @@ pub(super) fn attach_params(command: &RemoteCommands) -> serde_json::Value {
     else {
         unreachable!("only remote attach opens a tunnel from the GUI");
     };
-    let mut params = serde_json::json!({
-        "remote_tasty": remote_tasty,
-        "remote_port_mode": remote_port_mode,
-    });
+    let mut params = serde_json::json!({});
     let optional = [
-        ("ssh", ssh.as_deref().map(serde_json::Value::from)),
         ("profile", profile.as_deref().map(serde_json::Value::from)),
         ("remote_workspace", workspace.map(serde_json::Value::from)),
         ("new_workspace", new_workspace.then_some(true.into())),
@@ -71,8 +64,6 @@ mod tests {
             json!({
                 "profile": "host",
                 "remote_workspace": 2,
-                "remote_tasty": "tasty",
-                "remote_port_mode": "auto",
             })
         );
     }
@@ -85,7 +76,7 @@ mod tests {
             "attach",
             "--into-gui",
             "--new-workspace",
-            "--ssh",
+            "--profile",
             "user@host",
             "--name",
             "build",
@@ -96,39 +87,34 @@ mod tests {
         assert_eq!(
             params,
             json!({
-                "ssh": "user@host",
+                "profile": "user@host",
                 "new_workspace": true,
                 "name": "build",
                 "cwd": "relative/on/remote",
-                "remote_tasty": "tasty",
-                "remote_port_mode": "auto",
             })
         );
     }
 
-    /// 기존 호출 형태는 그대로다. `--profile`을 함께 줘도 포트가 있으면 터널을 열지 않는다.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_target_port_keeps_attach_into_gui() {
-        for extra in [&[][..], &["--profile", "host"][..]] {
-            let mut args = vec![
-                "tasty",
-                "remote",
-                "attach",
-                "--into-gui",
-                "--workspace",
-                "2",
-                "--target-port",
-                "45123",
-            ];
-            args.extend_from_slice(extra);
-            let (method, params) = sent(&args);
-            assert_eq!(method, "attach.into_gui");
-            assert_eq!(params, json!({ "port": 45123, "workspace": 2 }));
-        }
+        let (method, params) = sent(&[
+            "tasty",
+            "remote",
+            "attach",
+            "--into-gui",
+            "--workspace",
+            "2",
+            "--target-port",
+            "45123",
+        ]);
+        assert_eq!(method, "attach.into_gui");
+        assert_eq!(params, json!({"port":45123,"workspace":2}));
     }
 
     /// 상대 `--record`는 경로 유틸의 실행 폴더 기준 절대 경로로 보낸다. GUI의 폴더는 호출자와 다르다.
     /// 생략하면 키를 싣지 않는 것이 위 시험의 대조다.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_relative_record_is_sent_as_an_absolute_path() {
         use tasty_utils::path_resolve::{
@@ -167,6 +153,7 @@ mod tests {
     /// 링크 경로 그대로 보내며, GUI가 그 경로를 읽는 레코드 reader는 링크를 거절한다. 링크 대상 경로는
     /// 읽힌다(대조: 따라간 경로를 보냈다면 거절을 지났다).
     #[cfg(unix)]
+    #[cfg(debug_assertions)]
     #[test]
     fn a_record_given_as_a_link_is_sent_unresolved_and_refused_by_the_reader() {
         use tasty_ipc::connection_record::{InstanceIdentity, PublishedRecord, read_record};
@@ -197,6 +184,7 @@ mod tests {
     }
 
     /// 레코드는 `--target-port`의 상대를 확인하는 값이라 포트 없이 받지 않는다.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_record_needs_a_target_port() {
         let parsed = Cli::try_parse_from([
@@ -212,17 +200,16 @@ mod tests {
         assert!(parsed.is_err());
     }
 
-    /// `--record`는 `--into-gui`의 연결만 읽는다. `--into-gui` 없이 `--ssh`·`--target-port`와 주면 일반 SSH
+    /// `--record`는 `--into-gui`의 연결만 읽는다. `--into-gui` 없이 `--target-port`와 주면 일반 SSH
     /// attach가 레코드를 읽지 않고 연결하므로 파싱 단계에서 거절한다. `--into-gui`를 더한 같은 호출이
     /// 파싱되는 것이 대조다.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_record_without_into_gui_is_refused() {
         let args = [
             "tasty",
             "remote",
             "attach",
-            "--ssh",
-            "host",
             "--workspace",
             "2",
             "--target-port",
@@ -244,16 +231,18 @@ mod tests {
     }
 
     #[test]
-    fn neither_a_target_nor_a_port_stays_on_attach_into_gui() {
-        let (method, _) = sent(&[
-            "tasty",
-            "remote",
-            "attach",
-            "--into-gui",
-            "--workspace",
-            "2",
-        ]);
-        assert_eq!(method, "attach.into_gui");
+    fn a_missing_profile_and_port_are_rejected_before_rpc() {
+        assert!(
+            Cli::try_parse_from([
+                "tasty",
+                "remote",
+                "attach",
+                "--into-gui",
+                "--workspace",
+                "2"
+            ])
+            .is_err()
+        );
     }
 
     /// 연결 끊기 대상은 mirror 의 로컬 workspace id 다. 원격 id 와 섞지 않도록 이름을 붙여 보낸다.

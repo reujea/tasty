@@ -5,10 +5,9 @@ use clap::Subcommand;
 
 #[derive(Subcommand)]
 pub enum RemoteCommands {
-    /// Attach to a remote surface/workspace over SSH (one-shot).
+    /// Attach to a remote surface or workspace using a saved profile.
     ///
-    /// Opens an `ssh -L` tunnel and runs the attach session through it; the
-    /// remote target comes from `--ssh` or `--profile`.
+    /// Use --profile <NAME> to select a saved tasty-attach profile. The profile supplies connection and port discovery settings.
     Attach {
         /// Target surface id (given explicitly, never inferred from focus).
         /// Mutually exclusive with `--workspace`.
@@ -33,60 +32,43 @@ pub enum RemoteCommands {
         /// Raw bridge mode: stdin/stdout passthrough (detach with Ctrl+\).
         #[arg(long)]
         raw: bool,
-        /// Remote SSH target, e.g. --ssh user@host or --ssh host. Mutually
-        /// exclusive with `--profile`.
+        /// Saved tasty-attach profile name.
         #[arg(long)]
-        ssh: Option<String>,
-        /// Attach using a saved tasty-attach profile name. The profile is
-        /// resolved from `~/.tasty/remote-profiles.toml` to supply
-        /// user/port/identity/extra options. Mutually exclusive with `--ssh`.
-        /// The profile's values replace `--remote-tasty` and
-        /// `--remote-port-mode`.
-        #[arg(long)]
+        #[cfg_attr(debug_assertions, arg(required_unless_present = "target_port"))]
+        #[cfg_attr(not(debug_assertions), arg(required = true))]
         profile: Option<String>,
-        /// Path to the tasty binary on the remote host, used by the subcommand
-        /// step of port discovery (`ssh host <path> port`). Defaults to "tasty"
-        /// (assumed to be on the remote PATH).
-        #[arg(long, default_value = "tasty")]
-        remote_tasty: String,
-        /// Remote port discovery mode: auto (default) | subcommand | file-unix |
-        /// file-windows.
-        #[arg(long, default_value = "auto")]
-        remote_port_mode: String,
         /// Disable automatic reconnection (by default the session reconnects
         /// with backoff when SSH drops).
         #[arg(long)]
         no_reconnect: bool,
         /// Ask the local GUI to become the client and rebuild the remote
-        /// workspace as a mirror, without moving focus. With `--ssh` or
-        /// `--profile` the GUI opens the tunnel itself (`remote.attach` IPC) and
-        /// the command waits for the connection result. With `--target-port` it
-        /// connects to a port you already forwarded (`attach.into_gui` IPC) and
-        /// `--ssh`/`--profile` are not used. Requires `--workspace`, or
-        /// `--new-workspace` with `--ssh`/`--profile`.
+        /// workspace as a mirror, without moving focus. The GUI opens the profile's
+        /// tunnel and waits for the result. Requires a workspace or --new-workspace.
         #[arg(long)]
         into_gui: bool,
         /// Loopback port of the remote tasty server for `--into-gui` (the port
         /// the GUI connects to).
-        #[arg(long)]
+        #[cfg_attr(debug_assertions, arg(long, requires = "into_gui", conflicts_with_all = ["profile", "new_workspace"]))]
+        #[cfg_attr(not(debug_assertions), arg(skip))]
         target_port: Option<u16>,
         /// Connection record file of the remote tasty server for
         /// `--target-port`. If omitted, the record is looked up in the current
         /// user's known Tasty home directories
-        #[arg(long, requires_all = ["target_port", "into_gui"])]
+        #[cfg_attr(debug_assertions, arg(long, requires_all = ["target_port", "into_gui"]))]
+        #[cfg_attr(not(debug_assertions), arg(skip))]
         record: Option<String>,
         /// With `--into-gui`, create a workspace on the remote and mirror it.
         /// The reply carries the new remote workspace id. Mutually exclusive
-        /// with `--workspace` and `--target-port`.
-        #[arg(long, requires = "into_gui", conflicts_with_all = ["surface", "workspace", "target_port"])]
+        /// with `--workspace`.
+        #[arg(long, requires = "into_gui", conflicts_with_all = ["surface", "workspace"])]
         new_workspace: bool,
         /// Name of the workspace made by `--new-workspace` (remote default if
         /// omitted).
-        #[arg(long, requires = "new_workspace", conflicts_with_all = ["surface", "workspace", "target_port"])]
+        #[arg(long, requires = "new_workspace", conflicts_with_all = ["surface", "workspace"])]
         name: Option<String>,
         /// Working directory of the workspace made by `--new-workspace`, as a
         /// path on the remote filesystem.
-        #[arg(long, requires = "new_workspace", conflicts_with_all = ["surface", "workspace", "target_port"])]
+        #[arg(long, requires = "new_workspace", conflicts_with_all = ["surface", "workspace"])]
         cwd: Option<String>,
     },
     /// Check whether a remote tasty instance is alive over SSH.
@@ -97,56 +79,24 @@ pub enum RemoteCommands {
     /// or error response means the check failed; it does not by itself show that
     /// the server stopped. Argument names match `remote attach`.
     Check {
-        /// Remote SSH target, e.g. --ssh user@host or --ssh host. Mutually
-        /// exclusive with `--profile`.
-        #[arg(long)]
-        ssh: Option<String>,
-        /// Check using a saved tasty-attach profile name. The profile is
-        /// resolved from `~/.tasty/remote-profiles.toml` to supply
-        /// user/port/identity/extra options. Mutually exclusive with `--ssh`.
-        /// The profile's values replace `--remote-tasty` and
-        /// `--remote-port-mode`.
-        #[arg(long)]
+        /// Saved tasty-attach profile name.
+        #[arg(long, required = true)]
         profile: Option<String>,
-        /// Path to the tasty binary on the remote host, used by the subcommand
-        /// step of port discovery (`ssh host <path> port`). Defaults to "tasty"
-        /// (assumed to be on the remote PATH).
-        #[arg(long, default_value = "tasty")]
-        remote_tasty: String,
-        /// Remote port discovery mode: auto (default) | subcommand | file-unix |
-        /// file-windows.
-        #[arg(long, default_value = "auto")]
-        remote_port_mode: String,
     },
     /// List the workspaces of a remote tasty instance over SSH.
     ///
-    /// Connects to the ssh target or attach profile, fetches the remote
+    /// Connects to the attach profile, fetches the remote
     /// `workspace.list` and `attach.list`, and merges them: each workspace is
     /// reported with its id, name, pane count, busy flag, and whether another
     /// client has it attached. Use this to discover the workspace id that
     /// `remote attach --workspace` expects. Read-only; the local user's state
-    /// (focus etc.) is untouched. `--ssh 127.0.0.1:<port>` connects directly
-    /// over loopback without a tunnel (local end-to-end checks).
+    /// (focus etc.) is untouched.
     ///
     /// The local IPC method `remote.workspaces` exposes the same capability.
     Workspaces {
-        /// Remote SSH target, e.g. --ssh user@host, --ssh host, or
-        /// --ssh 127.0.0.1:45123. Mutually exclusive with `--profile`.
-        #[arg(long)]
-        ssh: Option<String>,
-        /// List using a saved tasty-attach profile name. Mutually exclusive
-        /// with `--ssh`. The profile's values replace `--remote-tasty` and
-        /// `--remote-port-mode`.
-        #[arg(long)]
+        /// Saved tasty-attach profile name.
+        #[arg(long, required = true)]
         profile: Option<String>,
-        /// Path to the tasty binary on the remote host (used by the subcommand
-        /// step of port discovery). Defaults to "tasty".
-        #[arg(long, default_value = "tasty")]
-        remote_tasty: String,
-        /// Remote port discovery mode: auto (default) | subcommand | file-unix |
-        /// file-windows.
-        #[arg(long, default_value = "auto")]
-        remote_port_mode: String,
         /// Print a JSON array instead of human-readable text (for scripts and
         /// UI consumers).
         #[arg(long)]
@@ -160,23 +110,9 @@ pub enum RemoteCommands {
     /// change. To also mirror it in the local GUI, use
     /// `tasty remote attach --into-gui --new-workspace`.
     NewWorkspace {
-        /// Remote SSH target, e.g. --ssh user@host, --ssh host, or
-        /// --ssh 127.0.0.1:45123. Mutually exclusive with `--profile`.
-        #[arg(long)]
-        ssh: Option<String>,
-        /// Create using a saved tasty-attach profile name. Mutually exclusive
-        /// with `--ssh`. The profile's values replace `--remote-tasty` and
-        /// `--remote-port-mode`.
-        #[arg(long)]
+        /// Saved tasty-attach profile name.
+        #[arg(long, required = true)]
         profile: Option<String>,
-        /// Path to the tasty binary on the remote host (used by the subcommand
-        /// step of port discovery). Defaults to "tasty".
-        #[arg(long, default_value = "tasty")]
-        remote_tasty: String,
-        /// Remote port discovery mode: auto (default) | subcommand | file-unix |
-        /// file-windows.
-        #[arg(long, default_value = "auto")]
-        remote_port_mode: String,
         /// Name of the new workspace (remote default if omitted).
         #[arg(long)]
         name: Option<String>,
@@ -288,19 +224,14 @@ pub enum RemoteCommands {
 }
 
 impl RemoteCommands {
-    // GUI가 터널을 직접 여는 mirror 요청인지. `--target-port`가 있으면 호출자가 연 터널을 쓰는
-    // `attach.into_gui`이고, 대상도 포트도 없으면 그 메서드의 인자 오류로 답한다.
     pub(crate) fn gui_opens_tunnel(&self) -> bool {
         matches!(
             self,
             Self::Attach {
                 into_gui: true,
                 target_port: None,
-                ssh,
-                profile,
-                new_workspace,
                 ..
-            } if ssh.is_some() || profile.is_some() || *new_workspace
+            }
         )
     }
 }

@@ -100,7 +100,7 @@ impl App {
             self.ipc_dispatch_remote_attach(cmd, caller);
             return IpcStep::Handled;
         }
-        if cmd.request.method == "attach.into_gui" {
+        if cfg!(debug_assertions) && cmd.request.method == "attach.into_gui" {
             self.ipc_dispatch_attach_into_gui(cmd, caller);
             return IpcStep::Handled;
         }

@@ -1334,7 +1334,7 @@ fn handle_system_info(
 pub(crate) fn host_capabilities() -> serde_json::Value {
     #[cfg_attr(feature = "gui", allow(unused_mut))]
     let mut caps = tasty_ipc::capability::capabilities_json();
-    #[cfg(not(feature = "gui"))]
+    #[cfg(not(all(feature = "gui", debug_assertions)))]
     if let Some(list) = caps.as_array_mut() {
         list.retain(|c| c["name"] != tasty_ipc::attach_record::CAPABILITY);
     }
@@ -1613,7 +1613,7 @@ mod system_info_tests {
         assert!(names.contains(&tasty_ipc::client::IDEMPOTENCY_CAPABILITY));
         assert_eq!(
             names.contains(&tasty_ipc::attach_record::CAPABILITY),
-            cfg!(feature = "gui"),
+            cfg!(all(feature = "gui", debug_assertions)),
             "{names:?}"
         );
     }

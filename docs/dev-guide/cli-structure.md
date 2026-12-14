@@ -40,7 +40,7 @@ SSH 터널 경유 조회(`remote workspaces`)가 여기 속한다. 용어 정의
 3. 클라이언트 주도면 `local/` 에 실행 모듈 + `ClientCommand` 구현을 추가하고,
    `dispatch.rs` 의 `classify` 에 arm 하나를 더한다. 여기서도 `run.rs`는 수정하지 않는다.
 
-인자 조합 검증(`--ssh` + `--profile` 상호배타 등)은 `classify` 에서 끝낸다 —
+인자 조합 검증(`--surface`와 `--workspace`의 상호 배타 등)은 `classify` 에서 끝낸다 —
 검증 실패는 통신을 시작하기 전에 나야 한다.
 
 ## 도움말 문구

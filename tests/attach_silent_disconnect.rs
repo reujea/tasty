@@ -319,7 +319,7 @@ fn remote_attach_to_the_own_port_is_refused_before_any_attempt() {
     let reply = server.call_raw(
         "remote.attach",
         json!({
-            "ssh": format!("127.0.0.1:{}", server.port()),
+            "profile": server.loopback_profile(server.port()),
             "remote_workspace": ws.id,
         }),
     );
@@ -354,7 +354,7 @@ fn remote_attach_new_workspace_to_the_own_port_creates_nothing() {
     let reply = server.call_raw(
         "remote.attach",
         json!({
-            "ssh": format!("127.0.0.1:{}", server.port()),
+            "profile": server.loopback_profile(server.port()),
             "new_workspace": true,
             "name": name,
         }),

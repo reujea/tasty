@@ -2125,12 +2125,10 @@ created = "원격 워크스페이스 #{} '{}' 생성됨 — {} (index={})"
 [cli.remote_profile]
 unknown_shell = "알 수 없는 --shell '{}' (powershell|cmd|bash|zsh|auto)"
 ssh_added = "추가: ssh 프로필 '{}' ({})."
-ssh_updated = "갱신: ssh 프로필 '{}' ({})."
 attach_ref_xor_host = "--ssh-ref와 --host는 함께 쓸 수 없습니다. 연결 방법 하나를 선택하세요."
 attach_needs_ref_or_host = "tasty-attach에는 --ssh-ref <name> 또는 직접 입력한 --host가 필요합니다."
 attach_ref_missing = "경고: 지정한 '{}' SSH 프로필이 아직 없습니다. 나중에 추가할 수 있습니다."
 attach_added = "추가: tasty-attach 프로필 '{}'."
-attach_updated = "갱신: tasty-attach 프로필 '{}'."
 list_empty = "저장된 원격 프로필이 없습니다 (tasty tool remote-profile add-ssh ...)."
 list_header = "이름             종류          호스트/참조              상세             상태"
 not_found = "'{}' 원격 프로필을 찾을 수 없습니다."
@@ -2341,9 +2339,6 @@ attach_profile_not_found = "'{}' tasty-attach 프로필을 찾을 수 없습니�
 surface_workspace_exclusive = "surface와 --workspace는 함께 쓸 수 없습니다."
 raw_workspace_exclusive = "--raw는 워크스페이스 attach에 사용할 수 없습니다(다중화 스트림)."
 attach_target_required = "attach 대상이 필요합니다: <surface_id> 또는 --workspace <id>."
-ssh_profile_exclusive = "--ssh와 --profile은 함께 쓸 수 없습니다."
-remote_attach_target_required = "원격 attach 대상을 --ssh 또는 --profile로 지정하세요. 로컬 attach는 debug 빌드에서 `tasty debug attach`를 사용하세요."
-remote_check_target_required = "확인할 원격 대상을 --ssh 또는 --profile로 지정하세요."
 
 [cli.argv]
 not_utf8 = "오류: {}번째 인자가 올바른 UTF-8이 아닙니다. 인자는 프로그램 이름 다음부터 1로 셉니다. 아무것도 실행하거나 전송하지 않았습니다."
@@ -3232,8 +3227,8 @@ help = "URL (html 종류일 때)"
 about = "다른 호스트의 서피스·워크스페이스에 원격(SSH) attach — `remote attach`"
 
 [cli.help._root.remote.attach]
-about = "SSH로 원격 서피스/워크스페이스에 일회성 attach"
-long = "SSH로 원격 서피스나 워크스페이스에 일회성으로 연결합니다.\n\n`ssh -L` 터널로 attach 세션을 실행합니다. 접속 대상은 `--ssh` 또는 `--profile`로 지정합니다."
+about = "저장된 프로필로 원격 서피스나 워크스페이스에 연결합니다"
+long = "저장된 프로필로 원격 서피스나 워크스페이스에 연결합니다\n\n--profile <NAME>으로 저장된 tasty-attach 프로필을 선택합니다. 접속과 포트 탐색 설정은 프로필에서 읽습니다."
 
 [cli.help._root.remote.attach.arg.surface]
 help = "대상 서피스 ID(명시적으로 지정하며 포커스에서 추론하지 않음). `--workspace`와 함께 사용 불가"
@@ -3253,23 +3248,14 @@ help = "워크스페이스 모드에서 `--send` 입력을 받을 원격 서피�
 [cli.help._root.remote.attach.arg.raw]
 help = "원시 브리지 모드: stdin/stdout 그대로 전달(Ctrl+\\\\로 detach)"
 
-[cli.help._root.remote.attach.arg.ssh]
-help = "원격 SSH 대상(예: --ssh user@host, --ssh host). `--profile`과 함께 사용 불가"
-
 [cli.help._root.remote.attach.arg.profile]
-help = "저장된 tasty-attach 프로필로 연결합니다. `~/.tasty/remote-profiles.toml`에서 사용자, 포트, 인증 키, 추가 옵션을 읽습니다. `--ssh`와 함께 사용할 수 없습니다. `--remote-tasty`와 `--remote-port-mode` 대신 프로필의 값을 사용합니다."
-
-[cli.help._root.remote.attach.arg.remote_tasty]
-help = "원격 호스트의 tasty 실행 파일 경로입니다. 포트 조회 명령(`ssh host <path> port`)에 사용합니다. 기본값은 \"tasty\"이며 원격 PATH에 있어야 합니다."
-
-[cli.help._root.remote.attach.arg.remote_port_mode]
-help = "원격 포트 발견 방식: auto (기본값) | subcommand | file-unix | file-windows"
+help = "저장된 tasty-attach 프로필 이름"
 
 [cli.help._root.remote.attach.arg.no_reconnect]
 help = "자동 재연결 비활성화(기본적으로 SSH 연결이 끊기면 지연을 늘리며 재연결)"
 
 [cli.help._root.remote.attach.arg.into_gui]
-help = "로컬 GUI가 클라이언트가 되어 원격 워크스페이스를 미러로 재구성하도록 요청합니다. 포커스는 옮기지 않습니다. `--ssh` 또는 `--profile`을 주면 GUI가 터널을 직접 열고(`remote.attach` IPC) 명령은 연결 결과를 기다립니다. `--target-port`를 주면 이미 포워딩한 포트에 연결하고(`attach.into_gui` IPC) `--ssh`·`--profile`은 쓰지 않습니다. `--workspace`, 또는 `--ssh`·`--profile`과 함께 `--new-workspace` 필수"
+help = "포커스를 옮기지 않고 로컬 GUI에 원격 워크스페이스를 미러합니다. --workspace 또는 --new-workspace를 지정합니다. 연결 결과가 나올 때까지 기다립니다."
 
 [cli.help._root.remote.attach.arg.target_port]
 help = "`--into-gui`용 원격 tasty 서버의 루프백 포트(GUI가 연결할 포트)"
@@ -3278,7 +3264,7 @@ help = "`--into-gui`용 원격 tasty 서버의 루프백 포트(GUI가 연결할
 help = "`--target-port`용 원격 tasty 서버의 연결 레코드 파일. 생략하면 현재 사용자의 알려진 Tasty 홈 디렉토리에서 레코드를 찾습니다"
 
 [cli.help._root.remote.attach.arg.new_workspace]
-help = "`--into-gui`와 함께 쓰면 원격에 워크스페이스를 만들어 미러합니다. 응답에 새 원격 워크스페이스 ID가 담깁니다. `--workspace`·`--target-port`와 함께 쓸 수 없습니다"
+help = "--into-gui로 원격 워크스페이스를 만들어 미러합니다. --workspace와 함께 쓸 수 없습니다."
 
 [cli.help._root.remote.attach.arg.name]
 help = "`--new-workspace`로 만들 워크스페이스 이름(생략하면 원격 기본값)"
@@ -3290,33 +3276,15 @@ help = "`--new-workspace`로 만들 워크스페이스의 작업 디렉터리. �
 about = "SSH로 원격 tasty 인스턴스의 생존 여부 확인"
 long = "SSH로 원격 tasty 인스턴스에 연결할 수 있는지 확인합니다.\n\n`tasty port` 또는 포트 파일로 원격 포트를 찾고 `ssh -L` 터널을 연 뒤 `system.info` 요청을 보냅니다. 성공 응답을 받아야 연결 가능하다고 판단합니다. 연결 실패, 시간 초과, 잘못된 응답, 오류 응답은 검사가 실패했다는 뜻이며 서버가 종료됐다는 증거는 아닙니다. 인자 이름은 `remote attach`와 같습니다."
 
-[cli.help._root.remote.check.arg.ssh]
-help = "원격 SSH 대상(예: --ssh user@host, --ssh host). `--profile`과 함께 사용 불가"
-
 [cli.help._root.remote.check.arg.profile]
-help = "저장된 tasty-attach 프로필로 확인합니다. `~/.tasty/remote-profiles.toml`에서 사용자, 포트, 인증 키, 추가 옵션을 읽습니다. `--ssh`와 함께 사용할 수 없습니다. `--remote-tasty`와 `--remote-port-mode` 대신 프로필의 값을 사용합니다."
-
-[cli.help._root.remote.check.arg.remote_tasty]
-help = "원격 호스트의 tasty 실행 파일 경로입니다. 포트 조회 명령(`ssh host <path> port`)에 사용합니다. 기본값은 \"tasty\"이며 원격 PATH에 있어야 합니다."
-
-[cli.help._root.remote.check.arg.remote_port_mode]
-help = "원격 포트 발견 방식: auto (기본값) | subcommand | file-unix | file-windows"
+help = "저장된 tasty-attach 프로필 이름"
 
 [cli.help._root.remote.workspaces]
 about = "SSH로 원격 tasty 인스턴스의 워크스페이스 나열"
-long = "SSH로 원격 tasty 인스턴스의 워크스페이스를 나열합니다. SSH 대상이나 attach 프로필로 연결하여 원격 `workspace.list`와 `attach.list`를 합칩니다. 워크스페이스별 ID, 이름, 페인 수, 실행 중 여부, 다른 클라이언트의 attach 여부를 표시합니다. `remote attach --workspace`에 필요한 ID를 찾을 때 사용합니다. 읽기 전용이며 로컬 사용자 상태(포커스 등)를 바꾸지 않습니다. `--ssh 127.0.0.1:<port>`는 터널 없이 루프백으로 직접 연결합니다(로컬 종단 간 검증). 로컬 IPC `remote.workspaces`도 같은 기능을 제공합니다."
-
-[cli.help._root.remote.workspaces.arg.ssh]
-help = "원격 SSH 대상(예: --ssh user@host, --ssh host, --ssh 127.0.0.1:45123). `--profile`과 함께 사용 불가"
+long = "로컬 선택을 유지하면서 원격 워크스페이스 목록과 각 페인 수, 점유 상태를 조회합니다.\n\n--profile <NAME>으로 저장된 tasty-attach 프로필을 선택합니다. 접속과 포트 탐색 설정은 프로필에서 읽습니다."
 
 [cli.help._root.remote.workspaces.arg.profile]
-help = "저장된 tasty-attach 프로필 이름으로 나열. `--ssh`와 함께 사용 불가. 프로필 값이 `--remote-tasty`와 `--remote-port-mode`를 대체"
-
-[cli.help._root.remote.workspaces.arg.remote_tasty]
-help = "원격 host의 tasty 바이너리 경로(포트 탐색 하위 명령에 사용). 기본값 \"tasty\""
-
-[cli.help._root.remote.workspaces.arg.remote_port_mode]
-help = "원격 포트 발견 방식: auto (기본값) | subcommand | file-unix | file-windows"
+help = "저장된 tasty-attach 프로필 이름"
 
 [cli.help._root.remote.workspaces.arg.json]
 help = "텍스트 대신 JSON 배열로 출력(스크립트나 UI에서 사용)"
@@ -3325,17 +3293,8 @@ help = "텍스트 대신 JSON 배열로 출력(스크립트나 UI에서 사용)"
 about = "SSH로 원격 tasty 인스턴스에 새 워크스페이스 생성"
 long = "SSH로 원격 tasty 인스턴스에 새 워크스페이스를 만듭니다. `remote workspaces`로 목록을 조회하는 대신 새 항목을 생성하는 명령입니다. 출력된 ID를 `tasty remote attach --workspace <id>`에 지정하면 생성한 워크스페이스에 연결할 수 있습니다. 원격의 활성 워크스페이스는 바뀌지 않습니다. 로컬 GUI에 미러까지 하려면 `tasty remote attach --into-gui --new-workspace`를 사용합니다."
 
-[cli.help._root.remote.new-workspace.arg.ssh]
-help = "원격 SSH 대상(예: --ssh user@host, --ssh host, --ssh 127.0.0.1:45123). `--profile`과 함께 사용 불가"
-
 [cli.help._root.remote.new-workspace.arg.profile]
-help = "저장된 tasty-attach 프로필 이름으로 생성. `--ssh`와 함께 사용 불가. 프로필 값이 `--remote-tasty`와 `--remote-port-mode`를 대체"
-
-[cli.help._root.remote.new-workspace.arg.remote_tasty]
-help = "원격 host의 tasty 바이너리 경로(포트 탐색 하위 명령에 사용). 기본값 \"tasty\""
-
-[cli.help._root.remote.new-workspace.arg.remote_port_mode]
-help = "원격 포트 발견 방식: auto (기본값) | subcommand | file-unix | file-windows"
+help = "저장된 tasty-attach 프로필 이름"
 
 [cli.help._root.remote.new-workspace.arg.name]
 help = "새 워크스페이스 이름(생략하면 원격 기본값)"

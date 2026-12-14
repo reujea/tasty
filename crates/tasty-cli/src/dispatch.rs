@@ -128,10 +128,7 @@ fn classify(command: &Commands) -> Result<Option<Box<dyn ClientCommand + '_>>> {
                     send,
                     send_to,
                     raw,
-                    ssh,
                     profile,
-                    remote_tasty,
-                    remote_port_mode,
                     no_reconnect,
                     into_gui: false,
                     target_port: _,
@@ -147,10 +144,7 @@ fn classify(command: &Commands) -> Result<Option<Box<dyn ClientCommand + '_>>> {
             send,
             send_to: *send_to,
             raw: *raw,
-            ssh,
             profile,
-            remote_tasty,
-            remote_port_mode,
             no_reconnect: *no_reconnect,
         }),
         Commands::Remote { command: remote }
@@ -163,51 +157,24 @@ fn classify(command: &Commands) -> Result<Option<Box<dyn ClientCommand + '_>>> {
             command: RemoteCommands::Detach { all: true, .. },
         } => Box::new(crate::local::remote_detach::RemoteDetachAll),
         Commands::Remote {
-            command:
-                RemoteCommands::Check {
-                    ssh,
-                    profile,
-                    remote_tasty,
-                    remote_port_mode,
-                },
-        } => Box::new(crate::local::RemoteCheck {
-            ssh,
-            profile,
-            remote_tasty,
-            remote_port_mode,
-        }),
+            command: RemoteCommands::Check { profile },
+        } => Box::new(crate::local::RemoteCheck { profile }),
         Commands::Remote {
-            command:
-                RemoteCommands::Workspaces {
-                    ssh,
-                    profile,
-                    remote_tasty,
-                    remote_port_mode,
-                    json,
-                },
+            command: RemoteCommands::Workspaces { profile, json },
         } => Box::new(crate::local::RemoteWorkspaces {
-            ssh,
             profile,
-            remote_tasty,
-            remote_port_mode,
             json: *json,
         }),
         Commands::Remote {
             command:
                 RemoteCommands::NewWorkspace {
-                    ssh,
                     profile,
-                    remote_tasty,
-                    remote_port_mode,
                     name,
                     cwd,
                     json,
                 },
         } => Box::new(crate::local::RemoteNewWorkspace {
-            ssh,
             profile,
-            remote_tasty,
-            remote_port_mode,
             name,
             cwd,
             json: *json,

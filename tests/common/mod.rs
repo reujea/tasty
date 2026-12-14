@@ -537,6 +537,29 @@ impl TastyInstance {
         self.process.id()
     }
 
+    #[allow(dead_code)]
+    pub fn loopback_profile(&self, port: u16) -> String {
+        use std::io::Write;
+        let name = format!("loopback-{port}");
+        let file = self.tasty_home().join("remote-profiles.toml");
+        let _held = tasty_utils::file_replace::lock(&file).unwrap();
+        if !std::fs::read_to_string(&file)
+            .unwrap_or_default()
+            .contains(&format!("name = '{name}'"))
+        {
+            let mut out = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&file)
+                .unwrap();
+            let text = format!(
+                "\n[[profile]]\nname = '{name}'\nkind = 'tasty-attach'\n[profile.fields]\nhost = '127.0.0.1:{port}'\n"
+            );
+            out.write_all(text.as_bytes()).unwrap();
+        }
+        name
+    }
+
     /// 설정 변경·reload 시험에 쓰는 격리 TASTY_HOME.
     #[allow(dead_code)] // 일부 test binary 만 사용
     pub fn tasty_home(&self) -> PathBuf {

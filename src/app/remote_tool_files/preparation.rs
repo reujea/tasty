@@ -117,7 +117,7 @@ fn profile_value(f: &ProfileForm, validate: bool) -> Result<(RemoteProfile, bool
     if validate && kind.is_empty() {
         return Err(t("remote_tool.err_type_empty").to_string());
     }
-    let name = f.name.trim();
+    let name = f.name.as_str();
     if validate && name.is_empty() {
         return Err(t("remote_tool.err_name_empty").to_string());
     }
@@ -169,7 +169,7 @@ fn profile_value(f: &ProfileForm, validate: bool) -> Result<(RemoteProfile, bool
 }
 
 fn attach_value(f: &AttachForm, validate: bool) -> Result<RemoteProfile, String> {
-    let name = f.name.trim();
+    let name = f.name.as_str();
     if validate && name.is_empty() {
         return Err(t("remote_tool.err_name_empty").to_string());
     }

@@ -197,10 +197,7 @@ pub struct RemoteAttach<'a> {
     pub send: &'a Option<String>,
     pub send_to: Option<u32>,
     pub raw: bool,
-    pub ssh: &'a Option<String>,
     pub profile: &'a Option<String>,
-    pub remote_tasty: &'a str,
-    pub remote_port_mode: &'a str,
     pub no_reconnect: bool,
 }
 impl ClientCommand for RemoteAttach<'_> {
@@ -211,16 +208,11 @@ impl ClientCommand for RemoteAttach<'_> {
                 tasty_i18n::t("cli.dispatch.surface_workspace_exclusive")
             );
         }
-        if self.ssh.is_some() && self.profile.is_some() {
-            anyhow::bail!("{}", tasty_i18n::t("cli.dispatch.ssh_profile_exclusive"));
-        }
-        let (target, rt, pm, pf) = resolve_attach_spec(
-            self.profile.as_deref(),
-            self.ssh.as_deref(),
-            self.remote_tasty,
-            self.remote_port_mode,
-            tasty_i18n::t("cli.dispatch.remote_attach_target_required"),
-        )?;
+        let profile = self
+            .profile
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("--profile"))?;
+        let (target, rt, pm, pf) = crate::remote_browse::resolve_connection_spec(profile)?;
         if let Some(ws) = self.workspace {
             if self.raw {
                 anyhow::bail!("{}", tasty_i18n::t("cli.dispatch.raw_workspace_exclusive"));
@@ -256,23 +248,15 @@ impl ClientCommand for RemoteAttach<'_> {
 
 /// 원격 포트를 찾고 SSH 터널로 system.info 응답을 확인한다. 포트 파일만으로 생존을 판단하지 않는다.
 pub struct RemoteCheck<'a> {
-    pub ssh: &'a Option<String>,
     pub profile: &'a Option<String>,
-    pub remote_tasty: &'a str,
-    pub remote_port_mode: &'a str,
 }
 impl ClientCommand for RemoteCheck<'_> {
     fn run(self: Box<Self>, _ctx: &ClientCtx<'_>) -> Result<()> {
-        if self.ssh.is_some() && self.profile.is_some() {
-            anyhow::bail!("{}", tasty_i18n::t("cli.dispatch.ssh_profile_exclusive"));
-        }
-        let (target, rt, pm, pf) = resolve_attach_spec(
-            self.profile.as_deref(),
-            self.ssh.as_deref(),
-            self.remote_tasty,
-            self.remote_port_mode,
-            tasty_i18n::t("cli.dispatch.remote_check_target_required"),
-        )?;
+        let profile = self
+            .profile
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("--profile"))?;
+        let (target, rt, pm, pf) = crate::remote_browse::resolve_connection_spec(profile)?;
         crate::local::remote_check::run_remote_check(target, &rt, &pm, pf.as_deref())
     }
 }
@@ -280,23 +264,16 @@ impl ClientCommand for RemoteCheck<'_> {
 /// `tasty remote workspaces` — 원격 tasty 의 워크스페이스 목록 조회(browse).
 /// 순수 조회라 로컬 사용자 상태(focus)에 닿지 않는다(docs/design/policies/focus.md).
 pub struct RemoteWorkspaces<'a> {
-    pub ssh: &'a Option<String>,
     pub profile: &'a Option<String>,
-    pub remote_tasty: &'a str,
-    pub remote_port_mode: &'a str,
     pub json: bool,
 }
 impl ClientCommand for RemoteWorkspaces<'_> {
     fn run(self: Box<Self>, _ctx: &ClientCtx<'_>) -> Result<()> {
-        if self.ssh.is_some() && self.profile.is_some() {
-            anyhow::bail!("{}", tasty_i18n::t("cli.dispatch.ssh_profile_exclusive"));
-        }
-        let (target, rt, pm, pf) = crate::remote_browse::resolve_connection_spec(
-            self.profile.as_deref(),
-            self.ssh.as_deref(),
-            self.remote_tasty,
-            self.remote_port_mode,
-        )?;
+        let profile = self
+            .profile
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("--profile"))?;
+        let (target, rt, pm, pf) = crate::remote_browse::resolve_connection_spec(profile)?;
         crate::local::remote_workspaces::run_remote_workspaces(
             target,
             &rt,
@@ -310,25 +287,18 @@ impl ClientCommand for RemoteWorkspaces<'_> {
 /// `tasty remote new-workspace` — 원격 tasty 에 워크스페이스 생성(원격 mutate).
 /// 로컬 사용자 상태에 닿지 않는다(docs/design/policies/focus.md).
 pub struct RemoteNewWorkspace<'a> {
-    pub ssh: &'a Option<String>,
     pub profile: &'a Option<String>,
-    pub remote_tasty: &'a str,
-    pub remote_port_mode: &'a str,
     pub name: &'a Option<String>,
     pub cwd: &'a Option<String>,
     pub json: bool,
 }
 impl ClientCommand for RemoteNewWorkspace<'_> {
     fn run(self: Box<Self>, _ctx: &ClientCtx<'_>) -> Result<()> {
-        if self.ssh.is_some() && self.profile.is_some() {
-            anyhow::bail!("{}", tasty_i18n::t("cli.dispatch.ssh_profile_exclusive"));
-        }
-        let (target, rt, pm, pf) = crate::remote_browse::resolve_connection_spec(
-            self.profile.as_deref(),
-            self.ssh.as_deref(),
-            self.remote_tasty,
-            self.remote_port_mode,
-        )?;
+        let profile = self
+            .profile
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("--profile"))?;
+        let (target, rt, pm, pf) = crate::remote_browse::resolve_connection_spec(profile)?;
         crate::local::remote_new_workspace::run_remote_new_workspace(
             target,
             &rt,
@@ -481,40 +451,5 @@ impl ClientCommand for DebugAttach<'_> {
             self.raw,
             ctx.port_file,
         )
-    }
-}
-
-/// 원격 접속 스펙 결정: 저장 프로필(비활성 거부) → `SshTarget`(+remote_tasty/
-/// port_mode 대체), 없으면 1회성 `--ssh`. 둘 다 없으면 `missing` 문구로 거부한다.
-///
-/// `attach` 와 `check` 가 같은 규칙을 쓰되 대상 미지정 문구만 다르다.
-fn resolve_attach_spec(
-    profile: Option<&str>,
-    ssh: Option<&str>,
-    remote_tasty: &str,
-    remote_port_mode: &str,
-    missing: &str,
-) -> Result<(crate::ssh::SshTarget, String, String, Option<String>)> {
-    match profile {
-        Some(name) => {
-            let profiles = tasty_remote_profiles::RemoteProfiles::load();
-            let passkeys = tasty_remote_profiles::Passkeys::load();
-            let Some(p) = profiles.get(name) else {
-                anyhow::bail!(
-                    "{}",
-                    tasty_i18n::t_fmt("cli.remote_profile.not_found_list_hint", name)
-                );
-            };
-            crate::ssh::resolve_attach_target(p, &profiles, &passkeys)
-        }
-        None => match ssh {
-            Some(dest) => Ok((
-                crate::ssh::SshTarget::parse(dest),
-                remote_tasty.to_string(),
-                remote_port_mode.to_string(),
-                None,
-            )),
-            None => anyhow::bail!("{missing}"),
-        },
     }
 }

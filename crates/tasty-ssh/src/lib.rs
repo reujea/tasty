@@ -110,8 +110,8 @@ pub fn resolve_attach_target(
 ) -> Result<(SshTarget, String, String, Option<String>)> {
     let v = p.as_attach().ok_or_else(|| {
         anyhow::anyhow!(
-            "attach 는 tasty-attach kind 프로필만 지원합니다 (kind='{}')",
-            p.kind
+            "attach 는 tasty-attach kind 프로필만 지원합니다 (kind='{}'). tasty tool remote-profile add-attach --name <name> --ssh-ref {}",
+            p.kind, p.name
         )
     })?;
 
