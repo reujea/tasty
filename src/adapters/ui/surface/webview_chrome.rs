@@ -41,19 +41,11 @@ impl WebviewTile {
             Self::Plain => th.bg_panel().to_egui(),
         }
     }
-
-    /// no page 글리프. `text-disabled`는 Latte unfocused 바탕 위에서 3에 못 미친다.
-    fn no_page_glyph(self, th: &Theme) -> egui::Color32 {
-        match self {
-            Self::Bed { .. } => th.glyph_dim().to_egui(),
-            Self::Plain => th.text_disabled().to_egui(),
-        }
-    }
 }
 
 /// webview-kind surface 의 host chrome 을 패널에 그린다. `nav` 가 Loading/Failed 면
 /// 해당 상태 chrome, 그 외(Idle/Done)는 `url` 유무로 boundary(Some)/placeholder(None).
-/// boundary는 배경·테두리만 있는 빈 타일이다. 페이지가 잠시 가려진 동안에만 보이므로
+/// boundary는 배경만 있는 빈 타일이다. 페이지가 잠시 가려진 동안에만 보이므로
 /// 글리프·라벨·URL을 그리지 않는다. Failed의 URL 줄은 [`chrome_caption`]이 고른 문자열을 보인다.
 /// 배치와 그리기는 갤러리와 같은 [`tasty_ui_widgets::webview_page_tile`]이 맡는다.
 /// `empty_hint`는 빈 안내 아래에 보일 caption이다(html surface의 주소창 안내).
@@ -68,7 +60,7 @@ pub fn draw_webview_chrome(
 ) {
     let th = theme::theme();
     let notice = crate::boot::display_backend::current_notice();
-    let state = page_state(tile, &th, url, page_label, nav, notice);
+    let state = page_state(url, page_label, nav, notice);
     // 안내 아래에는 주소창 안내를 두지 않는다. 페이지를 열 수 없는 상태라 안내가 맞지 않는다.
     let empty_hint = empty_hint.filter(|_| notice.is_none());
     tasty_ui_widgets::webview_page_tile(ui, &th, tile.bg(&th), content, state, empty_hint);
@@ -77,8 +69,6 @@ pub fn draw_webview_chrome(
 /// 타일 상태를 고른다. 표시 경로 때문에 이 프로세스가 WebView를 만들 수 없으면(`notice`) 탐색 상태와
 /// 관계없이 그 안내다. 그때는 어느 surface에도 WebView가 생기지 않는다.
 fn page_state<'a>(
-    tile: WebviewTile,
-    th: &Theme,
     url: Option<&'a str>,
     page_label: Option<&'a str>,
     nav: NavState,
@@ -99,11 +89,10 @@ fn page_state<'a>(
         NavState::Loading => WebviewPageState::Loading {
             title: crate::i18n::t("webview.loading"),
         },
-        // URL이 있으면 boundary: 배경·테두리만 남긴다.
+        // URL이 있으면 boundary: 배경만 남긴다.
         NavState::Idle | NavState::Done if url.is_some() => WebviewPageState::Boundary,
         NavState::Idle | NavState::Done => WebviewPageState::Empty {
             title: crate::i18n::t("webview.no_page"),
-            glyph: tile.no_page_glyph(th),
         },
     }
 }
@@ -129,11 +118,9 @@ mod tests {
             let off = WebviewTile::of(FocusMark::Bed, false);
             assert_eq!(on.bg(&th), th.surface_bed_focused().to_egui());
             assert_eq!(off.bg(&th), th.surface_bed_unfocused().to_egui());
-            assert_eq!(on.no_page_glyph(&th), th.glyph_dim().to_egui());
             for focused in [true, false] {
                 let plain = WebviewTile::of(FocusMark::Edge, focused);
                 assert_eq!(plain.bg(&th), th.bg_panel().to_egui());
-                assert_eq!(plain.no_page_glyph(&th), th.text_disabled().to_egui());
             }
         }
     }
@@ -143,8 +130,6 @@ mod tests {
     fn a_display_notice_replaces_every_navigation_state() {
         use super::{NavState, WebviewPageState, page_state};
         use tasty_ui_widgets::DisplayNotice;
-        let th = tasty_themes::mocha_fallback();
-        let tile = WebviewTile::of(FocusMark::Edge, true);
         for kind in DisplayNotice::ALL {
             for nav in [
                 NavState::Idle,
@@ -153,7 +138,7 @@ mod tests {
                 NavState::Failed,
             ] {
                 for url in [None, Some("file:///tmp/a.html")] {
-                    let state = page_state(tile, &th, url, None, nav, Some(kind));
+                    let state = page_state(url, None, nav, Some(kind));
                     let WebviewPageState::Notice { title, sub, at_end } = state else {
                         panic!("{kind:?} {nav:?}: {state:?}");
                     };
@@ -163,14 +148,7 @@ mod tests {
                 }
             }
         }
-        let gtk = page_state(
-            tile,
-            &th,
-            None,
-            None,
-            NavState::Idle,
-            Some(DisplayNotice::GtkInit),
-        );
+        let gtk = page_state(None, None, NavState::Idle, Some(DisplayNotice::GtkInit));
         assert!(matches!(gtk, WebviewPageState::Notice { sub: None, .. }));
     }
 
@@ -178,23 +156,21 @@ mod tests {
     #[test]
     fn without_a_notice_the_navigation_state_decides() {
         use super::{NavState, WebviewPageState, page_state};
-        let th = tasty_themes::mocha_fallback();
-        let tile = WebviewTile::of(FocusMark::Edge, true);
         let url = Some("https://tasty.dev");
         assert!(matches!(
-            page_state(tile, &th, url, None, NavState::Idle, None),
+            page_state(url, None, NavState::Idle, None),
             WebviewPageState::Boundary
         ));
         assert!(matches!(
-            page_state(tile, &th, url, None, NavState::Loading, None),
+            page_state(url, None, NavState::Loading, None),
             WebviewPageState::Loading { .. }
         ));
         assert!(matches!(
-            page_state(tile, &th, url, None, NavState::Failed, None),
+            page_state(url, None, NavState::Failed, None),
             WebviewPageState::Failed { .. }
         ));
         assert!(matches!(
-            page_state(tile, &th, None, None, NavState::Done, None),
+            page_state(None, None, NavState::Done, None),
             WebviewPageState::Empty { .. }
         ));
     }

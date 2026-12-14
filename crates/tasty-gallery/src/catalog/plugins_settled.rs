@@ -180,13 +180,7 @@ pub fn draw_doc_background(ui: &mut egui::Ui, theme: &Theme) {
         for (state, name) in html_chrome::TILE_STATES {
             for (focused, word) in [(true, "focused"), (false, "unfocused")] {
                 cluster(ui, theme, &format!("Chrome tile, {name}, {word}"), |ui| {
-                    html_chrome::state_tile(
-                        ui,
-                        theme,
-                        state,
-                        surface_bed(theme, focused),
-                        theme.glyph_dim(),
-                    );
+                    html_chrome::state_tile(ui, theme, state, surface_bed(theme, focused));
                 });
             }
         }

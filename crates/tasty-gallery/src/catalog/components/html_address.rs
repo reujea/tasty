@@ -468,7 +468,10 @@ pub(crate) fn page_placeholder(
         }),
         "empty" => Some(WebviewPageState::Empty {
             title: t("webview.no_page"),
-            glyph: theme.text_disabled().to_egui(),
+        }),
+        "failed" => Some(WebviewPageState::Failed {
+            title: t("webview.error"),
+            caption: Some(address),
         }),
         other => tasty_ui_widgets::DisplayNotice::ALL
             .into_iter()
@@ -495,49 +498,10 @@ pub(crate) fn page_placeholder(
     );
     body.set_clip_rect(ui.clip_rect().intersect(rect));
     body.spacing_mut().item_spacing.y = theme.spacing_sm.value();
-    let failed = page == "failed";
-    let sub = failed.then_some(address);
-    let glyph = theme.icon_glyph_size_md;
-    let block = if failed {
-        glyph + theme.spacing_sm + theme.font_size_body + theme.spacing_sm + theme.font_size_caption
-    } else {
-        theme.font_size_body
-    };
-    body.add_space(
-        ((LogicalPx(rect.height()) - block) / 2.0)
-            .max(LogicalPx(0.0))
-            .value(),
-    );
-    if failed {
-        body.add(
-            tasty_icons::ALERT_CIRCLE.image(glyph.value(), theme.accent_danger_raised().to_egui()),
-        );
-    }
-    let title = if failed {
-        t("webview.error")
-    } else {
-        "Native page area"
-    };
+    body.add_space(((rect.height() - theme.font_size_body.value()) / 2.0).max(0.));
     body.label(
-        egui::RichText::new(title)
+        egui::RichText::new("Native page area")
             .size(theme.font_size_body.value())
-            .color(
-                if failed {
-                    theme.accent_danger()
-                } else {
-                    theme.text_muted()
-                }
-                .to_egui(),
-            ),
+            .color(theme.text_muted().to_egui()),
     );
-    if let Some(sub) = sub {
-        body.add(
-            egui::Label::new(
-                egui::RichText::new(sub)
-                    .font(egui::FontId::monospace(theme.font_size_caption.value()))
-                    .color(theme.text_muted().to_egui()),
-            )
-            .truncate(),
-        );
-    }
 }

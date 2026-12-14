@@ -516,21 +516,20 @@ surface 는 트리에선 `RemoteSurface` marker. 네이티브 WebView 의 naviga
 (start/finish/fail)를 3 backend(WebView2 / WKNavigationDelegate / WebKitGTK)가 `NavState`
 (Idle/Loading/Done/Failed)로 host 에 전달하고, host 가 그 상태에 따라 chrome 을 그린다:
 
-- **Idle** — 문서 없음. placeholder(html 글리프 · "No page loaded"). html surface 는 그 아래에 주소창 힌트 caption(`text-muted`)을 더한다.
+- **Idle** — 문서 없음. placeholder(html 글리프 `glyph-dim` · "No page loaded"). html surface 는 그 아래에 주소창 힌트 caption(`text-muted`)을 더한다.
 - **Loading** — 탐색 중. WebView overlay 를 숨기고 `Spinner` + "Loading…" chrome.
 - **Done** — 성공. WebView overlay 가 페이지를 그린다. 메뉴/팝업으로 overlay 가 일시
   숨겨지거나(오버레이 모드가 숨김일 때다. 투명 모드에서는 페이지 위에 팝업을 합성하고, 불투명 모드에서는 페이지를 보인 채 팝업 상자만
-  가린다. OS 별 모드는 [WebView §egui 오버레이와 native WebView](../../design/systems/webview.md#egui-오버레이와-native-webview)에 있다), 토스트 카드가 이 surface 와 겹쳐 이 WebView 만 숨겨지면(지금 키를 받는 WebView 는 숨기지 않는다) 그 동안 boundary 타일이 보인다. boundary 는 `bg-panel` 배경과 1px `border-default`
-  테두리만 있는 빈 타일이며 글리프·라벨·URL 을 그리지 않는다.
+  가린다. OS 별 모드는 [WebView §egui 오버레이와 native WebView](../../design/systems/webview.md#egui-오버레이와-native-webview)에 있다), 토스트 카드가 이 surface 와 겹쳐 이 WebView 만 숨겨지면(지금 키를 받는 WebView 는 숨기지 않는다) 그 동안 boundary 타일이 보인다. boundary 는 `bg-panel` 배경만 있는 빈 타일이며 글리프·라벨·URL 을 그리지 않는다.
 - **표시 경로 안내** — Linux에서 표시 경로 때문에 WebView를 만들 수 없으면(네이티브 Wayland, x11을 허용하지 않는 `GDK_BACKEND`, GTK 초기화 실패) 위 상태 대신 info 글리프(`glyph-dim`)와 원인을 담은 제목, 해결책 줄(`text-muted`)을 그린다. 두 줄 모두 말줄임 없이 줄을 바꾸고 영역보다 길면 세로로 스크롤한다. 버튼·링크는 없다. kind와 판정은 [표시 경로 안내](../../design/systems/linux-display-backend.md#표시-경로-안내)에 있다. markdown과 html mirror도 같은 안내다.
-- **Failed** — 실패. overlay 를 숨긴 채 `ALERT_CIRCLE` + "Failed to load"(글리프·제목 `accent-danger-raised`)
+- **Failed** — 실패. overlay 를 숨긴 채 `ALERT_CIRCLE` + "Failed to load"(글리프 `accent-danger`, 제목 `accent-danger-raised`)
   + URL chrome. 실패 사유는 화면 대신 `tracing::warn!` 로그로만 남긴다. 이 상태에서는 스크립트
   차단 배너와 탭 표지를 그리지 않는다(아래 "스크립트 허용" 절).
 
 Failed chrome 의 URL 줄은 `webview.set_url` 의 선택 인자 `label` 을 먼저 보이고, label 이 없으면
 탐색 가능한 URL(`http(s)://`·`file://`)만 보인다. raw HTML 을 url 로 싣는 surface(markdown)는 label 로
 문서 경로를 보내므로 chrome 에 HTML 원문이 나오지 않는다. 줄은 mono `font_size_caption`(11) ·
-`text-muted` 한 줄이며 넘치면 말줄임한다. chrome 내용은 좌우에 `space-lg`(16) 여백을 둬(시안 타일의 내용 padding) 긴 줄이 패널 가장자리에 닿지 않는다. chrome 의 배치와 그리기는 공용 `tasty_ui_widgets::webview_page_tile` 이 맡고 갤러리의 Loading·빈 안내 표본도 같은 함수를 부른다. 판정은 `webview_chrome.rs::chrome_caption` 이며, 주소로 볼지는 로드 분기(주소로 열기 / raw HTML 싣기)와 같은 `webview::is_navigable_url` 이 정한다.
+`text-muted` 한 줄이며 넘치면 말줄임한다. 페이지 타일은 테두리 없이 `space-md` 여백을 두고 글리프·제목·보조 문구 사이를 `space-sm`만큼 띄운다. 보조 문구가 없어도 한 줄을 비워 세 상태의 글리프 위치를 유지한다. chrome 의 배치와 그리기는 공용 `tasty_ui_widgets::webview_page_tile` 이 맡고 갤러리의 Loading·빈 안내·실패 표본도 같은 함수를 부른다. 판정은 `webview_chrome.rs::chrome_caption` 이며, 주소로 볼지는 로드 분기(주소로 열기 / raw HTML 싣기)와 같은 `webview::is_navigable_url` 이 정한다.
 
 ### 디자인 토큰 매핑
 

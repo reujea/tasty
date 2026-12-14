@@ -1,5 +1,5 @@
 //! native WebView 아래에 깔리는 페이지 자리 타일. 페이지 자체는 OS WebView가 그린다.
-//! 바탕·테두리는 받은 영역(`ui.max_rect()`) 전체에 칠하고, 글리프·글자는 native WebView가 덮는
+//! 바탕은 받은 영역(`ui.max_rect()`) 전체에 칠하고, 글리프·글자는 native WebView가 덮는
 //! `content` 안으로 자른다. native 창이 비워 둔 분할선 여백으로 글자가 비치지 않게 하기 위해서다.
 //! 문구 번역, URL 줄 선택, 바탕 결정(surface 포커스 표현)은 호출자가 끝내고 넘긴다.
 
@@ -16,12 +16,9 @@ pub enum WebviewPageState<'a> {
         title: &'a str,
         caption: Option<&'a str>,
     },
-    /// 열린 페이지가 없다. 페이지 글리프(`glyph` 색)·`title`과, 있으면 caption 안내를 그린다.
-    Empty {
-        title: &'a str,
-        glyph: egui::Color32,
-    },
-    /// 페이지가 잠시 가려진 동안의 빈 타일. 바탕·테두리만 그린다.
+    /// 열린 페이지가 없다. 페이지 글리프(`glyph-dim`)·`title`과, 있으면 caption 안내를 그린다.
+    Empty { title: &'a str },
+    /// 페이지가 잠시 가려진 동안의 빈 타일. 바탕만 그린다.
     Boundary,
     /// WebView를 만들 수 없는 이유의 안내(정본 `HtmlPageState`의 표시 백엔드 kind). info 글리프, 원인을
     /// 담은 `title`, 해결책 `sub`를 그린다. 해결책은 끝까지 읽혀야 하므로 두 줄 모두 말줄임 없이
@@ -92,7 +89,7 @@ impl DisplayNotice {
 pub struct WebviewPageTileOutput {
     pub glyph: Option<egui::Rect>,
     pub title: Option<egui::Rect>,
-    /// Notice의 해결책 줄 자리. 해결책이 없어도 남긴 자리를 돌려준다.
+    /// 실패 주소나 빈 화면의 안내 줄. Notice는 해결책이 없어도 그 자리를 돌려준다.
     pub sub: Option<egui::Rect>,
     /// Notice 블록이 영역보다 커서 스크롤이 생겼는지.
     pub overflows: bool,
@@ -100,9 +97,17 @@ pub struct WebviewPageTileOutput {
     pub scroll: Option<egui::Rect>,
 }
 
-/// `ui.max_rect()` 전체에 `bg`와 1px 테두리를 칠하고 `state`의 안내를 가운데에 그린다.
-/// `empty_hint`는 빈 안내 아래의 caption이다. 글자는 Empty에서만 그리지만, 값이 있으면
-/// 상태와 관계없이 그 줄 높이를 블록에 넣어 세로 위치를 정한다.
+/// Height of the glyph, title and reserved caption, including both outer margins.
+pub fn webview_page_min_height(th: &Theme) -> LogicalPx {
+    th.spacing_md * 2.0
+        + th.icon_glyph_size_md
+        + th.spacing_sm * 2.0
+        + th.font_size_body * th.line_height_ui
+        + th.font_size_caption * th.line_height_ui
+}
+
+/// 타일 자체에는 테두리가 없다. 빈 화면·로딩·실패는 안내가 없는 경우에도 한 줄을
+/// 예약해 화면이 바뀌거나 주소창 안내가 사라져도 글리프의 위치를 유지한다.
 pub fn webview_page_tile(
     ui: &mut egui::Ui,
     theme: &Theme,
@@ -114,86 +119,80 @@ pub fn webview_page_tile(
     let th = theme;
     let panel_rect = ui.max_rect();
     ui.painter().rect_filled(panel_rect, 0.0, bg);
-    ui.painter().rect_stroke(
-        panel_rect,
-        0.0,
-        egui::Stroke::new(th.border_width.value(), th.border_default().to_egui()),
-        egui::StrokeKind::Inside,
-    );
     if let WebviewPageState::Notice { title, sub, at_end } = state {
         let area = panel_rect.intersect(content);
         return notice(ui, th, area, title, sub, at_end);
     }
 
-    let glyph = th.icon_glyph_size_md;
-    let hint_h = empty_hint.map_or(LogicalPx(0.0), |_| th.spacing_sm + th.font_size_caption);
-    let block_h = glyph + th.spacing_sm + th.font_size_body * 2.0 + hint_h;
-    let top_pad = ((LogicalPx(panel_rect.height()) - block_h) / 2.0).max(th.spacing_xl);
-
+    let glyph = th.icon_glyph_size_md.value();
+    let pad = th.spacing_md.value();
+    let gap = th.spacing_sm.value();
+    let body = (th.font_size_body * th.line_height_ui).value();
+    let caption = (th.font_size_caption * th.line_height_ui).value();
+    let block = webview_page_min_height(th).value() - pad * 2.;
+    let top = ((panel_rect.height() - block) / 2.0).max(pad);
+    let (title, ink, sub) = match state {
+        WebviewPageState::Failed { title, caption } => (title, th.accent_danger_raised(), caption),
+        WebviewPageState::Loading { title } => (title, th.text_muted(), None),
+        WebviewPageState::Empty { title } => (title, th.text_muted(), empty_hint),
+        WebviewPageState::Boundary | WebviewPageState::Notice { .. } => return Default::default(),
+    };
     let mut out = WebviewPageTileOutput::default();
-    // 시안 `HtmlTile`의 내용 padding 16(space-lg)을 좌우에 둬 긴 URL 줄이 가장자리에 닿지 않게 한다.
-    let content_rect = panel_rect.shrink2(egui::vec2(th.spacing_lg.value(), 0.0));
-    ui.scope_builder(
+    let content_rect = panel_rect.shrink2(egui::vec2(pad.min(panel_rect.width().max(0.) / 2.), 0.));
+    let mut ui = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(content_rect)
             .layout(egui::Layout::top_down(egui::Align::Center)),
-        |ui| {
-            ui.set_clip_rect(ui.clip_rect().intersect(content));
-            ui.add_space(top_pad.value());
-            match state {
-                WebviewPageState::Failed { title, caption } => {
-                    let g = ui.add(
-                        tasty_icons::ALERT_CIRCLE
-                            .image(glyph.value(), th.accent_danger_raised().to_egui()),
-                    );
-                    ui.add_space(th.spacing_sm.value());
-                    let l = label(ui, th, title, th.accent_danger_raised().to_egui());
-                    if let Some(caption) = caption {
-                        url_line(ui, th, caption);
-                    }
-                    out = WebviewPageTileOutput {
-                        glyph: Some(g.rect),
-                        title: Some(l.rect),
-                        ..Default::default()
-                    };
-                }
-                WebviewPageState::Loading { title } => {
-                    let g = crate::Spinner::new()
-                        .size(th.spinner_size.value())
-                        .show(ui, th);
-                    ui.add_space(th.spacing_sm.value());
-                    let l = label(ui, th, title, th.text_muted().to_egui());
-                    out = WebviewPageTileOutput {
-                        glyph: Some(g.rect),
-                        title: Some(l.rect),
-                        ..Default::default()
-                    };
-                }
-                WebviewPageState::Empty { title, glyph: ink } => {
-                    let g = ui.add(tasty_icons::HTML.image(glyph.value(), ink));
-                    ui.add_space(th.spacing_sm.value());
-                    let l = label(ui, th, title, th.text_muted().to_egui());
-                    if let Some(hint) = empty_hint {
-                        ui.add_space(th.spacing_sm.value());
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(hint)
-                                    .size(th.font_size_caption.value())
-                                    .color(th.text_muted().to_egui()),
-                            )
-                            .truncate(),
-                        );
-                    }
-                    out = WebviewPageTileOutput {
-                        glyph: Some(g.rect),
-                        title: Some(l.rect),
-                        ..Default::default()
-                    };
-                }
-                WebviewPageState::Boundary | WebviewPageState::Notice { .. } => {}
-            }
-        },
     );
+    ui.set_clip_rect(ui.clip_rect().intersect(content).intersect(panel_rect));
+    ui.spacing_mut().item_spacing.y = 0.;
+    ui.add_space(top);
+    let icon = match state {
+        WebviewPageState::Failed { .. } => {
+            ui.add(tasty_icons::ALERT_CIRCLE.image(glyph, th.accent_danger().to_egui()))
+        }
+        WebviewPageState::Empty { .. } => {
+            ui.add(tasty_icons::HTML.image(glyph, th.glyph_dim().to_egui()))
+        }
+        WebviewPageState::Loading { .. } => crate::Spinner::new()
+            .size(th.spinner_size.value())
+            .show(&mut ui, th),
+        _ => unreachable!(),
+    };
+    out.glyph = Some(icon.rect);
+    ui.add_space(gap);
+    out.title = Some(
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(title)
+                    .size(th.font_size_body.value())
+                    .line_height(Some(body))
+                    .color(ink.to_egui()),
+            )
+            .truncate(),
+        )
+        .rect,
+    );
+    if let Some(text) = sub {
+        let font = if matches!(state, WebviewPageState::Failed { .. }) {
+            egui::FontId::monospace(th.font_size_caption.value())
+        } else {
+            egui::FontId::proportional(th.font_size_caption.value())
+        };
+        ui.add_space(gap);
+        out.sub = Some(
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(text)
+                        .font(font)
+                        .line_height(Some(caption))
+                        .color(th.text_muted().to_egui()),
+                )
+                .truncate(),
+            )
+            .rect,
+        );
+    }
     out
 }
 
@@ -301,25 +300,4 @@ fn paint_centered(
     ui.painter()
         .galley(egui::pos2(rect.center().x, rect.top()), galley, ink);
     rect
-}
-
-/// URL 줄(mono caption · text-muted · 한 줄 말줄임).
-fn url_line(ui: &mut egui::Ui, th: &Theme, text: &str) {
-    ui.add(
-        egui::Label::new(
-            egui::RichText::new(text)
-                .font(egui::FontId::monospace(th.font_size_caption.value()))
-                .color(th.text_muted().to_egui()),
-        )
-        .truncate(),
-    );
-}
-
-/// 캡션 한 줄(body · 지정색).
-fn label(ui: &mut egui::Ui, th: &Theme, text: &str, color: egui::Color32) -> egui::Response {
-    ui.label(
-        egui::RichText::new(text)
-            .size(th.font_size_body.value())
-            .color(color),
-    )
 }

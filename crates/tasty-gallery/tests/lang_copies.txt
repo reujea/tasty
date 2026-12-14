@@ -142,9 +142,6 @@ src/catalog/components/file_picker/footer.rs	Type a file name	filepicker.save.na
 src/catalog/components/file_picker/footer.rs	{} selected	explorer.status.selected
 src/catalog/components/fullscreen_stage.rs	Notifications	fullscreen.notifications.title,notification_panel.window_title,settings.bars.widget_notifications,settings.notifications.heading,settings.tab.notifications
 src/catalog/components/git_viewer.rs	Refresh	explorer.nav.refresh,port_scanner.refresh
-src/catalog/components/html_chrome.rs	Failed to load	webview.error
-src/catalog/components/html_chrome.rs	Loading…	explorer.state.loading,filepicker.loading,loading.generic,webview.loading
-src/catalog/components/html_chrome.rs	No page loaded	webview.no_page
 src/catalog/components/image_viewer.rs	Cancel	button.cancel,download_run.dialog.cancel,explorer.op.cancel,preset.popup.cancel_button,quit_modal.cancel_button,remote_attach.cancel,remote_tool.cancel,settings.keybindings.key_recorder_cancel,transfer.progress.cancel
 src/catalog/components/image_viewer.rs	New Image	pane_context_menu.new_image
 src/catalog/components/image_viewer.rs	OK	button.ok

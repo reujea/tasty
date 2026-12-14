@@ -488,7 +488,8 @@ pub use ui_code::{
 };
 pub use warning_callout::warning_callout;
 pub use webview_page_tile::{
-    DisplayNotice, WebviewPageState, WebviewPageTileOutput, webview_page_tile,
+    DisplayNotice, WebviewPageState, WebviewPageTileOutput, webview_page_min_height,
+    webview_page_tile,
 };
 
 pub use notifications::{

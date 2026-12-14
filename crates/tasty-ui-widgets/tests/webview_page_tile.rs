@@ -58,9 +58,11 @@ fn loading_draws_the_spinner_and_title_in_the_middle() {
     assert!((title.center().x - region.center().x).abs() <= 0.5);
     let block = theme.icon_glyph_size_md.value()
         + theme.spacing_sm.value()
-        + theme.font_size_body.value() * 2.0;
+        + (theme.font_size_body * theme.line_height_ui).value()
+        + theme.spacing_sm.value()
+        + (theme.font_size_caption * theme.line_height_ui).value();
     let top_pad = (region.height() - block) / 2.0;
-    assert_eq!(glyph.top(), region.top() + top_pad);
+    assert!((glyph.top() - region.top() - top_pad).abs() <= 0.5);
     assert!(title.top() >= glyph.bottom() + theme.spacing_sm.value());
 }
 
@@ -75,7 +77,7 @@ fn a_low_region_keeps_the_minimum_top_space() {
         None,
     );
     let glyph = out.glyph.expect("spinner");
-    assert_eq!(glyph.top(), region.top() + theme.spacing_xl.value());
+    assert_eq!(glyph.top(), region.top() + theme.spacing_md.value());
 }
 
 #[test]
@@ -88,7 +90,7 @@ fn a_boundary_draws_no_glyph_or_title() {
 }
 
 #[test]
-fn an_empty_hint_moves_every_state_to_the_same_glyph_top() {
+fn all_page_states_keep_the_same_glyph_top_with_or_without_a_hint() {
     let theme = tasty_themes::mocha_fallback();
     let region = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0));
     let hint = Some("Type a path or URL");
@@ -103,7 +105,6 @@ fn an_empty_hint_moves_every_state_to_the_same_glyph_top() {
         region,
         WebviewPageState::Empty {
             title: "No page loaded",
-            glyph: theme.text_disabled().to_egui(),
         },
         hint,
     );
@@ -115,8 +116,22 @@ fn an_empty_hint_moves_every_state_to_the_same_glyph_top() {
     );
     let top = |o: WebviewPageTileOutput| o.glyph.expect("glyph").top();
     assert_eq!(top(loading), top(empty));
-    let hint_h = theme.spacing_sm.value() + theme.font_size_caption.value();
-    assert_eq!(top(bare) - top(loading), hint_h / 2.0);
+    assert_eq!(top(bare), top(loading));
+    let failed = render(
+        &theme,
+        region,
+        WebviewPageState::Failed {
+            title: "Failed",
+            caption: Some("https://offline.example"),
+        },
+        None,
+    );
+    assert_eq!(top(failed), top(loading));
+    let sub = failed.sub.unwrap();
+    assert!((sub.top() - failed.title.unwrap().bottom() - theme.spacing_sm.value()).abs() <= 0.5);
+    assert!((sub.height() - (theme.font_size_caption * theme.line_height_ui).value()).abs() <= 0.5);
+    assert!(empty.sub.is_some());
+    assert!(loading.sub.is_none());
 }
 
 const SHORT_TITLE: &str = "GTK failed to initialize, so this view and the tray icon are off.";

@@ -299,9 +299,20 @@ fn flow() -> Vec<(&'static str, Variant)> {
             },
         ),
         (
-            "2 · Allow remote content — reloading",
+            "1 · first load, committed but not finished — the notice, blocked, over the host's Loading tile until the load finishes · Reload busy",
+            Variant {
+                remote: Some(R::Blocked),
+                loading: true,
+                page_loading: true,
+                ..v
+            },
+        ),
+        (
+            "2 · Allow remote content — reloading · page area: the host's Loading tile until the load finishes · remote marker allowed at once (the allow is recorded before the reload)",
             Variant {
                 remote: Some(R::Reloading),
+                remote_marker: Some(M::Allowed),
+                page_loading: true,
                 loading: true,
                 ..v
             },
@@ -316,11 +327,12 @@ fn flow() -> Vec<(&'static str, Variant)> {
             },
         ),
         (
-            "3 · Allow scripts on this page — reloading, remote stays allowed",
+            "3 · Allow scripts on this page — reloading, remote stays allowed · page area: the host's Loading tile until the load finishes · tab marker allowed at once (the allow is recorded before the reload)",
             Variant {
                 script: Some(S::Reloading),
                 remote_marker: Some(M::Allowed),
-                styled: true,
+                script_marker: Some(HtmlScriptMarkerKind::Allowed),
+                page_loading: true,
                 loading: true,
                 ..v
             },
@@ -403,10 +415,52 @@ fn flow() -> Vec<(&'static str, Variant)> {
     ]
 }
 
+// The fixed reference height is a minimum when the translated notice wraps.
+fn flow_size(ui: &mut egui::Ui, th: &Theme, mut size: egui::Vec2, v: Variant) -> egui::Vec2 {
+    if !v.page_loading {
+        return size;
+    }
+    let bw = th.border_width.value();
+    let width = size.x - 2. * (bw + th.banner_margin().value());
+    let mut probe = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("notice-measure")
+            .max_rect(egui::Rect::from_min_size(
+                ui.cursor().min,
+                egui::vec2(width, size.y),
+            ))
+            .invisible(),
+    );
+    let height = if let Some(state) = v.remote {
+        html_remote_banner(&mut probe, th, &remote_view(state, false, true))
+            .rect
+            .height()
+    } else if let Some(state) = v.script {
+        html_script_banner(&mut probe, th, &script_view(state, false, true))
+            .rect
+            .height()
+    } else {
+        return size;
+    };
+    let inset = tasty_ui_widgets::html_address_content_inset(
+        th,
+        th.html_address_bar_height(),
+        &[LogicalPx(height)],
+    );
+    let minimum = th.tab_height()
+        + th.border_width * 3.
+        + inset
+        + tasty_ui_widgets::webview_page_min_height(th);
+    size.y = size.y.max(minimum.value().ceil());
+    size
+}
+
 fn flow_cell(ui: &mut egui::Ui, theme: &Theme, cap: &str, size: egui::Vec2, v: Variant) {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = theme.spacing_xs.value();
+        ui.set_width(size.x);
         caption(ui, theme, cap);
+        let size = flow_size(ui, theme, size, v);
         framed(ui, theme, size, |ui, inner| {
             remote_surface(ui, theme, inner, v, cap);
         });
@@ -575,11 +629,11 @@ pub fn draw_flow(ui: &mut egui::Ui, theme: &Theme) {
             ("1", "remote notice blocked · no markers"),
             (
                 "2",
-                "remote reloading → commit → remote marker allowed + script notice blocked",
+                "remote reloading, remote marker allowed from the press → commit → script notice blocked",
             ),
             (
                 "3",
-                "script reloading → commit → no notice · both markers allowed",
+                "script reloading, tab marker allowed from the press → commit → no notice · both markers allowed",
             ),
             (
                 "4a",
@@ -605,12 +659,68 @@ pub fn draw_flow(ui: &mut egui::Ui, theme: &Theme) {
     spec::note(
         ui,
         theme,
-        "First load: the remote notice first shows when the page's load commits, already blocked, \
-         so step 1 has no loading frame before it. The Loading tile can still be up at that commit, \
-         until the load finishes. Reload before Allow (4a): the notice stays, loading, and keeps one \
-         title for every phase (title_web names no load state). The page area shows the Loading \
-         tile, not the earlier showing. Reload after Allow (4b): the allows and both markers hold \
-         until the reload commits, then clear, and the notice comes back. The two loading tooltips \
-         read the shared action_loading copy.",
+        "The first commit shows the blocked notice above the Loading tile until the load finishes. \
+         Allow records permission immediately. The corresponding marker appears while the page \
+         reloads in steps 2 and 3. A manual reload clears both permissions at commit.",
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_reloading_notice_leaves_room_for_the_loading_tile() {
+        use crate::catalog::components::painted::{mocha_latte, paint};
+        for (_, th) in mocha_latte() {
+            let p = paint(|ui| {
+                let (caption, variant) = flow()[2];
+                flow_cell(
+                    ui,
+                    &th,
+                    caption,
+                    egui::vec2(FLOW_W.value(), FLOW_H.value()),
+                    variant,
+                );
+            });
+            let label = p
+                .texts
+                .iter()
+                .find(|t0| t0.text == t("webview.loading"))
+                .expect("visible loading label");
+            let bed = p
+                .shapes
+                .iter()
+                .filter_map(|s| match s {
+                    egui::Shape::Rect(r)
+                        if r.fill == th.bg_panel().to_egui()
+                            && r.rect.contains(label.rect.center()) =>
+                    {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                })
+                .min_by(|a, b| a.height().total_cmp(&b.height()))
+                .expect("loading tile");
+            assert!(bed.contains_rect(label.rect));
+            assert!(bed.height() + 1. >= tasty_ui_widgets::webview_page_min_height(&th).value());
+        }
+    }
+
+    #[test]
+    fn first_load_and_both_allow_reloads_keep_the_tile_and_current_markers() {
+        let frames = flow();
+        for (index, remote, script) in [(1, false, false), (2, true, false), (4, true, true)] {
+            let frame = &frames[index].1;
+            assert!(frame.loading && frame.page_loading && !frame.styled);
+            assert_eq!(
+                matches!(frame.remote_marker, Some(HtmlRemoteMarkerKind::Allowed)),
+                remote
+            );
+            assert_eq!(
+                matches!(frame.script_marker, Some(HtmlScriptMarkerKind::Allowed)),
+                script
+            );
+        }
+    }
 }
