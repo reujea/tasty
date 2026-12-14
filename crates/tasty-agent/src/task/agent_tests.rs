@@ -518,6 +518,12 @@ fn a_from_task_session_names_another_agent_task_of_the_same_provider() {
             agent_json("codex"),
             "runs provider 'codex', not 'claude'",
         ),
+        (
+            from("work"),
+            json!({"kind": "agent", "provider": "claude", "workspace_id": 1,
+                   "session": {"kind": "new", "close_when_done": true}, "instruction": "work"}),
+            "closes its session when it ends",
+        ),
     ] {
         let f = input_failure(
             store

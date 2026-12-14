@@ -15,6 +15,7 @@ fn new_session() -> AgentSession {
     AgentSession::New {
         parent_surface: Some(3),
         cwd: None,
+        close_when_done: false,
     }
 }
 

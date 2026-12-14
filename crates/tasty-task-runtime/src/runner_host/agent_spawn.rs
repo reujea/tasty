@@ -215,7 +215,49 @@ fn close_session(inj: &HostIpcInjector, method: &str, surface: u32, generation: 
     }
 }
 
+/// 끝나면 닫을 세션(`close_when_done`).
+#[derive(Default)]
+pub(super) struct ClosingSessions {
+    /// 세션을 닫기로 한 task. 회차를 시작할 때 적는다.
+    pub(super) wanted: std::collections::HashSet<TaskId>,
+    /// 그 task 가 연 세션의 surface 와 세대 표지.
+    opened: std::collections::HashMap<TaskId, (u32, Option<String>)>,
+}
+
 impl HostExecutor {
+    /// task 가 끝났다. 닫기로 한 세션을 열어 두었으면 닫는다. 닫기는 호스트 응답을 기다리므로
+    /// 스레드에 맡긴다. 세대가 달라졌으면(그 surface 가 respawn 됨) 호스트가 닫지 않는다.
+    pub(super) fn close_finished_session(&mut self, task_id: &TaskId) {
+        self.closing.wanted.remove(task_id);
+        let Some((surface, generation)) = self.closing.opened.remove(task_id) else {
+            return;
+        };
+        let Some(inj) = self.ctx.host_ipc.get().cloned() else {
+            tracing::warn!("agent task {task_id}: surface {surface} was not closed: no host IPC");
+            return;
+        };
+        let id = task_id.clone();
+        let spawned = std::thread::Builder::new()
+            .name(format!("agent-close-s{surface}"))
+            .spawn(move || {
+                let mut params = json!({ "surface_id": surface });
+                if let Some(generation) = generation {
+                    params["expected_generation"] = json!(generation);
+                }
+                match inj.dispatch("surface.close", params, Duration::from_secs(5)) {
+                    Ok(_) => {
+                        tracing::info!("agent task {id}: closed its session surface {surface}")
+                    }
+                    Err(e) => {
+                        tracing::warn!("agent task {id}: could not close surface {surface}: {e}")
+                    }
+                }
+            });
+        if let Err(e) = spawned {
+            tracing::warn!("agent task {task_id}: close thread: {e}");
+        }
+    }
+
     /// spawn 을 띄우고 응답을 기다리는 handle 을 돌려준다. `turn` 은 surface 만 비운 `AgentTurn` 이다.
     pub(super) fn start_agent_spawn(
         &mut self,
@@ -284,6 +326,11 @@ impl HostExecutor {
             }
         };
         self.held_turns.insert(task_id.clone(), pending.workspace);
+        if self.closing.wanted.contains(task_id) {
+            self.closing
+                .opened
+                .insert(task_id.clone(), (surface, pending.generation()));
+        }
         self.attribute_session(pending.workspace, task_id, surface, pending.generation());
         let handle = pending.turn_handle(surface);
         // 재시작 뒤에는 이어 간 handle 로 복원한다.

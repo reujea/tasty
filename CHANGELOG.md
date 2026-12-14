@@ -24,6 +24,8 @@
 - Windows에서 스크린샷을 저장하기 전에 영역을 선택할 수 있다. 캡처를 취소하면 클립보드를 그대로 두고 취소 알림을 표시한다.
 - 플러그인이 화면을 만들거나 복원할 때 키 포커스 상태를 받을 수 있다.
 - 터미널이 프로그램에서 지정한 다섯 가지 밑줄과 밑줄 색, 취소선, 윗줄을 표시한다.
+- **agent task 가 끝나면 자기가 연 세션을 닫는다.** 새 세션에 `"close_when_done": true` 를 적으면(`"session": {"kind": "new", "close_when_done": true}`) task 가 성공·실패·취소로 끝날 때 그 세션의 터미널을 닫는다. 닫히는 세션을 다른 task 가 이어 쓰거나(`from_task`) 값으로 읽으면(`read: session`) 제출 때 거절한다.
+
 - **agent task 의 새 세션을 부모 터미널 없이 연다.** `"session": {"kind": "new"}` 에서 `parent_surface` 를 생략하면 새 세션의 부모가 surface 가 아니라 그 task 의 실행이 된다(`<provider>.spawn` 에 `parent_external: "run:<실행 id>"`, 실행 밖의 task 는 `task:<task id>`). provider 플러그인의 spawn 이 `parent_external` 을 받는 버전이어야 한다.
 
 - **task 의 본 작업 앞에 스크립트를 실행한다.** run·agent task 에 `"preprocess": {"command": [...], "cwd"?: "...", "timeout_ms": N}` 을 적으면 본 작업을 시작하기 전에 그 명령을 실행한다. 명령은 이 회차의 입력을 표준 입력의 JSON 으로 받는다. 0 이 아닌 코드로 끝나거나 시간을 넘기면 본 작업은 시작하지 않고 task 가 `preprocess: …` 사유로 실패한다. 배치를 맡긴 task 의 전처리는 맡은 머신에서 돈다.

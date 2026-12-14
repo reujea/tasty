@@ -220,6 +220,8 @@ pub(crate) struct HostExecutor {
     shell_children: HashMap<u32, ShellChildEntry>,
     /// 머신 네트워크에 배치를 맡긴 task 의 진행.
     placements: HashMap<TaskId, network::Flight>,
+    /// task 가 끝나면 닫을 agent 세션.
+    closing: agent_spawn::ClosingSessions,
     /// 실행 중인 전처리. 끝나면 본 작업을 시작한다.
     preprocesses: HashMap<TaskId, preprocess::Flight>,
     /// 이 executor가 얻은 permit. 재시작 시 메모리 기록은 없어져 러너 시작 단계에서 저장된 holder를 정리한다.
@@ -260,6 +262,7 @@ impl HostExecutor {
             shell_children: HashMap::new(),
             placements: HashMap::new(),
             preprocesses: HashMap::new(),
+            closing: Default::default(),
             held_permits: HashMap::new(),
             held_leases: HashMap::new(),
             held_handles: HashMap::new(),

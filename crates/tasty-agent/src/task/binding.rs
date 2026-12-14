@@ -123,6 +123,10 @@ impl SourceRead {
 pub fn source_schema_of(task: &Task, read: SourceRead) -> Result<(TypeDefs, TypeSchema), String> {
     match read {
         SourceRead::Output => Ok(output_schema_of(task)),
+        SourceRead::Session if super::agent::closes_session(task) => Err(format!(
+            "task {} closes its session when it ends (close_when_done) and has no session to read",
+            task.id
+        )),
         SourceRead::Session if matches!(task.command, TaskCommand::Agent { .. }) => {
             Ok((TypeDefs::default(), super::agent::session_schema()))
         }

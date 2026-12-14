@@ -41,6 +41,10 @@ pub enum AgentSession {
         parent_surface: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,
+        /// task 가 끝나면(성공·실패·취소) 이 task 가 연 세션을 닫는다. 닫히는 세션은 다른 task 가
+        /// 이어 쓰거나 값으로 읽을 수 없다.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        close_when_done: bool,
     },
     /// 이미 떠 있는 세션(surface)에 지시를 보낸다.
     Existing { surface_id: u32 },
@@ -170,6 +174,20 @@ pub fn session_of(task: &super::Task) -> Option<u32> {
     linked.or_else(reported).filter(|s| *s != 0)
 }
 
+/// task 가 끝날 때 자기가 연 세션을 닫는가(`close_when_done`).
+pub fn closes_session(task: &super::Task) -> bool {
+    matches!(
+        &task.command,
+        super::TaskCommand::Agent {
+            session: AgentSession::New {
+                close_when_done: true,
+                ..
+            },
+            ..
+        }
+    )
+}
+
 /// `from_task` 세션의 source 를 제출 때 검사한다. source 는 같은 provider 의 다른 agent task 여야 한다.
 pub(crate) fn check_session_source(
     task: &super::Task,
@@ -189,6 +207,11 @@ pub(crate) fn check_session_source(
     let Some(source) = source else {
         return Ok(());
     };
+    if closes_session(source) {
+        return Err(format!(
+            "session from_task {source_id} closes its session when it ends (close_when_done)"
+        ));
+    }
     match &source.command {
         super::TaskCommand::Agent { provider: p, .. } if p == provider => Ok(()),
         super::TaskCommand::Agent { provider: p, .. } => Err(format!(

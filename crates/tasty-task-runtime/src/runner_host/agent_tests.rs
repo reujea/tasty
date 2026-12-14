@@ -350,6 +350,7 @@ fn a_structured_output_needs_a_submission_and_the_new_session_is_told_how() {
         AgentSession::New {
             parent_surface: Some(3),
             cwd: None,
+            close_when_done: false,
         },
         c,
     );
@@ -414,6 +415,33 @@ fn a_new_session_without_a_parent_surface_is_opened_under_the_task() {
     assert_eq!(spawned[0]["parent_external"], format!("task:{}", task.id));
 }
 
+/// `close_when_done` 을 적은 새 세션은 task 가 끝나 점유를 놓을 때 닫는다. 적지 않은 세션은 그대로 둔다.
+#[test]
+fn a_session_marked_close_when_done_is_closed_when_the_task_ends() {
+    let closes = |close_when_done: bool| {
+        let (_td, ctx) = fresh_ctx();
+        let fake = FakeProvider::install(&ctx, "active");
+        let mut exec = HostExecutor::new(ctx.clone());
+        let session: AgentSession = serde_json::from_value(
+            json!({"kind": "new", "parent_surface": 3, "close_when_done": close_when_done}),
+        )
+        .expect("session");
+        let task = create(&ctx, session, v2());
+        let h = dispatch(&mut exec, &ctx, &task);
+        wait_spawned(&mut exec, &ctx, &task, &h);
+        assert!(fake.sent("surface.close").is_empty());
+        exec.release_permit(&task.id);
+        // 닫기는 스레드가 보낸다. 닫지 않는 경우에는 잠깐 지켜봐도 요청이 없어야 한다.
+        let until = Instant::now() + Duration::from_secs(if close_when_done { 10 } else { 1 });
+        tasty_utils::test_wait::holds_by(until, || !fake.sent("surface.close").is_empty());
+        fake.sent("surface.close")
+    };
+    let sent = closes(true);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0]["surface_id"], 42);
+    assert!(closes(false).is_empty());
+}
+
 #[test]
 fn the_same_task_name_in_two_workspaces_keeps_its_own_turn() {
     let (_td, ctx) = fresh_ctx();
@@ -476,6 +504,7 @@ fn a_session_in_another_workspace_submits_to_the_task_workspace() {
     let new = AgentSession::New {
         parent_surface: Some(3),
         cwd: None,
+        close_when_done: false,
     };
     let task = create_in(&ctx, 1, 5, new, c);
     let h = dispatch(&mut exec, &ctx, &task);
@@ -510,6 +539,7 @@ fn a_slow_spawn_still_binds_the_new_session() {
         AgentSession::New {
             parent_surface: Some(3),
             cwd: None,
+            close_when_done: false,
         },
         v2(),
     );

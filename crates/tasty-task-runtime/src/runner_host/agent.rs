@@ -118,7 +118,11 @@ impl HostExecutor {
             AgentSession::New {
                 parent_surface,
                 cwd,
+                close_when_done,
             } => {
+                if *close_when_done {
+                    self.closing.wanted.insert(task.id.clone());
+                }
                 let mut params = json!({
                     "workspace": workspace_id.to_string(),
                     "prompt": text,
