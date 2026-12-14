@@ -20,6 +20,7 @@ mod bar_reopen;
 mod boot_error;
 pub mod brand;
 mod button;
+mod capture_region;
 mod center_state;
 mod child_graph;
 mod graph_base_picker;
@@ -164,6 +165,7 @@ pub use button::{
 pub use center_state::{
     CENTER_STATE_ERROR_GLYPH, CenterState, CenterStateOutput, CenterStateVariant,
 };
+pub use capture_region::CaptureInks;
 pub use chip::{
     BadgeVariant, KbdKey, TagVariant, badge, badge_disabled, badge_dot, disabled_chip_scope,
     in_disabled_chip_scope, kbd, kbd_parts, kbd_parts_at, kbd_parts_width, kbd_text_parts_painted,

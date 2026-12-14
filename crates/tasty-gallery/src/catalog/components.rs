@@ -32,6 +32,7 @@ pub mod explorer_view_cells;
 pub mod explorer_view_toggle;
 pub mod file_handler_picker;
 pub mod file_picker;
+pub mod capture_region;
 pub mod fullscreen_stage;
 pub mod git_viewer;
 pub mod glyph;

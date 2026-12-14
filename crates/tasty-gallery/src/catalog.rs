@@ -948,6 +948,7 @@ pub fn pages() -> Vec<Page> {
         Page {
             category: Category::Overlays,
             sections: vec![
+                components::capture_region::section(),
                 section(
                     "scrim",
                     "Scrim & frame",
