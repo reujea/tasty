@@ -33,7 +33,7 @@ ConPTY(Windows) / Unix PTY 로 네이티브 셸 실행(`TERM=xterm-256color`).
 - Given macOS·Linux 에서 `general.shell` 이 실행할 수 있는 fish(또는 dash) 경로다 When GUI 를 시작하거나 새 터미널을 연다 Then 그 셸로 실행되고 경고가 없다.
 - Given macOS·Linux 에서 `general.shell` 이 디렉터리나 실행 권한 없는 파일이다 When GUI 를 시작한다 Then 첫 실행 셸 설정 화면이 그 원인을 판정 줄에 보이고 확정 버튼은 꺼져 있다. 실행 중에 설정을 그렇게 바꾸면 설정 창에 원인별 오류 줄이 뜨고 새 터미널은 원인과 함께 생성에 실패한다.
 - Given Windows 에서 `general.shell` 이 설치본 또는 다른 위치 Portable 의 `bin\bash.exe` 다 When GUI 를 시작한다 Then 설정 화면 없이 그 Git Bash 가 셸 연동과 함께 실행되고 값은 그대로다.
-- Given Windows 에서 `general.shell` 이 zsh, cmd, PowerShell, pwsh, nu, `git-bash.exe`, MSYS2 bash, `System32\bash.exe`, 임의 폴더의 `bash.exe`, `my-bash.exe`, `bash.exe` 라는 폴더, 또는 없는 경로다 When GUI 를 시작한다 Then Git Bash 가 설치돼 있어도 첫 실행 셸 설정 화면이 뜨고 입력란에 그 값이 있으며 확정 버튼은 꺼져 있다. Quit 하면 `config.toml` 의 값은 그대로다.
+- Given Windows 에서 `general.shell` 이 zsh, cmd, PowerShell, pwsh, nu, `git-bash.exe`, MSYS2 bash, `System32\bash.exe`, 임의 폴더의 `bash.exe`, `my-bash.exe`, `bash.exe` 라는 폴더, 또는 없는 경로다 When GUI 를 시작한다 Then Git Bash 가 설치돼 있어도 첫 실행 셸 설정 화면이 뜨고 입력란에 그 값이 있으며 확정 버튼은 꺼져 있다. 기본 설치 위치에서 Git Bash를 찾으면 안내 줄에 그 경로가 표시된다. 입력하는 동안에도 안내는 유지된다. Quit 하면 `config.toml` 의 값은 그대로다.
 - Given 같은 화면 When Git Bash 경로를 입력해 확정한다 Then 그 값이 저장되고 부팅이 이어진다.
 - Given Windows 에서 실행 중에 설정을 허용하지 않는 값으로 바꿨다 When 새 터미널을 연다 Then 그 셸도 다른 셸도 뜨지 않고 원인과 함께 생성에 실패한다.
 - Given Windows 에서 값이 비었다 When GUI 를 시작한다 Then 기본 위치에서 찾은 Git Bash 로 부팅하고, 찾지 못하면 첫 실행 셸 설정 화면이 뜬다.

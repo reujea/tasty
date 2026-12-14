@@ -253,3 +253,8 @@ fn check_line(ui: &mut egui::Ui, theme: &Theme, view: &ShellSetupView<'_>) {
         },
     );
 }
+
+/// Keep the detected path together when wrapping the notice. Never feed the display string to the shell.
+pub fn git_bash_display_path(path: &str) -> String {
+    path.replace('\\', "/").replace(' ', "\u{a0}")
+}

@@ -695,10 +695,16 @@ impl App {
         );
         self.state.shell_setup_mode = true;
         self.state.shell_setup_path = initial_path;
+        self.state.shell_setup_notice = cfg!(windows).then(|| {
+            crate::gpu::GpuState::git_bash_notice(
+                tasty_settings::GeneralSettings::detect_bash().as_deref(),
+            )
+        });
         self.reset_boot_screen_feedback(Some(toast_ms));
         if let Err(e) = gpu.render_shell_setup(
             &window,
             &mut self.state.shell_setup_path,
+            self.state.shell_setup_notice.as_deref(),
             &mut self.boot_screen_toasts,
         ) {
             tracing::warn!("shell setup first frame render failed: {e} — showing window anyway");
@@ -1041,6 +1047,7 @@ impl App {
                 let result = gpu.render_shell_setup(
                     window,
                     &mut self.state.shell_setup_path,
+                    self.state.shell_setup_notice.as_deref(),
                     &mut self.boot_screen_toasts,
                 );
                 Self::copy_boot_screen_text(

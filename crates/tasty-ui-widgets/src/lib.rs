@@ -435,7 +435,8 @@ pub use settings_row::{
 };
 pub use settings_row_stack::{StackRow, row_should_stack, settings_stack_row};
 pub use shell_setup::{
-    SHELL_SETUP_FORM_WIDTH, ShellSetupCheck, ShellSetupOutput, ShellSetupView, shell_setup_screen,
+    SHELL_SETUP_FORM_WIDTH, ShellSetupCheck, ShellSetupOutput, ShellSetupView,
+    git_bash_display_path, shell_setup_screen,
 };
 pub use spacing::{hspace, margin_all, margin_sym, vspace};
 pub use spinner::{Spinner, busy_caption, busy_caption_in_ink, busy_caption_width};

@@ -347,7 +347,7 @@ fn draw_shell_setup_frame(
     index: usize,
     os: SetupOs,
     check: ShellSetupCheck,
-    saved: Option<&str>,
+    saved: Option<(&str, &str)>,
 ) {
     let bw = theme.border_width.value();
     let size = egui::vec2(CANVAS_MIN.0 + bw * 2.0, CANVAS_MIN.1 + bw * 2.0);
@@ -356,16 +356,21 @@ fn draw_shell_setup_frame(
     ui.painter()
         .rect_filled(outer, radius, theme.border_strong().to_egui());
     let inner = outer.shrink(bw);
-    let mut path = saved.unwrap_or(setup_value(os, check)).to_owned();
+    let mut path = saved
+        .map_or_else(|| setup_value(os, check), |(value, _)| value)
+        .to_owned();
     let win = os == SetupOs::Win;
+    let notice = win.then(|| match saved {
+        Some((_, found)) => crate::i18n::t_fmt(
+            "boot.shell_setup.git_bash_required",
+            &tasty_ui_widgets::git_bash_display_path(found),
+        ),
+        None => crate::i18n::t("boot.shell_setup.git_bash_missing").to_owned(),
+    });
     let view = ShellSetupView {
         title: "Choose a shell",
         subtitle: crate::i18n::t("boot.shell_setup.subtitle"),
-        git_bash_notice: win.then_some(crate::i18n::t(if saved.is_some() {
-            "boot.shell_setup.git_bash_required"
-        } else {
-            "boot.shell_setup.git_bash_missing"
-        })),
+        git_bash_notice: notice.as_deref(),
         placeholder: if win {
             "C:/Program Files/Git/bin/bash.exe"
         } else {
@@ -470,7 +475,7 @@ pub fn draw_shell_setup(ui: &mut egui::Ui, theme: &Theme) {
     boot_error::draw(ui, theme);
 }
 
-/// 디자인 `windows-saved-shell-refused-git-bash-in-default-location`의 4장.
+/// 디자인 `windows-saved-shell-refused-git-bash-in-default-location`의 5장.
 fn draw_saved_shell_refused(ui: &mut egui::Ui, theme: &Theme) {
     spec(
         ui,
@@ -487,21 +492,32 @@ fn draw_saved_shell_refused(ui: &mut egui::Ui, theme: &Theme) {
     );
     let latte = crate::host_shell::latte_theme();
     let msys2 = "C:/msys64/usr/bin/bash.exe";
+    let old = "D:/Old/Git/bin/bash.exe";
+    let found = "C:/Program Files/Git/bin/bash.exe";
     let frames = [
-        (theme, ShellSetupCheck::Missing, "D:/Old/Git/bin/bash.exe"),
-        (theme, ShellSetupCheck::NotShell, msys2),
+        (theme, ShellSetupCheck::Missing, old, found),
+        (theme, ShellSetupCheck::NotShell, msys2, found),
+        (theme, ShellSetupCheck::Valid, found, found),
+        (&latte, ShellSetupCheck::NotShell, msys2, found),
         (
             theme,
-            ShellSetupCheck::Valid,
-            "C:/Program Files/Git/bin/bash.exe",
+            ShellSetupCheck::Missing,
+            old,
+            "C:/Program Files (x86)/Git/bin/bash.exe",
         ),
-        (&latte, ShellSetupCheck::NotShell, msys2),
     ];
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing =
             egui::vec2(theme.spacing_lg.value(), theme.spacing_lg.value());
-        for (index, (th, check, saved)) in frames.into_iter().enumerate() {
-            draw_shell_setup_frame(ui, th, 100 + index, SetupOs::Win, check, Some(saved));
+        for (index, (th, check, saved, found)) in frames.into_iter().enumerate() {
+            draw_shell_setup_frame(
+                ui,
+                th,
+                100 + index,
+                SetupOs::Win,
+                check,
+                Some((saved, found)),
+            );
         }
     });
     meta(

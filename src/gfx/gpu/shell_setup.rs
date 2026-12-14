@@ -28,21 +28,23 @@ fn valid_line() -> &'static str {
     }
 }
 
-/// Windows 안내 줄의 키. 기본 위치 탐색 결과만 따르므로 입력 중 판정이 바뀌어도 그대로다.
-fn git_bash_notice_key(detected: Option<String>) -> Option<&'static str> {
-    cfg!(windows).then_some(if detected.is_some() {
-        "boot.shell_setup.git_bash_required"
-    } else {
-        "boot.shell_setup.git_bash_missing"
-    })
-}
-
 impl GpuState {
+    pub(crate) fn git_bash_notice(detected: Option<&str>) -> String {
+        match detected {
+            Some(path) => crate::i18n::t_fmt(
+                "boot.shell_setup.git_bash_required",
+                &tasty_ui_widgets::git_bash_display_path(path),
+            ),
+            None => t("boot.shell_setup.git_bash_missing").to_owned(),
+        }
+    }
+
     /// 첫 실행 셸 설정 화면을 그린다. 터미널 없이 egui만 사용한다. `toasts`는 이 화면의 복사 결과다.
     pub fn render_shell_setup(
         &mut self,
         window: &Window,
         shell_path: &mut String,
+        git_bash_notice: Option<&str>,
         toasts: &mut crate::adapters::ui::ToastManager,
     ) -> Result<ShellSetupAction, wgpu::SurfaceError> {
         let th = crate::theme::theme();
@@ -56,8 +58,6 @@ impl GpuState {
 
         let title = t("boot.shell_setup.title");
         let subtitle = t("boot.shell_setup.subtitle");
-        let git_bash_notice =
-            git_bash_notice_key(tasty_settings::GeneralSettings::detect_bash()).map(t);
         let missing = t("boot.shell_setup.check_missing");
         let not_shell = t("boot.shell_setup.check_not_shell");
         let directory = t("boot.shell_setup.check_directory");
@@ -176,20 +176,18 @@ impl GpuState {
 
 #[cfg(test)]
 mod notice_tests {
-    use super::git_bash_notice_key;
+    use super::GpuState;
 
     #[test]
-    fn the_git_bash_notice_follows_the_default_location_search_on_windows_only() {
-        let (missing, required) = if cfg!(windows) {
-            (
-                Some("boot.shell_setup.git_bash_missing"),
-                Some("boot.shell_setup.git_bash_required"),
-            )
-        } else {
-            (None, None)
-        };
-        assert_eq!(git_bash_notice_key(None), missing);
-        assert_eq!(git_bash_notice_key(Some("bash".into())), required);
+    fn the_detected_path_is_formatted_only_in_the_notice() {
+        let path = r"C:\Program Files (x86)\Git\bin\bash.exe";
+        let notice = GpuState::git_bash_notice(Some(path));
+        assert!(notice.contains("C:/Program\u{a0}Files\u{a0}(x86)/Git/bin/bash.exe"));
+        assert!(!notice.contains("{}"));
+        assert_eq!(
+            GpuState::git_bash_notice(None),
+            super::t("boot.shell_setup.git_bash_missing")
+        );
     }
 }
 
