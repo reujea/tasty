@@ -74,14 +74,20 @@ fn create(dir: &Path, name: &str) -> Result<(PathBuf, File)> {
     loop {
         let n = SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let temp = dir.join(format!(".{name}.tmp-{}-{n}", std::process::id()));
-        let mut options = OpenOptions::new();
-        options.create_new(true).write(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        match options.open(&temp) {
+        #[cfg(windows)]
+        let opened = tasty_utils::windows_private_file::create_private(&temp);
+        #[cfg(not(windows))]
+        let opened = {
+            let mut options = OpenOptions::new();
+            options.create_new(true).write(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            options.open(&temp)
+        };
+        match opened {
             Ok(file) => return Ok((temp, file)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e.into()),
@@ -96,33 +102,9 @@ fn secure(_path: &Path, file: &File) -> Result<()> {
     Ok(())
 }
 #[cfg(windows)]
-fn secure(path: &Path, _file: &File) -> Result<()> {
-    // PowerShell invokes the OS ACL APIs on the still-empty file. The path is an environment
-    // value, never interpolated into code, and no secret enters the child process.
-    let script = r#"$ErrorActionPreference='Stop';
-$p=$env:TASTY_PRIVATE_TEMP_PATH;
-$sid=[System.Security.Principal.WindowsIdentity]::GetCurrent().User;
-$acl=New-Object System.Security.AccessControl.FileSecurity;
-$acl.SetOwner($sid); $acl.SetAccessRuleProtection($true,$false);
-$rule=[System.Security.AccessControl.FileSystemAccessRule]::new($sid,[System.Security.AccessControl.FileSystemRights]::FullControl,[System.Security.AccessControl.AccessControlType]::Allow);
-$acl.AddAccessRule($rule); Set-Acl -LiteralPath $p -AclObject $acl;
-$actual=Get-Acl -LiteralPath $p;
-$rules=@($actual.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier]));
-if ($actual.GetOwner([System.Security.Principal.SecurityIdentifier]) -ne $sid -or !$actual.AreAccessRulesProtected -or $rules.Count -ne 1 -or $rules[0].IdentityReference -ne $sid -or $rules[0].AccessControlType -ne 'Allow' -or $rules[0].FileSystemRights -ne 'FullControl') { throw 'private ACL verification failed' }
-"#;
-    let result = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .env("TASTY_PRIVATE_TEMP_PATH", path)
-        // A PSModulePath inherited from PowerShell 7 makes Windows PowerShell load modules it
-        // cannot use, so Set-Acl and Get-Acl are missing. Without it the child uses its defaults.
-        .env_remove("PSModulePath")
-        .output()
-        .context("configure private secret ACL")?;
-    if !result.status.success() {
-        bail!(
-            "private secret ACL setup/verification failed; no payload written: {}",
-            String::from_utf8_lossy(&result.stderr).trim()
-        );
+fn secure(_path: &Path, file: &File) -> Result<()> {
+    if !tasty_utils::windows_private_file::is_owned_and_private(file)? {
+        bail!("private secret ACL verification failed before write");
     }
     Ok(())
 }
@@ -147,23 +129,10 @@ mod tests {
         assert!(wide.status.success());
         // write() verifies the actual protected ACL before the first payload byte.
         write(dir.path(), "key", "new fixture").unwrap();
-        let verification = std::process::Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                r#"$ErrorActionPreference='Stop';
-$a=Get-Acl -LiteralPath $env:TASTY_PRIVATE_TEMP_PATH;
-$s=[System.Security.Principal.WindowsIdentity]::GetCurrent().User;
-$r=@($a.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier]));
-if (!$a.AreAccessRulesProtected -or $r.Count -ne 1 -or $r[0].IdentityReference -ne $s) { exit 1 }
-"#,
-            ])
-            .env("TASTY_PRIVATE_TEMP_PATH", &path)
-            .env_remove("PSModulePath")
-            .output()
-            .unwrap();
-        assert!(verification.status.success());
+        assert!(
+            tasty_utils::windows_private_file::is_owned_and_private(&File::open(&path).unwrap())
+                .unwrap()
+        );
         assert_eq!(fs::read_to_string(path).unwrap(), "new fixture");
         assert!(
             !fs::read_dir(dir.path()).unwrap().any(|e| e

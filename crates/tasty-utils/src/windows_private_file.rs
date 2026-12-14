@@ -240,6 +240,153 @@ impl Drop for Token {
     }
 }
 
+use std::os::windows::{
+    ffi::OsStrExt,
+    io::{FromRawHandle, RawHandle},
+};
+use windows_sys::Win32::{
+    Foundation::{GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE},
+    Security::{
+        ACL_REVISION, AddAccessAllowedAce, InitializeAcl, InitializeSecurityDescriptor,
+        PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR,
+        SetSecurityDescriptorControl, SetSecurityDescriptorDacl, SetSecurityDescriptorOwner,
+    },
+    Storage::FileSystem::{
+        CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_NONE, READ_CONTROL,
+    },
+    System::SystemServices::SECURITY_DESCRIPTOR_REVISION,
+};
+
+/// Create a new file with an owner-only DACL from its first instant. The caller must verify the
+/// effective descriptor on the returned handle before writing any private data.
+pub fn create_private(path: &Path) -> io::Result<File> {
+    let security = PrivateSecurity::new()?;
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: (&raw const security.descriptor).cast_mut().cast(),
+        bInheritHandle: 0,
+    };
+    let name = wide_path(path)?;
+    // SAFETY: name is a NUL-terminated wide string; attributes and the descriptor, SID and DACL
+    // it points to live until the call returns; no template handle is passed. CREATE_NEW does
+    // not follow an existing link, and FILE_FLAG_OPEN_REPARSE_POINT keeps it that way.
+    let handle = unsafe {
+        CreateFileW(
+            name.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE | READ_CONTROL,
+            FILE_SHARE_NONE,
+            &attributes,
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+            ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: CreateFileW returned a new open handle that nothing else owns; File takes it over.
+    Ok(unsafe { File::from_raw_handle(handle as RawHandle) })
+}
+
+/// The security descriptor of a new secret file: owner = current user SID, protected DACL with
+/// one FullControl entry for that SID. The descriptor points into the SID and DACL buffers, which
+/// are heap allocations owned by this value, so moving the value keeps them valid.
+struct PrivateSecurity {
+    _sid: Sid,
+    _dacl: Vec<u32>,
+    descriptor: SECURITY_DESCRIPTOR,
+}
+
+impl PrivateSecurity {
+    fn new() -> io::Result<Self> {
+        let sid = Sid::current_user()?;
+        let dacl = private_dacl(&sid)?;
+        // SAFETY: the descriptor contains only integer and pointer fields and is initialized below.
+        let mut descriptor: SECURITY_DESCRIPTOR = unsafe { std::mem::zeroed() };
+        let sd: PSECURITY_DESCRIPTOR = (&raw mut descriptor).cast();
+        // SAFETY: sd points to writable SECURITY_DESCRIPTOR storage in this frame.
+        if unsafe { InitializeSecurityDescriptor(sd, SECURITY_DESCRIPTOR_REVISION) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: sd was initialized above; the SID is a heap buffer kept in the returned value.
+        if unsafe { SetSecurityDescriptorOwner(sd, sid.as_psid(), 0) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: sd was initialized above; dacl is an initialized ACL in a heap buffer kept in
+        // the returned value.
+        if unsafe { SetSecurityDescriptorDacl(sd, 1, dacl.as_ptr().cast::<ACL>(), 0) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: sd was initialized above; only the DACL protection bit is changed.
+        if unsafe { SetSecurityDescriptorControl(sd, SE_DACL_PROTECTED, SE_DACL_PROTECTED) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self {
+            _sid: sid,
+            _dacl: dacl,
+            descriptor,
+        })
+    }
+}
+const LEGACY_MAX_PATH: usize = 248;
+
+/// The NUL-terminated wide path for CreateFileW. std's `OpenOptions::open` makes long paths
+/// absolute and verbatim; the direct call has to do the same, or a key directory deeper than
+/// MAX_PATH would fail only here.
+fn wide_path(path: &Path) -> io::Result<Vec<u16>> {
+    let absolute = std::path::absolute(path)?;
+    let wide: Vec<u16> = absolute.as_os_str().encode_wide().collect();
+    if wide.contains(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path contains a NUL character",
+        ));
+    }
+    let mut out = with_verbatim_prefix(wide);
+    out.push(0);
+    Ok(out)
+}
+
+/// Add `\\?\` (or `\\?\UNC\` for `\\server\share`) to a long absolute path. A long device
+/// path `\\.\X` becomes `\\?\X` whatever `X` is (`\\.\C:\…`, `\\.\UNC\…`, `\\.\Volume{…}\…`),
+/// as std does. Verbatim paths and short paths stay as they are.
+fn with_verbatim_prefix(path: Vec<u16>) -> Vec<u16> {
+    let wide = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+    if path.len() < LEGACY_MAX_PATH || path.starts_with(&wide(r"\\?\")) {
+        return path;
+    }
+    if let Some(rest) = path.strip_prefix(wide(r"\\.\").as_slice()) {
+        let mut out = wide(r"\\?\");
+        out.extend_from_slice(rest);
+        return out;
+    }
+    if let Some(rest) = path.strip_prefix(wide(r"\\").as_slice()) {
+        let mut out = wide(r"\\?\UNC\");
+        out.extend_from_slice(rest);
+        return out;
+    }
+    let mut out = wide(r"\\?\");
+    out.extend_from_slice(&path);
+    out
+}
+/// A DACL with one allow entry (FullControl) for `sid`, in owned 4-byte aligned storage.
+fn private_dacl(sid: &Sid) -> io::Result<Vec<u32>> {
+    // SAFETY: sid holds a valid SID.
+    let sid_len = unsafe { GetLengthSid(sid.as_psid()) } as usize;
+    let size = size_of::<ACL>() + size_of::<ACCESS_ALLOWED_ACE>() - size_of::<u32>() + sid_len;
+    let mut buf = vec![0u32; size.div_ceil(4)];
+    let acl = buf.as_mut_ptr().cast::<ACL>();
+    // SAFETY: acl points to writable, aligned storage of at least `size` bytes.
+    if unsafe { InitializeAcl(acl, (buf.len() * 4) as u32, ACL_REVISION) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: acl was initialized above with room for exactly this entry; sid is valid.
+    if unsafe { AddAccessAllowedAce(acl, ACL_REVISION, FILE_ALL_ACCESS, sid.as_psid()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(buf)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
