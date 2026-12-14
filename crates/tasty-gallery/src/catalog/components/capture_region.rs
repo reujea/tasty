@@ -3,7 +3,7 @@ use crate::catalog::{
     self,
     spec::{self, StageVariant},
 };
-use crate::i18n::t;
+use crate::i18n::{current_language, t_lang};
 use tasty_type_appearance::theme::Theme;
 use tasty_type_geometry::length::LogicalPx;
 use tasty_ui_widgets::{CaptureInks, Ground, KbdKey, kbd_parts_at};
@@ -38,29 +38,101 @@ pub fn section() -> catalog::Section {
 const WIDTH: LogicalPx = LogicalPx(640.);
 const HEIGHT: LogicalPx = LogicalPx(300.);
 
+#[derive(Clone, Copy, PartialEq)]
+enum Preview {
+    Idle,
+    Drag,
+    Minimum,
+    Wide,
+    Tall,
+    Small,
+    Edge,
+    Narrow,
+    Light,
+    Gray,
+    Checker,
+}
+
 fn interactive(ui: &mut egui::Ui, theme: &Theme) {
     spec::stage(ui, theme, StageVariant::Column, |ui| {
-        sample(ui, theme, egui::vec2(3840., 2160.), false, false);
-        sample(ui, theme, egui::vec2(3840., 2160.), true, false);
-    });
-}
-fn fit(ui: &mut egui::Ui, theme: &Theme) {
-    spec::stage(ui, theme, StageVariant::Column, |ui| {
-        for size in [egui::vec2(2160., 3840.), egui::vec2(240., 135.)] {
-            sample(ui, theme, size, true, false);
-        }
-    });
-}
-fn contrast(ui: &mut egui::Ui, theme: &Theme) {
-    spec::stage(ui, theme, StageVariant::Solo, |ui| {
-        sample(ui, theme, egui::vec2(3840., 2160.), true, true);
+        sample(ui, theme, Preview::Idle);
+        sample(ui, theme, Preview::Drag);
+        let entries = tasty_i18n::BUILTIN_CODES
+            .into_iter()
+            .enumerate()
+            .map(|(i, lang)| tasty_ui_widgets::ToastEntryView {
+                id: i as _,
+                kind: crate::catalog::toast_card::ToastKind::Info,
+                message: t_lang(lang, "toast.screenshot_cancelled").into(),
+                hint: Vec::new(),
+                alpha: 1.,
+            })
+            .collect();
+        super::toast::frame_case(
+            ui,
+            theme,
+            WIDTH.value().min(ui.available_width()),
+            HEIGHT.value(),
+            entries,
+        );
+        sample(ui, theme, Preview::Minimum);
     });
 }
 
-fn sample(ui: &mut egui::Ui, theme: &Theme, image: egui::Vec2, selected: bool, pattern: bool) {
+fn fit(ui: &mut egui::Ui, theme: &Theme) {
+    spec::stage(ui, theme, StageVariant::Column, |ui| {
+        for preview in [
+            Preview::Wide,
+            Preview::Tall,
+            Preview::Small,
+            Preview::Edge,
+            Preview::Narrow,
+        ] {
+            sample(ui, theme, preview);
+        }
+        for lang in tasty_i18n::BUILTIN_CODES {
+            for size in [None, Some(egui::vec2(1690., 1037.))] {
+                let (rect, _) = ui.allocate_exact_size(
+                    egui::vec2(
+                        WIDTH.value().min(ui.available_width()),
+                        theme.capture_band_height().value(),
+                    ),
+                    egui::Sense::hover(),
+                );
+                draw_band(ui, theme, rect, lang, size);
+            }
+        }
+    });
+}
+
+fn contrast(ui: &mut egui::Ui, theme: &Theme) {
+    spec::stage(ui, theme, StageVariant::Column, |ui| {
+        for preview in [
+            Preview::Drag,
+            Preview::Light,
+            Preview::Gray,
+            Preview::Checker,
+        ] {
+            sample(ui, theme, preview);
+        }
+    });
+}
+
+fn sample(ui: &mut egui::Ui, theme: &Theme, preview: Preview) {
+    let image = match preview {
+        Preview::Wide => egui::vec2(7680., 2160.),
+        Preview::Tall => egui::vec2(2160., 3840.),
+        Preview::Small => egui::vec2(160., 88.),
+        _ => egui::vec2(3840., 2160.),
+    };
+    let width = if preview == Preview::Narrow {
+        LogicalPx(240.)
+    } else {
+        WIDTH
+    };
     let inks = CaptureInks::for_theme(theme).expect("capture tokens");
     let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(WIDTH.value().min(ui.available_width()), HEIGHT.value()),
+        egui::vec2(width.value().min(ui.available_width()), HEIGHT.value()),
         egui::Sense::drag(),
     );
     let painter = ui.painter_at(rect);
@@ -74,15 +146,9 @@ fn sample(ui: &mut egui::Ui, theme: &Theme, image: egui::Vec2, selected: bool, p
         .min(1.);
     let picture = egui::Rect::from_center_size(area.center(), (image * scale).round());
     painter.rect_filled(rect, 0., theme.bg_app().to_egui());
-    painter.rect_filled(band, 0., theme.bg_sidebar().to_egui());
-    painter.hline(
-        band.x_range(),
-        band.bottom(),
-        (
-            theme.border_width.value(),
-            theme.separator.to_egui_premultiplied(),
-        ),
-    );
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
     painter.rect_filled(
         picture.expand(theme.border_width.value()),
         0.,
@@ -90,41 +156,71 @@ fn sample(ui: &mut egui::Ui, theme: &Theme, image: egui::Vec2, selected: bool, p
     );
     painter.rect_filled(picture, 0., inks.dark.to_egui());
     let edge = theme.capture_edge_width().value();
-    if !pattern {
-        desktop(&painter, picture, inks.dark.to_egui());
-    } else {
-        let step = theme.capture_min_drag().value();
-        let mut x = picture.center().x;
-        while x < picture.right() {
-            painter.rect_filled(
-                egui::Rect::from_min_max(
-                    egui::pos2(x, picture.top()),
-                    egui::pos2((x + step).min(picture.right()), picture.bottom()),
-                ),
-                0.,
+    match preview {
+        Preview::Gray => {
+            // Sample image pixel value from FLAT_MID in capture-region.jsx.
+            painter.rect_filled(picture, 0., egui::Color32::from_gray(118));
+        }
+        Preview::Checker => {
+            let id = egui::Id::new("capture-checker");
+            let handle = ui
+                .ctx()
+                .data_mut(|d| d.get_temp::<egui::TextureHandle>(id))
+                .unwrap_or_else(|| {
+                    let (a, b) = (inks.dark.to_egui(), inks.light.to_egui());
+                    let texture = ui.ctx().load_texture(
+                        "capture-checker",
+                        egui::ColorImage {
+                            size: [2, 2],
+                            pixels: vec![a, b, b, a],
+                        },
+                        egui::TextureOptions::NEAREST_REPEAT,
+                    );
+                    ui.ctx().data_mut(|d| d.insert_temp(id, texture.clone()));
+                    texture
+                });
+            painter.image(
+                handle.id(),
+                picture,
+                egui::Rect::from_min_size(egui::Pos2::ZERO, picture.size() / 2.),
                 inks.light.to_egui(),
             );
-            x += step * 2.;
         }
-        painter.rect_filled(
-            egui::Rect::from_min_max(
-                picture.left_top(),
-                egui::pos2(picture.left() + picture.width() / 3., picture.bottom()),
-            ),
-            0.,
+        Preview::Light => desktop(
+            &painter,
+            picture,
             inks.light.to_egui(),
-        );
+            &crate::host_shell::latte_theme(),
+        ),
+        _ => desktop(
+            &painter,
+            picture,
+            inks.dark.to_egui(),
+            &tasty_themes::mocha_fallback(),
+        ),
     }
     let selection = if response.dragged() {
         ui.input(|i| i.pointer.press_origin().zip(i.pointer.interact_pos()))
             .map(|(a, b)| egui::Rect::from_two_pos(a, b).intersect(picture))
     } else {
-        selected.then(|| {
-            egui::Rect::from_min_size(
-                picture.min + picture.size() * egui::vec2(0.24, 0.22),
-                picture.size() * egui::vec2(0.44, 0.48),
-            )
-        })
+        let sub = |x, y, w, h| {
+            Some(egui::Rect::from_min_size(
+                picture.min + picture.size() * egui::vec2(x, y),
+                picture.size() * egui::vec2(w, h),
+            ))
+        };
+        match preview {
+            Preview::Idle => None,
+            Preview::Minimum => Some(egui::Rect::from_center_size(
+                picture.center(),
+                egui::Vec2::splat(theme.capture_min_drag().value()),
+            )),
+            Preview::Wide => sub(0.30, 0.24, 0.30, 0.52),
+            Preview::Tall => sub(0.10, 0.20, 0.90, 0.30),
+            Preview::Small => sub(0.20, 0.20, 0.60, 0.60),
+            Preview::Edge => sub(0.50, 0., 0.50, 1.),
+            _ => sub(0.24, 0.22, 0.44, 0.48),
+        }
     }
     .filter(|s| s.width().min(s.height()) >= theme.capture_min_drag().value());
     let dim = inks
@@ -157,6 +253,32 @@ fn sample(ui: &mut egui::Ui, theme: &Theme, image: egui::Vec2, selected: bool, p
     } else {
         painter.rect_filled(picture, 0., dim);
     }
+    draw_band(
+        ui,
+        theme,
+        band,
+        current_language(),
+        selection.map(|sel| sel.size() / picture.size() * image),
+    );
+}
+
+fn draw_band(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    band: egui::Rect,
+    lang: &str,
+    size: Option<egui::Vec2>,
+) {
+    let painter = ui.painter_at(band);
+    painter.rect_filled(band, 0., theme.bg_sidebar().to_egui());
+    painter.hline(
+        band.x_range(),
+        band.bottom(),
+        (
+            theme.border_width.value(),
+            theme.separator.to_egui_premultiplied(),
+        ),
+    );
     let pad = theme.spacing_sm.value();
     let gap = theme.spacing_md.value();
     let y = band.center().y;
@@ -164,7 +286,7 @@ fn sample(ui: &mut egui::Ui, theme: &Theme, image: egui::Vec2, selected: bool, p
     let cancel = painter.text(
         egui::pos2(band.right() - pad, y),
         egui::Align2::RIGHT_CENTER,
-        t("button.cancel"),
+        t_lang(lang, "button.cancel"),
         body.clone(),
         theme.text_secondary().to_egui(),
     );
@@ -172,8 +294,7 @@ fn sample(ui: &mut egui::Ui, theme: &Theme, image: egui::Vec2, selected: bool, p
     let mut x = right
         - kbd_parts_at(ui, theme, &[KbdKey::Text("Esc")], right, y, Ground::Panel).value()
         - gap;
-    let hint = if let Some(sel) = selection {
-        let px = sel.size() / picture.size() * image;
+    let hint = if let Some(px) = size {
         x = painter
             .text(
                 egui::pos2(x, y),
@@ -184,9 +305,9 @@ fn sample(ui: &mut egui::Ui, theme: &Theme, image: egui::Vec2, selected: bool, p
             )
             .left()
             - gap;
-        t("screenshot_region.hint_dragging")
+        t_lang(lang, "screenshot_region.hint_dragging")
     } else {
-        t("screenshot_region.hint_idle")
+        t_lang(lang, "screenshot_region.hint_idle")
     };
     let text =
         egui::Rect::from_min_max(band.min + egui::vec2(pad, 0.), egui::pos2(x, band.bottom()));
@@ -207,8 +328,7 @@ fn sample(ui: &mut egui::Ui, theme: &Theme, image: egui::Vec2, selected: bool, p
 
 // Ratios from the capture-region gallery's two sample terminal windows.
 // Picture colors stay independent of the surrounding picker theme.
-fn desktop(painter: &egui::Painter, picture: egui::Rect, bed: egui::Color32) {
-    let theme = tasty_themes::mocha_fallback();
+fn desktop(painter: &egui::Painter, picture: egui::Rect, bed: egui::Color32, theme: &Theme) {
     let part = |r: egui::Rect, x, y, w, h| {
         egui::Rect::from_min_size(
             r.min + r.size() * egui::vec2(x, y),

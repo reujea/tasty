@@ -29,7 +29,7 @@ const SPECIMEN_H_STACK: LogicalPx = LogicalPx(280.0);
 const SCOPE_LABEL_INSET_Y: LogicalPx = LogicalPx(6.0);
 
 /// 카드 그룹을 보여주기 위해 surface1 보더의 영역을 할당하고 그 안에 toast view 호출.
-fn frame_case(
+pub(super) fn frame_case(
     ui: &mut egui::Ui,
     theme: &Theme,
     width: f32,
