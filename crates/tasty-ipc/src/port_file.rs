@@ -14,6 +14,8 @@ pub enum PortFileError {
     /// tasty home 을 확정하지 못해 포트 파일 경로 자체를 만들 수 없다.
     #[error("Could not determine config directory")]
     HomeUnresolved,
+    #[error("--port-file '{}' cannot be read as a path. The command was not run.", .path.display())]
+    InvalidPath { path: PathBuf },
     /// 지정한 포트 파일이 없다. 인스턴스 미실행이나 다른 데이터 루트를 확인한다.
     #[error("No running tasty instance found (port file not found at {})", .path.display())]
     NotFound {
@@ -43,9 +45,19 @@ pub fn read_port_file() -> Result<u16, PortFileError> {
 /// 지정 경로가 있으면 그 경로, 없으면 기본 port file 경로.
 pub fn resolve_port_file_path(port_file: Option<&str>) -> Result<PathBuf, PortFileError> {
     match port_file {
-        Some(p) => Ok(PathBuf::from(p)),
+        Some(p) => custom_path_from_launch(Path::new(p)),
         None => port_file_path().ok_or(PortFileError::HomeUnresolved),
     }
+}
+
+/// Keep the name beside which the record is written, even when the number file is a link.
+fn custom_path_from_launch(path: &Path) -> Result<PathBuf, PortFileError> {
+    if path.is_absolute() {
+        return Ok(path.to_owned());
+    }
+    tasty_utils::path_resolve::resolve_native_path(path).map_err(|_| PortFileError::InvalidPath {
+        path: path.to_owned(),
+    })
 }
 
 /// 지정 경로 (또는 기본) 의 port file 에서 포트 읽기.
@@ -161,7 +173,8 @@ struct PreparedPublication {
 fn prepare_publication(custom_path: Option<&Path>) -> Result<PreparedPublication> {
     use tasty_utils::file_replace::{self, Fingerprint};
     let path = custom_path
-        .map(Path::to_path_buf)
+        .map(custom_path_from_launch)
+        .transpose()?
         .or_else(port_file_path)
         .ok_or(PortFileError::HomeUnresolved)?;
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {

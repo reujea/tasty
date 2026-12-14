@@ -271,7 +271,10 @@ impl TcpIpcServer {
 
         tracing::info!("IPC server listening on 127.0.0.1:{}", port);
 
-        let custom_port_file = port_file_override.map(std::path::PathBuf::from);
+        let custom_port_file = port_file_override
+            .as_deref()
+            .map(|path| port_file::resolve_port_file_path(Some(path)))
+            .transpose()?;
 
         listener.set_nonblocking(true)?;
         let home = tasty_utils::path::tasty_home();

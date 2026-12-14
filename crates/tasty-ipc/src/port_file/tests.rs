@@ -543,3 +543,31 @@ fn a_port_file_cannot_replace_the_device_key() {
     assert!(cleanup_after_release(&publication));
     assert_eq!(fs::read(&reserved).unwrap(), b"fixture");
 }
+
+#[test]
+fn publication_and_lookup_use_the_same_launch_folder_and_literal_tilde() {
+    use tasty_utils::path_resolve::{LaunchDir, pop_launch_dir_override, push_launch_dir_override};
+    let dir = tempfile::tempdir().unwrap();
+    push_launch_dir_override(LaunchDir::Known(dir.path().to_owned()));
+    let arg = "~/custom.port";
+    let path = resolve_port_file_path(Some(arg));
+    let publication = publish_port_file_to(4321, Some(Path::new(arg)));
+    let read = read_port_file_from(Some(arg));
+    pop_launch_dir_override();
+    let expected = dir.path().join("~").join("custom.port");
+    assert_eq!(path.unwrap(), expected);
+    assert_eq!(fs::read(&expected).unwrap(), b"4321");
+    assert_eq!(read.unwrap(), 4321);
+    assert!(cleanup_after_release(&publication.unwrap()));
+}
+
+#[cfg(windows)]
+#[test]
+fn msys_port_path_uses_its_own_drive_for_the_number_and_record() {
+    let path = resolve_port_file_path(Some("/c/run/tasty.port")).unwrap();
+    assert_eq!(path, Path::new(r"C:\run\tasty.port"));
+    assert_eq!(
+        crate::connection_record::record_path_for(&path),
+        Path::new(r"C:\run\tasty.port.record-v2")
+    );
+}

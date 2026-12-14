@@ -21,6 +21,8 @@
 
 ### Fixed
 
+- **포트 파일 경로를 서버와 CLI에서 같은 규칙으로 해석한다.** Windows의 `/c/` 형식도 숫자 파일과 연결 레코드가 같은 위치를 가리킨다. [경로 해석](docs/concepts/path-resolution.md)
+
 - **Windows 탐색기에서 드라이브 상대 주소를 현재 폴더 기준으로 연다.** 다른 드라이브는 시작할 때 기록한 폴더를 쓴다. [주소 입력](docs/surfaces/explorer/index.md)
 
 ## [0.16.1] - 2026-12-15

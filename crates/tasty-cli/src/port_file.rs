@@ -82,6 +82,11 @@ pub fn exited_message(port_file: Option<&str>, port: u16, pid: u32) -> String {
 /// 문자 단위로 같아야 한다(아래 테스트가 강제).
 pub(crate) fn localize(err: &PortFileError) -> String {
     match err {
+        PortFileError::InvalidPath { path } => tasty_i18n::t_fmt2(
+            "cli.caller_context.invalid_path",
+            "--port-file",
+            &path.display().to_string(),
+        ),
         PortFileError::HomeUnresolved => t("cli.port_file.home_unresolved").to_string(),
         PortFileError::NotFound { path } => {
             t_fmt("cli.port_file.no_instance", &path.display().to_string())
@@ -98,6 +103,8 @@ mod tests {
     fn english_lang_values_match_the_crate_default_rendering() {
         tasty_i18n::init("en");
 
+        let invalid = PortFileError::InvalidPath { path: "bad".into() };
+        assert_eq!(localize(&invalid), invalid.to_string());
         let path = std::path::PathBuf::from("/home/u/.tasty/tasty.port");
         assert_eq!(
             localize(&PortFileError::NotFound { path: path.clone() }),
