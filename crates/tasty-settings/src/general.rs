@@ -399,10 +399,10 @@ impl GeneralSettings {
         #[cfg(not(windows))]
         {
             pick_detected_shell(
-                Self::login_shell_from_passwd(),
-                || std::env::var("SHELL").ok(),
+                Self::login_shell_from_passwd().and_then(detected_path),
+                || std::env::var("SHELL").ok().and_then(detected_path),
                 &["/bin/zsh", "/bin/bash", "/bin/sh"],
-                |path| std::path::Path::new(path).exists(),
+                |path| ShellPathStatus::of(path) == ShellPathStatus::Usable,
             )
         }
     }
@@ -471,6 +471,15 @@ impl GeneralSettings {
     fn effective_shell_envs_in(&self, dir: Option<&std::path::Path>) -> Vec<(String, String)> {
         shell_envs_in(&self.shell, dir)
     }
+}
+
+#[cfg(not(windows))]
+fn detected_path(raw: String) -> Option<String> {
+    ResolvedShell::of(&raw)
+        .path?
+        .into_os_string()
+        .into_string()
+        .ok()
 }
 
 /// 로그인을 막는 표지(`nologin`·`false`)는 셸이 아니다. 경로의 파일 이름만 본다.
@@ -657,20 +666,11 @@ fn tasty_dir() -> Option<std::path::PathBuf> {
         });
         return None;
     }
-    let cwd = std::env::current_dir();
-    if let Err(e) = &cwd
-        && home.as_ref().is_some_and(|h| !h.is_absolute())
-    {
-        static WARNED: std::sync::Once = std::sync::Once::new();
-        WARNED.call_once(|| {
-            tracing::warn!(
-                "tasty home is a relative path but the current directory is unreadable ({e}) \
-                 — shell integration is disabled: relative bashrc / ZDOTDIR paths would be \
-                 re-resolved against the child shell's own directory"
-            );
-        });
-    }
-    resolve_tasty_dir(home, cwd.ok())
+    let base = match tasty_utils::path_resolve::launch_dir() {
+        tasty_utils::path_resolve::LaunchDir::Known(dir) => Some(dir),
+        tasty_utils::path_resolve::LaunchDir::Unavailable(_) => None,
+    };
+    resolve_tasty_dir(home, base)
 }
 
 /// 홈 후보를 확정한다. None이면 그대로 반환하고 상대 경로는 주어진 cwd 기준으로 절대화한다.

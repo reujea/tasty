@@ -930,7 +930,7 @@ fn inject_plugin_data_env(
     };
     // Resolve in the host before the child changes CWD, as tasty-settings does
     // for shell integration. No canonicalization: the home need not exist yet.
-    let home = std::path::absolute(home)?;
+    let home = tasty_utils::path_resolve::resolve_native_path(&home).map_err(io::Error::other)?;
     let data_dir = home.join("plugin-data").join(&package.manifest.id);
     let config_path = home
         .join("plugin-config")

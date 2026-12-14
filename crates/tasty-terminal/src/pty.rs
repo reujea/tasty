@@ -228,12 +228,12 @@ impl Pty {
             .openpty(pty_size(config.cols, config.rows))
             .map_err(SpawnError::before_child)?;
 
+        #[cfg(not(windows))]
+        let shell = unix_shell(config.shell, config.extra_env).map_err(SpawnError::before_child)?;
+        #[cfg(windows)]
         let shell = match config.shell {
             Some(s) if !s.is_empty() => s.to_string(),
-            #[cfg(not(windows))]
-            _ => default_shell(),
             // COMSPEC(cmd.exe)로 조용히 빠지지 않는다.
-            #[cfg(windows)]
             _ => {
                 return Err(SpawnError::before_child(anyhow::anyhow!(
                     tasty_i18n::t("terminal_error.git_bash_not_found").to_string()
@@ -676,8 +676,38 @@ pub(crate) fn run_writer_loop(
 }
 
 #[cfg(not(windows))]
-fn default_shell() -> String {
-    std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string())
+fn unix_shell(configured: Option<&str>, extra_env: &[(&str, &str)]) -> Result<String> {
+    use tasty_utils::path_resolve::{locate_command_in, resolve_command};
+    let default;
+    let raw = match configured.filter(|s| !s.is_empty()) {
+        Some(shell) => shell,
+        None => {
+            default = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_owned());
+            &default
+        }
+    };
+    if std::path::Path::new(raw).is_absolute() {
+        return Ok(raw.to_owned());
+    }
+    let target = resolve_command(raw)?;
+    let path = tasty_utils::process::shell_child_path(extra_env).unwrap_or_default();
+    locate_command_in(&target, &path)?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| anyhow::anyhow!("Shell path is not UTF-8: {raw}"))
+}
+
+#[cfg(unix)]
+#[test]
+fn shell_names_follow_child_path_and_relative_shells_follow_launch_dir() {
+    let env = [("PATH", "/bin")];
+    let shell = std::path::PathBuf::from(unix_shell(Some("sh"), &env).unwrap());
+    assert!(shell.is_absolute() && shell.ends_with("sh") && shell.is_file());
+    assert!(unix_shell(Some("missing-tasty-shell-test"), &env).is_err());
+    assert_eq!(
+        std::path::PathBuf::from(unix_shell(Some("rel/sh"), &env).unwrap()),
+        tasty_utils::path_resolve::resolve_path("rel/sh").unwrap()
+    );
 }
 
 /// `inherited` 중 제거 대상 키(`tasty_utils::process::is_stripped_inherited_env`)를 자식 환경에서 지운다.

@@ -397,7 +397,7 @@ impl Surface for ExplorerPanel {
     }
 }
 
-/// 홈, 현재 프로세스의 절대 cwd, 파일시스템 루트 순으로 기본 경로를 정한다.
+/// 홈, 실행 폴더, 파일시스템 루트 순으로 기본 경로를 정한다.
 /// 상대경로 문자열이 주소창·경로 복사·attach에 전달되지 않게 즉시 절대경로로 확정한다.
 pub fn default_root() -> PathBuf {
     if let Some(home) = directories::BaseDirs::new().map(|d| d.home_dir().to_path_buf())
@@ -405,7 +405,8 @@ pub fn default_root() -> PathBuf {
     {
         return home;
     }
-    if let Ok(cwd) = std::env::current_dir()
+    if let tasty_utils::path_resolve::LaunchDir::Known(cwd) =
+        tasty_utils::path_resolve::launch_dir()
         && cwd.is_absolute()
     {
         return cwd;
@@ -413,7 +414,7 @@ pub fn default_root() -> PathBuf {
     filesystem_root()
 }
 
-/// 파일시스템 루트 — 홈·프로세스 cwd 조회가 모두 실패한 환경의 최후 수단.
+/// 파일시스템 루트 — 홈·실행 폴더 조회가 모두 실패한 환경의 최후 수단.
 ///
 /// Windows 에서 `MAIN_SEPARATOR_STR`(`"\"`) 은 "현재 드라이브의 루트" 라 드라이브
 /// 문자가 없어 `Path::is_absolute()` 가 **false** 다. [`default_root`] 의 절대경로

@@ -59,9 +59,10 @@ pub fn caller_from(decl: &CallerContextDecl, env: impl Fn(&str) -> Option<OsStri
         let Some(raw) = env(&path.env).filter(|v| !v.is_empty()) else {
             continue;
         };
-        let Some(absolute) = std::path::absolute(&raw)
-            .ok()
-            .and_then(|p| p.to_str().map(str::to_owned))
+        let Some(absolute) =
+            tasty_utils::path_resolve::resolve_native_path(std::path::Path::new(&raw))
+                .ok()
+                .and_then(|p| p.to_str().map(str::to_owned))
         else {
             return invalid(tasty_i18n::t_fmt2(
                 "cli.caller_context.invalid_path",
