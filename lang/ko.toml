@@ -4963,13 +4963,16 @@ help = "지울 Passkey 이름"
 about = "이 Tasty가 요청을 보낼 수 있는 머신 목록(`~/.tasty/machines.json`). 각 머신에는 tasty-attach 프로필로 접속한다. 로컬 파일이며 IPC를 거치지 않는다"
 
 [cli.help._root.tool.machine.add]
-about = "머신을 이름으로 등록한다. 저장된 tasty-attach 프로필로 접속한다"
+about = "머신을 이름으로 등록한다. 다른 머신은 저장된 tasty-attach 프로필로, 이 머신 자신은 `--this`로 등록한다"
 
 [cli.help._root.tool.machine.add.arg.name]
 help = "머신 이름: 영어 소문자, 숫자, '_', '-' 1~64자"
 
 [cli.help._root.tool.machine.add.arg.profile]
 help = "머신에 접속할 때 쓸 tasty-attach 프로필 이름"
+
+[cli.help._root.tool.machine.add.arg.this]
+help = "이 머신 자신을 등록해, 목록으로 보내는 요청이 이 머신으로도 올 수 있게 한다. 프로필은 쓰지 않는다"
 
 [cli.help._root.tool.machine.add.arg.labels]
 help = "이 머신을 고르는 데 쓰는 라벨(여러 번 지정 가능): 영어 소문자, 숫자, '_', '-', '.'"
@@ -4990,6 +4993,7 @@ about = "각 머신에 접속해 예산 한도와 지금 쓰는 양을 JSON으�
 help = "물어볼 머신 하나의 이름(기본: 등록된 모든 머신)"
 
 [cli.machine]
+profile_or_this = "--profile <이름> 또는 --this 중 하나를 지정하세요."
 added = "추가: 머신 '{}'."
 removed = "삭제: 머신 '{}'."
 not_found = "'{}'라는 머신이 없습니다. `tasty tool machine list`로 확인하세요."

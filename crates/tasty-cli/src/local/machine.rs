@@ -4,7 +4,7 @@
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 use tasty_i18n::t_fmt;
-use tasty_machines::{Link, Machine, Machines, RegistryError};
+use tasty_machines::{Machine, Machines, RegistryError};
 
 use crate::commands::machine::MachineCommands;
 use crate::out::outln;
@@ -20,13 +20,20 @@ fn explain(error: RegistryError) -> anyhow::Error {
 }
 
 fn row(name: &str, machine: &Machine) -> Value {
-    json!({"name": name, "profile": machine.profile, "labels": machine.labels})
+    let mut out = json!({"name": name, "labels": machine.labels});
+    if machine.this_machine {
+        out["this_machine"] = json!(true);
+    } else {
+        out["profile"] = json!(machine.profile);
+    }
+    out
 }
 
 /// 머신 하나에 접속해 한도와 사용량을 붙인 행. 닿지 못하면 이유를 싣는다.
 fn status_row(name: &str, machine: &Machine) -> Value {
     let mut out = row(name, machine);
-    match Link::open(&machine.profile).and_then(|link| link.capacity()) {
+    let this_port = || crate::port_file::read_port(None).map_err(|e| format!("{e:#}"));
+    match machine.open(this_port).and_then(|link| link.capacity()) {
         Ok(capacity) => {
             out["reachable"] = json!(true);
             out["capacity"] = json!(capacity);
@@ -47,16 +54,24 @@ pub fn run(command: &MachineCommands) -> Result<()> {
         MachineCommands::Add {
             name,
             profile,
+            this,
             labels,
         } => {
-            if tasty_remote_profiles::RemoteProfiles::load()
-                .get(profile)
-                .is_none()
+            let profile = match (profile, this) {
+                (Some(profile), false) => profile.clone(),
+                (None, true) => String::new(),
+                _ => bail!("{}", tasty_i18n::t("cli.machine.profile_or_this")),
+            };
+            if !this
+                && tasty_remote_profiles::RemoteProfiles::load()
+                    .get(&profile)
+                    .is_none()
             {
-                bail!("{}", t_fmt("cli.remote_profile.not_found", profile));
+                bail!("{}", t_fmt("cli.remote_profile.not_found", &profile));
             }
             let machine = Machine {
-                profile: profile.clone(),
+                profile,
+                this_machine: *this,
                 labels: labels.clone(),
             };
             list.add(name, machine).map_err(explain)?;

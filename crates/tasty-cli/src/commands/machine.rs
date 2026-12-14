@@ -6,13 +6,16 @@ use clap::Subcommand;
 
 #[derive(Subcommand)]
 pub enum MachineCommands {
-    /// Register a machine under a name. It is reached through a saved tasty-attach profile
+    /// Register a machine under a name: another machine through a saved tasty-attach profile, or this machine itself with `--this`
     Add {
         /// Name for the machine: 1-64 characters of lowercase letters, digits, '_' and '-'
         name: String,
         /// Name of the tasty-attach profile used to reach the machine
         #[arg(long)]
-        profile: String,
+        profile: Option<String>,
+        /// Register this machine itself, so that requests sent to the list can also come here. No profile is used
+        #[arg(long, conflicts_with = "profile")]
+        this: bool,
         /// Label for choosing this machine (repeatable): lowercase letters, digits, '_', '-' and '.'
         #[arg(long = "label")]
         labels: Vec<String>,

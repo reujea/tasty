@@ -8,8 +8,13 @@ use serde::{Deserialize, Serialize};
 /// 목록의 머신 하나.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Machine {
-    /// 접속에 쓰는 `tasty-attach` 프로필 이름. 접속할 때마다 프로필을 다시 읽는다.
+    /// 접속에 쓰는 `tasty-attach` 프로필 이름. 접속할 때마다 프로필을 다시 읽는다. 이 머신 자신을
+    /// 가리키는 항목([`Machine::this_machine`])에는 없다.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub profile: String,
+    /// 목록을 가진 이 머신 자신이다. 프로필 없이 이 머신의 Tasty 포트로 바로 닿는다.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub this_machine: bool,
     /// 이 머신을 고르는 데 쓰는 라벨. 뜻은 쓰는 쪽이 정한다.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<String>,
@@ -68,6 +73,23 @@ pub fn valid_label(label: &str) -> bool {
         && label.bytes().all(|b| {
             b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-' | b'.')
         })
+}
+
+impl Machine {
+    /// 이 머신으로 가는 통로를 연다. 이 머신 자신이면 `this_port` 가 주는 포트로 바로 열고, 아니면
+    /// 프로필로 연다.
+    pub fn open(
+        &self,
+        this_port: impl FnOnce() -> Result<u16, String>,
+    ) -> anyhow::Result<crate::Link> {
+        if self.this_machine {
+            Ok(crate::Link::loopback(
+                this_port().map_err(anyhow::Error::msg)?,
+            ))
+        } else {
+            crate::Link::open(&self.profile)
+        }
+    }
 }
 
 impl Machines {
@@ -149,8 +171,29 @@ mod tests {
     fn machine(profile: &str, labels: &[&str]) -> Machine {
         Machine {
             profile: profile.to_string(),
+            this_machine: false,
             labels: labels.iter().map(|l| (*l).to_string()).collect(),
         }
+    }
+
+    #[test]
+    fn this_machine_is_stored_without_a_profile_and_opens_on_its_own_port() {
+        let me = Machine {
+            profile: String::new(),
+            this_machine: true,
+            labels: vec!["linux".into()],
+        };
+        let text = serde_json::to_value(&me).unwrap();
+        assert_eq!(
+            text,
+            serde_json::json!({"this_machine": true, "labels": ["linux"]})
+        );
+        assert_eq!(serde_json::from_value::<Machine>(text).unwrap(), me);
+        // 앞서 쓴 목록의 항목은 다른 머신으로 읽힌다.
+        let old: Machine = serde_json::from_value(serde_json::json!({"profile": "box"})).unwrap();
+        assert!(!old.this_machine);
+        assert!(me.open(|| Ok(4242)).is_ok());
+        assert!(me.open(|| Err("no port".into())).is_err());
     }
 
     #[test]

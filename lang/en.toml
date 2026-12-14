@@ -5051,13 +5051,16 @@ help = "Passkey name to remove"
 about = "Machines this Tasty can send requests to (`~/.tasty/machines.json`), each reached through a tasty-attach profile. Local file, no IPC"
 
 [cli.help._root.tool.machine.add]
-about = "Register a machine under a name. It is reached through a saved tasty-attach profile"
+about = "Register a machine under a name: another machine through a saved tasty-attach profile, or this machine itself with `--this`"
 
 [cli.help._root.tool.machine.add.arg.name]
 help = "Name for the machine: 1-64 characters of lowercase letters, digits, '_' and '-'"
 
 [cli.help._root.tool.machine.add.arg.profile]
 help = "Name of the tasty-attach profile used to reach the machine"
+
+[cli.help._root.tool.machine.add.arg.this]
+help = "Register this machine itself, so that requests sent to the list can also come here. No profile is used"
 
 [cli.help._root.tool.machine.add.arg.labels]
 help = "Label for choosing this machine (repeatable): lowercase letters, digits, '_', '-' and '.'"
@@ -5078,6 +5081,7 @@ about = "Connect to each machine and print its budget limit and current use as J
 help = "Name of one machine to ask (default: every registered machine)"
 
 [cli.machine]
+profile_or_this = "Give either --profile <name> or --this."
 added = "Added machine '{}'."
 removed = "Removed machine '{}'."
 not_found = "No machine named '{}'. See `tasty tool machine list`."

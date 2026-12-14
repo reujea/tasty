@@ -5122,13 +5122,16 @@ help = "要删除的 Passkey 名称"
 about = "此 Tasty 可以发送请求的机器列表(`~/.tasty/machines.json`)。每台机器通过 tasty-attach 配置连接。本地文件,不经过 IPC"
 
 [cli.help._root.tool.machine.add]
-about = "按名称登记一台机器。通过已保存的 tasty-attach 配置连接"
+about = "按名称登记一台机器:其他机器通过已保存的 tasty-attach 配置,本机自身用 `--this` 登记"
 
 [cli.help._root.tool.machine.add.arg.name]
 help = "机器名称:1~64 个小写字母、数字、'_'、'-'"
 
 [cli.help._root.tool.machine.add.arg.profile]
 help = "连接该机器所用的 tasty-attach 配置名称"
+
+[cli.help._root.tool.machine.add.arg.this]
+help = "登记本机自身,使发往列表的请求也可以落到本机。不使用配置"
 
 [cli.help._root.tool.machine.add.arg.labels]
 help = "用于选择这台机器的标签(可重复指定):小写字母、数字、'_'、'-'、'.'"
@@ -5149,6 +5152,7 @@ about = "连接每台机器,以 JSON 输出其预算上限和当前用量"
 help = "要查询的一台机器的名称(默认:所有已登记的机器)"
 
 [cli.machine]
+profile_or_this = "请指定 --profile <名称> 或 --this 之一。"
 added = "已添加:机器 '{}'。"
 removed = "已移除:机器 '{}'。"
 not_found = "没有名为 '{}' 的机器。请用 `tasty tool machine list` 查看。"

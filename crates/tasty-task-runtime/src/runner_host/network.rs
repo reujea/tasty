@@ -3,6 +3,8 @@
 //! 머신을 고르고, 맡기고, 끝나기를 기다리는 일은 task 마다 스레드 하나가 한다. 접속(SSH)과 요청이
 //! 블로킹이라 runner tick 에서 하지 않는다. runner 는 그 스레드가 적어 둔 상태만 읽는다.
 //!
+//! 후보는 머신 목록에 있는 것뿐이다. 이 머신 자신도 목록에 올려 두었을 때만 후보가 된다.
+//!
 //! 고르는 규칙: 등록된 머신 가운데 task 의 라벨을 모두 가진 것만 후보다. 후보마다 한도와 지금 쓰는
 //! 양을 물어, 요청을 더 받고도 한도 안인 머신을 남는 비율이 큰 순서로 시도한다. 맡은 머신은 자기
 //! 예산 장부로 다시 판정해 받을 수 없으면 거절하고, 그러면 다음 머신으로 넘어간다. 받을 머신이 지금
@@ -21,7 +23,8 @@ use tasty_agent::runner::{DispatchHandle, PollOutcome};
 use tasty_agent::task::contract::AcceptedResponse;
 use tasty_agent::task::workflow::placed;
 use tasty_agent::{Task, TaskId, TaskResult, TaskStore};
-use tasty_machines::{CallError, Link, Machines, Usage};
+use tasty_ipc::host_call::{HostIpcInjector, InjectError};
+use tasty_machines::{CallError, Capacity, Link, Machine, Machines, Usage};
 use tasty_memory::HOST_OWNER;
 
 use super::{HostExecutor, dispatch_attempt};
@@ -78,13 +81,18 @@ pub(super) struct Flight {
 }
 
 impl Flight {
-    fn start(id: &TaskId, ticket: &Value, resume: Option<Placed>) -> Result<Self, String> {
+    fn start(
+        id: &TaskId,
+        ticket: &Value,
+        resume: Option<Placed>,
+        here: Option<HostIpcInjector>,
+    ) -> Result<Self, String> {
         let status = Arc::new(Mutex::new(Status::Working(json!({"state": "placing"}))));
         let stop = Arc::new(AtomicBool::new(false));
         let (cell, flag, ticket) = (status.clone(), stop.clone(), ticket.clone());
         thread::Builder::new()
             .name(format!("machine-task-{id}"))
-            .spawn(move || fly(&ticket, resume, &cell, &flag))
+            .spawn(move || fly(&ticket, resume, &cell, &flag, here.as_ref()))
             .map_err(|e| format!("machine task thread: {e}"))?;
         Ok(Self {
             status,
@@ -127,18 +135,73 @@ fn pause(stop: &AtomicBool, total: Duration) {
     }
 }
 
-fn open(machine: &str) -> Result<Link, String> {
+/// 이 머신 자신에게 보내는 요청 하나를 기다리는 상한.
+const HERE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// 머신 하나의 Tasty 에 닿는 길. 다른 머신은 프로필이 정한 통로로, 이 머신 자신은 이 프로세스의 IPC
+/// 큐로 닿는다(자기 포트를 찾아 다시 접속하지 않는다).
+enum Reach {
+    Link(Box<Link>),
+    Here(HostIpcInjector),
+}
+
+impl std::fmt::Debug for Reach {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Link(link) => link.fmt(f),
+            Self::Here(_) => f.write_str("Here"),
+        }
+    }
+}
+
+impl Reach {
+    fn to(machine: &Machine, here: Option<&HostIpcInjector>) -> Result<Self, String> {
+        if machine.this_machine {
+            here.cloned()
+                .map(Self::Here)
+                .ok_or_else(|| "this machine's IPC is not ready".to_string())
+        } else {
+            Link::open(&machine.profile)
+                .map(|link| Self::Link(Box::new(link)))
+                .map_err(|e| format!("{e:#}"))
+        }
+    }
+
+    fn request(&self, method: &str, params: Value, key: Option<&str>) -> Result<Value, CallError> {
+        match self {
+            Self::Link(link) => link.request(method, params, key),
+            Self::Here(host) => host
+                .dispatch(method, params, HERE_TIMEOUT)
+                .map_err(|error| match error {
+                    InjectError::Rpc { code, message } => CallError::Refused {
+                        code: i64::from(code),
+                        message,
+                    },
+                    other => CallError::Unreachable(other.to_string()),
+                }),
+        }
+    }
+
+    fn capacity(&self) -> Result<Capacity, String> {
+        let view = self
+            .request("agent.budget_list", json!({}), None)
+            .map_err(|e| e.to_string())?;
+        serde_json::from_value(view).map_err(|e| format!("agent.budget_list: {e}"))
+    }
+}
+
+fn open(machine: &str, here: Option<&HostIpcInjector>) -> Result<Reach, String> {
     let list = Machines::path()
         .and_then(|path| Machines::load_from(&path))
         .map_err(|e| e.to_string())?;
     let entry = list
         .get(machine)
         .ok_or_else(|| format!("machine {machine} is no longer registered"))?;
-    Link::open(&entry.profile).map_err(|e| format!("{e:#}"))
+    Reach::to(entry, here)
 }
 
 /// task 를 돌릴 workspace 의 id. 그 이름의 workspace 가 없으면 만든다.
-fn workspace(link: &Link) -> Result<u32, CallError> {
+fn workspace(link: &Reach) -> Result<u32, CallError> {
     let list = link.request("workspace.list", json!({}), None)?;
     let found = list.as_array().into_iter().flatten().find_map(|row| {
         (row.get("name")?.as_str()? == REMOTE_WORKSPACE)
@@ -157,7 +220,7 @@ fn workspace(link: &Link) -> Result<u32, CallError> {
 }
 
 /// 머신 하나에 맡긴다. 그 머신이 지금 받을 수 없다고 답하면 `Ok(None)` 이다.
-fn hand_over(link: &Link, key: &str, params: &Value) -> Result<Option<Placed>, CallError> {
+fn hand_over(link: &Reach, key: &str, params: &Value) -> Result<Option<Placed>, CallError> {
     let workspace_id = workspace(link)?;
     link.request(
         "agent.task_run",
@@ -187,18 +250,23 @@ fn hand_over(link: &Link, key: &str, params: &Value) -> Result<Option<Placed>, C
 
 /// 머신을 골라 맡긴다. 바깥 `Err` 는 기다려도 풀리지 않는 실패이고, 안쪽 `Err` 는 지금 받을 머신이
 /// 없는 이유다.
-fn place(key: &str, params: &Value) -> Result<Result<(Placed, Link), String>, String> {
+fn place(
+    key: &str,
+    params: &Value,
+    here: Option<&HostIpcInjector>,
+) -> Result<Result<(Placed, Reach), String>, String> {
     let list = Machines::path()
         .and_then(|path| Machines::load_from(&path))
         .map_err(|e| e.to_string())?;
-    place_among(&list, key, params)
+    place_among(&list, key, params, here)
 }
 
 fn place_among(
     list: &Machines,
     key: &str,
     params: &Value,
-) -> Result<Result<(Placed, Link), String>, String> {
+    here: Option<&HostIpcInjector>,
+) -> Result<Result<(Placed, Reach), String>, String> {
     let labels: Vec<&str> = params
         .get("labels")
         .and_then(Value::as_array)
@@ -234,12 +302,12 @@ fn place_among(
     let mut notes = Vec::new();
     let mut ranked = Vec::new();
     for (name, machine) in candidates {
-        match Link::open(&machine.profile).and_then(|link| link.capacity().map(|c| (link, c))) {
+        match Reach::to(machine, here).and_then(|link| link.capacity().map(|c| (link, c))) {
             Ok((link, capacity)) => match capacity.headroom_after(demand) {
                 Some(headroom) => ranked.push((headroom, name, link)),
                 None => notes.push(format!("{name}: over its limit")),
             },
-            Err(error) => notes.push(format!("{name}: {error:#}")),
+            Err(error) => notes.push(format!("{name}: {error}")),
         }
     }
     ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(b.1)));
@@ -290,8 +358,8 @@ fn outcome(view: &Value) -> Option<Result<Value, String>> {
 }
 
 /// 맡긴 실행을 그 머신에서 취소한다. 닿지 못하면 기록만 남긴다.
-fn withdraw(placed: &Placed, link: Option<Link>) {
-    let link = match link.map_or_else(|| open(&placed.machine), Ok) {
+fn withdraw(placed: &Placed, link: Option<Reach>, here: Option<&HostIpcInjector>) {
+    let link = match link.map_or_else(|| open(&placed.machine, here), Ok) {
         Ok(link) => link,
         Err(error) => {
             tracing::warn!("task on {} not cancelled: {error}", placed.machine);
@@ -308,19 +376,25 @@ fn withdraw(placed: &Placed, link: Option<Link>) {
     }
 }
 
-fn fly(ticket: &Value, mut placed: Option<Placed>, cell: &Mutex<Status>, stop: &AtomicBool) {
+fn fly(
+    ticket: &Value,
+    mut placed: Option<Placed>,
+    cell: &Mutex<Status>,
+    stop: &AtomicBool,
+    here: Option<&HostIpcInjector>,
+) {
     let key = ticket["key"].as_str().unwrap_or_default();
     let params = &ticket["params"];
-    let mut link: Option<Link> = None;
+    let mut link: Option<Reach> = None;
     loop {
         if stop.load(Ordering::Relaxed) {
             if let Some(placed) = &placed {
-                withdraw(placed, link.take());
+                withdraw(placed, link.take(), here);
             }
             return;
         }
         let Some(at) = &placed else {
-            match place(key, params) {
+            match place(key, params, here) {
                 Ok(Ok((found, opened))) => {
                     set(cell, Status::Working(found.status("running")));
                     placed = Some(found);
@@ -339,7 +413,7 @@ fn fly(ticket: &Value, mut placed: Option<Placed>, cell: &Mutex<Status>, stop: &
         };
         let reached = match link.take() {
             Some(link) => Ok(link),
-            None => open(&at.machine),
+            None => open(&at.machine, here),
         };
         let asked = reached.and_then(|opened| {
             let answer = opened.request(
@@ -397,7 +471,7 @@ impl HostExecutor {
             "key": format!("placed:{}:{}:{attempt}", task.workspace_id, task.id),
             "params": params,
         });
-        let flight = Flight::start(&task.id, &ticket, None)?;
+        let flight = Flight::start(&task.id, &ticket, None, self.ctx.host_ipc.get().cloned())?;
         self.placements.insert(task.id.clone(), flight);
         Ok(DispatchHandle::PolledDispatch {
             workspace_id: task.workspace_id,
@@ -425,7 +499,7 @@ impl HostExecutor {
     pub(super) fn poll_network(&mut self, id: &TaskId, ws: u32, ticket: &Value) -> PollOutcome {
         if !self.placements.contains_key(id) {
             let resume = self.recorded_placement(ws, id);
-            match Flight::start(id, ticket, resume) {
+            match Flight::start(id, ticket, resume, self.ctx.host_ipc.get().cloned()) {
                 Ok(flight) => {
                     self.placements.insert(id.clone(), flight);
                 }
@@ -506,22 +580,24 @@ mod tests {
     #[test]
     fn placing_fails_at_once_when_no_registered_machine_can_ever_match() {
         let mut list = Machines::default();
-        let none = place_among(&list, "k", &json!({"labels": []})).unwrap_err();
+        let none = place_among(&list, "k", &json!({"labels": []}), None).unwrap_err();
         assert!(none.contains("no machine is registered"), "{none}");
         list.add(
             "box",
             tasty_machines::Machine {
                 profile: "p".into(),
+                this_machine: false,
                 labels: vec!["linux".into()],
             },
         )
         .unwrap();
-        let wrong = place_among(&list, "k", &json!({"labels": ["mac"]})).unwrap_err();
+        let wrong = place_among(&list, "k", &json!({"labels": ["mac"]}), None).unwrap_err();
         assert!(wrong.contains("mac"), "{wrong}");
         let bad = place_among(
             &list,
             "k",
             &json!({"labels": [], "resources": {"disk": "1"}}),
+            None,
         )
         .unwrap_err();
         assert!(bad.contains("disk"), "{bad}");

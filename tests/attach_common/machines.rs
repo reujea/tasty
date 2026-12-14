@@ -56,6 +56,7 @@ fn register(central: &TastyInstance, node: &TastyInstance, name: &str, labels: &
         name,
         tasty_machines::Machine {
             profile: name.to_string(),
+            this_machine: false,
             labels: labels.iter().map(|l| (*l).to_string()).collect(),
         },
     )
@@ -77,7 +78,17 @@ fn finished(server: &TastyInstance, ws: u64, submitted: &Value) -> Value {
             last["run"]["state"] == "finished"
         },
     );
-    assert!(done, "the run did not finish: {last}");
+    if !done {
+        // 끝나지 않은 task 의 기록(맡긴 곳과 대기 사유)을 함께 보인다.
+        let tasks: Vec<Value> = last["run"]["jobs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|job| job["task_ids"].as_array().cloned().unwrap_or_default())
+            .map(|id| server.call("agent.task_get", json!({"workspace_id":ws,"id":id})))
+            .collect();
+        panic!("the run did not finish: {} / tasks: {tasks:?}", last["run"]);
+    }
     last["run"].clone()
 }
 
@@ -172,4 +183,45 @@ fn a_placed_task_fails_when_no_registered_machine_has_its_labels() {
             .contains("no registered machine has the labels"),
         "{task}"
     );
+}
+
+/// 이 머신 자신을 목록에 올려 두면 배치를 맡긴 task 가 이 머신에서도 돈다. 올려 두지 않으면 후보가
+/// 아니다.
+#[test]
+fn this_machine_takes_a_placed_task_only_when_it_is_on_the_list() {
+    let central = TastyInstance::spawn();
+    central.call("agent.budget_set", json!({"cpu":"2"}));
+    let mut list = tasty_machines::Machines::default();
+    list.add(
+        "me",
+        tasty_machines::Machine {
+            profile: String::new(),
+            this_machine: true,
+            labels: vec!["linux".to_string()],
+        },
+    )
+    .expect("machine");
+    list.save_to(&central.tasty_home().join("machines.json"))
+        .expect("list");
+    let ws = central.create_workspace("workflow").id;
+    central.call(
+        "agent.task_run",
+        json!({"workspace_id":ws,"action":"start"}),
+    );
+    let submitted = central.call(
+        "agent.workflow_submit",
+        json!({"workspace_id":ws,"workflow":placed_definition(ws, &["linux"]),
+               "inputs":{"commit":"abc123"}}),
+    );
+    let run = finished(&central, ws, &submitted);
+    let job = &run["jobs"][0];
+    assert_eq!(job["state"], "succeeded", "{run}");
+    assert_eq!(
+        job["result"]["outputs"]["out"],
+        json!({"built":"on-the-node"}),
+        "{run}"
+    );
+    let stored = format!("{}.build", submitted["run_id"].as_str().expect("run id"));
+    let task = central.call("agent.task_get", json!({"workspace_id":ws,"id":stored}));
+    assert!(task.to_string().contains("\"machine\":\"me\""), "{task}");
 }

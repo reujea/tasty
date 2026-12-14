@@ -128,6 +128,48 @@ pub(crate) fn probe_method_bound(
     params: serde_json::Value,
     attempt: Option<&crate::outbound::AttemptToken>,
 ) -> Result<serde_json::Value> {
+    let response = exchange(port, method, params, attempt, None)?;
+    if let Some(err) = response.error {
+        bail!("IPC 에러 응답 (code={}): {}", err.code, err.message);
+    }
+    Ok(response.result.unwrap_or(serde_json::Value::Null))
+}
+
+/// [`request`] 의 실패.
+#[derive(Debug)]
+pub enum RequestError {
+    /// 상대 Tasty 가 JSON-RPC 오류로 답했다.
+    Refused { code: i64, message: String },
+    /// 답을 받지 못했다(연결 실패, 시간 초과, 읽을 수 없는 응답). 요청이 실행됐는지는 알 수 없다.
+    Unanswered(anyhow::Error),
+}
+
+/// 포트에 JSON-RPC 요청 한 번을 보낸다. [`probe_method`] 와 같은 교환이고, 오류 응답과 응답 없음을
+/// 구분해 돌려준다. `key` 는 같은 요청을 다시 보낼 때 상대가 한 번만 실행하게 하는 멱등 키다.
+pub fn request(
+    port: u16,
+    method: &str,
+    params: serde_json::Value,
+    key: Option<&str>,
+) -> std::result::Result<serde_json::Value, RequestError> {
+    let response = exchange(port, method, params, None, key).map_err(RequestError::Unanswered)?;
+    match response.error {
+        Some(err) => Err(RequestError::Refused {
+            code: i64::from(err.code),
+            message: err.message,
+        }),
+        None => Ok(response.result.unwrap_or(serde_json::Value::Null)),
+    }
+}
+
+/// 요청 한 줄을 쓰고 응답 한 줄을 읽는다.
+fn exchange(
+    port: u16,
+    method: &str,
+    params: serde_json::Value,
+    attempt: Option<&crate::outbound::AttemptToken>,
+    key: Option<&str>,
+) -> Result<JsonRpcResponse> {
     let stream = TcpStream::connect(("127.0.0.1", port))
         .with_context(|| format!("터널 localport 127.0.0.1:{port} 연결 실패"))?;
     #[cfg(test)]
@@ -151,7 +193,7 @@ pub(crate) fn probe_method_bound(
     let request = JsonRpcRequest {
         caller_agent_id: None,
         response_timeout_ms: None,
-        idempotency_key: None,
+        idempotency_key: key.map(str::to_string),
         jsonrpc: "2.0".to_string(),
         method: method.to_string(),
         params,
@@ -179,12 +221,7 @@ pub(crate) fn probe_method_bound(
         ));
     }
 
-    let response: JsonRpcResponse =
-        serde_json::from_str(line.trim()).context("IPC 응답 JSON 파싱 실패")?;
-    if let Some(err) = response.error {
-        bail!("IPC 에러 응답 (code={}): {}", err.code, err.message);
-    }
-    Ok(response.result.unwrap_or(serde_json::Value::Null))
+    serde_json::from_str(line.trim()).context("IPC 응답 JSON 파싱 실패")
 }
 
 /// 접속된 포트로 `workspace.list` + `attach.list` 를 조회해 병합한 목록을 만든다.

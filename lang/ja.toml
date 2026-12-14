@@ -4963,13 +4963,16 @@ help = "削除する Passkey 名"
 about = "この Tasty がリクエストを送れるマシンの一覧(`~/.tasty/machines.json`)。各マシンには tasty-attach プロファイルで接続する。ローカルファイルで、IPC は使わない"
 
 [cli.help._root.tool.machine.add]
-about = "マシンを名前で登録する。保存済みの tasty-attach プロファイルで接続する"
+about = "マシンを名前で登録する。他のマシンは保存済みの tasty-attach プロファイルで、このマシン自身は `--this` で登録する"
 
 [cli.help._root.tool.machine.add.arg.name]
 help = "マシン名: 英小文字、数字、'_'、'-' の 1〜64 文字"
 
 [cli.help._root.tool.machine.add.arg.profile]
 help = "マシンへの接続に使う tasty-attach プロファイル名"
+
+[cli.help._root.tool.machine.add.arg.this]
+help = "このマシン自身を登録し、一覧に送るリクエストがこのマシンにも来られるようにする。プロファイルは使わない"
 
 [cli.help._root.tool.machine.add.arg.labels]
 help = "このマシンを選ぶためのラベル(複数指定可): 英小文字、数字、'_'、'-'、'.'"
@@ -4990,6 +4993,7 @@ about = "各マシンに接続し、予算の上限と現在の使用量を JSON
 help = "問い合わせるマシン 1 台の名前(既定: 登録済みのすべてのマシン)"
 
 [cli.machine]
+profile_or_this = "--profile <名前> か --this のどちらかを指定してください。"
 added = "追加: マシン '{}'。"
 removed = "削除: マシン '{}'。"
 not_found = "'{}' という名前のマシンはありません。`tasty tool machine list` で確認してください。"

@@ -1,9 +1,5 @@
 //! 머신의 Tasty 로 가는 통로와, 그 머신이 지금 얼마나 쓰이고 있는지.
 
-use std::io::{BufRead, BufReader, Write};
-use std::net::TcpStream;
-use std::time::Duration;
-
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -66,42 +62,11 @@ impl Link {
         params: Value,
         key: Option<&str>,
     ) -> Result<Value, CallError> {
-        let unreachable = |error: std::io::Error| CallError::Unreachable(error.to_string());
-        let stream = TcpStream::connect(("127.0.0.1", self.port)).map_err(unreachable)?;
-        tasty_utils::socket_inherit::disable_inherit(&stream).map_err(unreachable)?;
-        stream
-            .set_read_timeout(Some(REQUEST_TIMEOUT))
-            .map_err(unreachable)?;
-        stream
-            .set_write_timeout(Some(REQUEST_TIMEOUT))
-            .map_err(unreachable)?;
-        let mut request = serde_json::json!({
-            "jsonrpc": "2.0", "id": 1, "method": method, "params": params,
-        });
-        if let Some(key) = key {
-            request["idempotency_key"] = Value::from(key);
-        }
-        let mut writer =
-            tasty_utils::socket_inherit::try_clone_uninherited(&stream).map_err(unreachable)?;
-        writeln!(writer, "{request}").map_err(unreachable)?;
-        writer.flush().map_err(unreachable)?;
-        let mut line = String::new();
-        BufReader::new(stream)
-            .read_line(&mut line)
-            .map_err(unreachable)?;
-        let answer: Value = serde_json::from_str(line.trim())
-            .map_err(|error| CallError::Unreachable(format!("unreadable answer: {error}")))?;
-        if let Some(error) = answer.get("error").filter(|e| !e.is_null()) {
-            return Err(CallError::Refused {
-                code: error.get("code").and_then(Value::as_i64).unwrap_or(0),
-                message: error
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
-            });
-        }
-        Ok(answer.get("result").cloned().unwrap_or(Value::Null))
+        use tasty_remote::browse::RequestError;
+        tasty_remote::browse::request(self.port, method, params, key).map_err(|error| match error {
+            RequestError::Refused { code, message } => CallError::Refused { code, message },
+            RequestError::Unanswered(why) => CallError::Unreachable(format!("{why:#}")),
+        })
     }
 
     /// 그 머신의 예산 장부에서 한도와 지금 쓰는 양을 읽는다.
@@ -110,9 +75,6 @@ impl Link {
         serde_json::from_value(view).context("agent.budget_list answered an unexpected shape")
     }
 }
-
-/// [`Link::request`] 가 소켓 읽기·쓰기 하나를 기다리는 상한.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// [`Link::request`] 의 실패.
 #[derive(Debug, Clone, PartialEq, Eq)]
