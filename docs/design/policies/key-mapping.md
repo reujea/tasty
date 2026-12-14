@@ -40,6 +40,10 @@ macOS 의 **Cmd** 는 Windows/Linux 의 **Alt** 와 같은 물리적 위치다. 
 링크 클릭은 `general.link_click_modifier`에서 물리 키를 고른다. `ctrl`이 기본이고 `alt`는 macOS Option이다. macOS에서만 `super`로 Command를 고를 수 있다. 다른 OS에서는 저장값을 보존하고 Ctrl로 처리한다. `none`은 왼쪽 클릭 열기를 끈다. 클릭과 도움말은 `tasty_key_match::link_click_combo`를 공유한다.
 - **egui 경로**: egui-winit 은 Win·Super 를 macOS 에서만(`mac_cmd`) 담는다. 그래서 `GpuState::handle_egui_event` 가 `ModifiersChanged` 마다 `tasty_key_match::note_modifiers` 로 그 상태를 egui 문맥에 남기고, 창이 포커스를 잃으면 비운다. egui 입력으로 판정하는 단축키(`any_binding_pressed_egui`·`consume_binding_egui`)·워크스페이스 전환 키캡·explorer 드래그 반전은 `super_held` 로 그 값을 읽어 `token_axes_egui` 에 넘긴다.
 
+### 대상이 없는 단축키
+
+닫기·이름 변경·변환은 명령을 입력한 시점의 대상을 쓴다. 대상이 없거나 변환 입력 창을 열 수 없으면 다음 입력 처리자에게 넘긴다. 생성 대기 중인 대상에 작업을 예약했거나 사용 중이라 닫을 수 없다는 안내를 표시했다면 앱이 처리한 키다. 탭 번호로 현재 탭을 명시한 경우도 처리한다. 탭이 하나뿐일 때 다음 탭을 요청하면 키를 넘긴다.
+
 ### OS 키 이름 토큰
 
 수식키 토큰은 `ctrl`, `alt`, `extra`, `shift`다. 기존 `option`은 자동 변환하지 않는다. 예를 들어 `option+k`는 `extra+k`로 다시 지정한다.

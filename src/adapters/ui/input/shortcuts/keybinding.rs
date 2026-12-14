@@ -261,6 +261,9 @@ impl MainView {
         cells: CellGeometry,
     ) -> bool {
         if commands.has("close_workspace") {
+            if t.find_workspace(engine).is_none() {
+                return false;
+            }
             super::close_target_workspace(state, engine, t);
             if !engine.workspaces().is_empty() {
                 state.resize_all(
@@ -274,6 +277,9 @@ impl MainView {
             return true;
         }
         if commands.has("close_pane") {
+            if t.find_workspace(engine).is_none() {
+                return false;
+            }
             super::close_pane_action(state, engine, t);
             if !engine.workspaces().is_empty() {
                 state.resize_all(
@@ -287,6 +293,9 @@ impl MainView {
             return true;
         }
         if commands.has("close_surface") {
+            if t.find_workspace(engine).is_none() {
+                return false;
+            }
             super::close_surface_action(state, engine, t);
             if !engine.workspaces().is_empty() {
                 state.resize_all(
@@ -404,8 +413,7 @@ impl MainView {
         commands: NodeCommands<'_>,
     ) -> bool {
         if commands.has("open_markdown") {
-            state.enqueue_convert_input_popup(&engine.as_ref(), "markdown", None);
-            return true;
+            return state.enqueue_convert_input_popup(&engine.as_ref(), "markdown", None);
         }
         if commands.has("open_explorer") {
             Self::open_explorer_tab(state, engine, t);
@@ -415,27 +423,29 @@ impl MainView {
             if super::surface_actions::held_for_draft(state, engine, t, "convert_surface") {
                 return true;
             }
-            if let Some(sid) = t.surface_id() {
-                super::surface_actions::open_convert_popup(state, sid, "convert_surface");
-            }
+            let Some(sid) = t.surface_id() else {
+                return false;
+            };
+            super::surface_actions::open_convert_popup(state, sid, "convert_surface");
             return true;
         }
         if commands.has("convert_to_markdown") {
             if super::surface_actions::held_for_draft(state, engine, t, "convert_to_markdown") {
                 return true;
             }
-            if let Some(sid) = t.surface_id() {
-                state.enqueue_convert_input_popup(&engine.as_ref(), "markdown", Some(sid));
-            }
-            return true;
+            let Some(sid) = t.surface_id() else {
+                return false;
+            };
+            return state.enqueue_convert_input_popup(&engine.as_ref(), "markdown", Some(sid));
         }
         if commands.has("convert_to_explorer") {
             if super::surface_actions::held_for_draft(state, engine, t, "convert_to_explorer") {
                 return true;
             }
-            if let Some(sid) = t.surface_id() {
-                super::surface_actions::convert_to_explorer(state, sid, "convert_to_explorer");
-            }
+            let Some(sid) = t.surface_id() else {
+                return false;
+            };
+            super::surface_actions::convert_to_explorer(state, sid, "convert_to_explorer");
             return true;
         }
         false
@@ -474,6 +484,9 @@ impl MainView {
             return true;
         }
         if commands.has("close_active") {
+            if t.find_workspace(engine).is_none() {
+                return false;
+            }
             super::close_active_action(state, engine, t);
             if !engine.workspaces().is_empty() {
                 state.resize_all(
@@ -502,6 +515,9 @@ impl MainView {
         commands: NodeCommands<'_>,
     ) -> bool {
         if commands.has("rename_tab") {
+            if t.draft.is_some() || t.find_tab(engine).is_none() {
+                return false;
+            }
             super::open_tab_rename(state, engine, t);
             return true;
         }
@@ -517,8 +533,9 @@ impl MainView {
                     ws.name.clone(),
                     |intent| intent.from_user_shortcut("rename_workspace"),
                 );
+                return true;
             }
-            return true;
+            return false;
         }
         false
     }
@@ -684,8 +701,9 @@ impl MainView {
                     ws.subtitle.clone(),
                     |intent| intent.from_user_shortcut("rename_workspace_subtitle"),
                 );
+                return true;
             }
-            return true;
+            return false;
         }
         false
     }
@@ -910,5 +928,51 @@ impl MainView {
         preset_apply::open_for_target(state, engine, target, |intent| {
             intent.from_user_shortcut(action)
         });
+    }
+}
+
+#[cfg(test)]
+mod missing_target_tests {
+    use super::*;
+    use crate::adapters::ui::input::key_level::KeyLevel;
+    use crate::adapters::ui::input::shortcuts::captured::HostCommands;
+    use winit::keyboard::{Key, ModifiersState, NamedKey};
+
+    #[test]
+    fn a_binding_without_its_target_does_not_consume_the_key() {
+        let (mut state, session) =
+            crate::state::tests::test_state_from_model(crate::state::tests::test_model(vec![]));
+        let read = session.read();
+        let target = CommandTarget::default();
+        for (action, level) in [
+            ("rename_tab", KeyLevel::Tab),
+            ("rename_workspace", KeyLevel::Workspace),
+            ("rename_workspace_subtitle", KeyLevel::Workspace),
+            ("convert_surface", KeyLevel::Surface),
+            ("convert_to_markdown", KeyLevel::Surface),
+            ("convert_to_explorer", KeyLevel::Surface),
+        ] {
+            let mut kb = crate::settings::KeybindingSettings::default();
+            assert!(kb.add_binding(action, "ctrl+f12".into()));
+            let commands = HostCommands::capture(
+                &kb,
+                Default::default(),
+                true,
+                &Key::Named(NamedKey::F12),
+                ModifiersState::CONTROL,
+            );
+            let node = commands.at(level);
+            assert!(node.has(action), "{action}");
+            let acted = match action {
+                "rename_workspace_subtitle" => {
+                    MainView::match_copy_rename_bindings(&mut state, &read, &target, node)
+                }
+                "rename_workspace" | "rename_tab" => {
+                    MainView::match_rename_bindings(&mut state, &read, &target, node)
+                }
+                _ => MainView::match_convert_bindings(&mut state, &read, &target, node),
+            };
+            assert!(!acted, "{action}");
+        }
     }
 }
