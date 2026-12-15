@@ -10,15 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::app::first_run::wizard::ExternalEffect;
 use crate::settings::PluginSettingValue;
 
-/// OS 인증 한 번의 결과.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum AuthResult {
-    Approved,
-    Cancelled,
-    Failed(String),
-    /// 이 환경에서 인증 수단을 쓸 수 없다.
-    Unavailable(String),
-}
+use tasty_host_plugin::install_approval::{ApprovalReply, AuthResult, Operation, Origin, Request};
 
 /// 인증 진행 상태.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,9 +24,9 @@ pub(crate) enum AuthState {
 /// OS 인증과 묶음 설치 포트.
 pub(crate) trait BundleInstallPort {
     /// 고른 묶음의 OS 인증을 UI 루프 밖에서 시작한다.
-    fn request_authorization(&mut self, ids: &[String]);
+    fn request_authorization(&mut self, request: Request);
     /// 승인 뒤 묶음을 설치하고 설치된 항목을 돌려준다. 설치만 하고 실행하지 않는다.
-    fn install(&mut self, ids: &[String]) -> Result<Vec<String>, String>;
+    fn install(&mut self, packages: &BTreeMap<String, String>) -> Result<Vec<String>, String>;
 }
 
 /// 플러그인 하나의 설정 초안 값. 키는 저장 키다.
@@ -75,7 +67,8 @@ pub(crate) enum StartOutcome {
 /// 6단계 상태.
 #[derive(Debug, Clone)]
 pub(crate) struct PluginsStep {
-    candidates: Vec<String>,
+    candidates: BTreeMap<String, String>,
+    pending: Option<Request>,
     selection: BTreeSet<String>,
     excluded: Vec<(String, String)>,
     auth: AuthState,
@@ -86,14 +79,18 @@ pub(crate) struct PluginsStep {
 
 impl PluginsStep {
     /// 후보는 기본으로 모두 고른다. `excluded`는 인증 불일치로 뺀 항목과 사유다.
-    pub(crate) fn new(candidates: Vec<String>, excluded: Vec<(String, String)>) -> Self {
-        let candidates: Vec<String> = candidates
+    pub(crate) fn new(
+        candidates: BTreeMap<String, String>,
+        excluded: Vec<(String, String)>,
+    ) -> Self {
+        let candidates: BTreeMap<String, String> = candidates
             .into_iter()
-            .filter(|id| !excluded.iter().any(|(out, _)| out == id))
+            .filter(|(id, _)| !excluded.iter().any(|(out, _)| out == id))
             .collect();
         Self {
-            selection: candidates.iter().cloned().collect(),
+            selection: candidates.keys().cloned().collect(),
             candidates,
+            pending: None,
             excluded,
             auth: AuthState::Idle,
             installed: Vec::new(),
@@ -147,7 +144,7 @@ impl PluginsStep {
 
     /// 후보 하나를 고르거나 뺀다. 인증을 기다리는 동안에는 바꾸지 않는다.
     pub(crate) fn set_selected(&mut self, id: &str, selected: bool) {
-        if self.auth == AuthState::Waiting || !self.candidates.iter().any(|c| c == id) {
+        if self.auth == AuthState::Waiting || !self.candidates.contains_key(id) {
             return;
         }
         if selected {
@@ -162,7 +159,7 @@ impl PluginsStep {
             return;
         }
         self.selection = if selected {
-            self.candidates.iter().cloned().collect()
+            self.candidates.keys().cloned().collect()
         } else {
             BTreeSet::new()
         };
@@ -187,25 +184,33 @@ impl PluginsStep {
         }
         self.auth = AuthState::Waiting;
         self.install_error = None;
-        port.request_authorization(&ids);
+        let packages = ids
+            .into_iter()
+            .map(|id| {
+                let version = self.candidates[&id].clone();
+                (id, version)
+            })
+            .collect();
+        let request = Request::new(Operation::Install, Origin::Host, packages);
+        self.pending = Some(request.clone());
+        port.request_authorization(request);
         StartOutcome::Waiting
     }
 
     /// 인증 결과를 반영한다. 승인이면 그때 고른 묶음을 설치하고 설치 효과를 돌려준다.
     pub(crate) fn on_auth_result(
         &mut self,
-        result: AuthResult,
+        reply: ApprovalReply,
         port: &mut dyn BundleInstallPort,
     ) -> Option<ExternalEffect> {
-        if self.auth != AuthState::Waiting {
-            return None;
-        }
+        let result = self.pending.as_ref()?.accept(reply)?;
+        let request = self.pending.take()?;
         let approved = result == AuthResult::Approved;
         self.auth = AuthState::Done(result);
         if !approved {
             return None;
         }
-        match port.install(&self.pending_ids()) {
+        match port.install(request.packages()) {
             Ok(ids) if ids.is_empty() => None,
             Ok(ids) => {
                 self.installed.extend(ids.iter().cloned());
@@ -227,21 +232,26 @@ mod tests {
     #[derive(Default)]
     struct FakeBundle {
         auth_requests: Vec<Vec<String>>,
+        requests: Vec<Request>,
         installs: Vec<Vec<String>>,
         fail_install: bool,
     }
 
     impl BundleInstallPort for FakeBundle {
-        fn request_authorization(&mut self, ids: &[String]) {
-            self.auth_requests.push(ids.to_vec());
+        fn request_authorization(&mut self, request: Request) {
+            self.auth_requests
+                .push(request.packages().keys().cloned().collect());
+            self.requests.push(request);
         }
 
-        fn install(&mut self, ids: &[String]) -> Result<Vec<String>, String> {
+        fn install(&mut self, packages: &BTreeMap<String, String>) -> Result<Vec<String>, String> {
+            assert_eq!(packages, self.requests.last().unwrap().packages());
+            let ids: Vec<_> = packages.keys().cloned().collect();
             self.installs.push(ids.to_vec());
             if self.fail_install {
                 return Err("disk full".to_owned());
             }
-            Ok(ids.to_vec())
+            Ok(ids)
         }
     }
 
@@ -271,15 +281,41 @@ mod tests {
         names.iter().map(|n| (*n).to_owned()).collect()
     }
 
+    fn packages(names: &[&str]) -> BTreeMap<String, String> {
+        ids(names)
+            .into_iter()
+            .map(|id| (id, "1.0.0".to_owned()))
+            .collect()
+    }
+    fn reply(port: &FakeBundle, result: AuthResult) -> ApprovalReply {
+        port.requests.last().unwrap().clone().finish(result)
+    }
+
+    #[test]
+    fn an_old_reply_cannot_authorize_a_retry_or_another_selection() {
+        let mut step = PluginsStep::new(packages(&["a", "b"]), Vec::new());
+        let mut port = FakeBundle::default();
+        step.start(&mut port);
+        let late = reply(&port, AuthResult::Approved);
+        step.on_auth_result(reply(&port, AuthResult::Cancelled), &mut port);
+        step.set_selected("b", false);
+        step.start(&mut port);
+        assert_eq!(step.on_auth_result(late, &mut port), None);
+        assert_eq!(step.auth(), &AuthState::Waiting);
+        assert!(port.installs.is_empty());
+        step.on_auth_result(reply(&port, AuthResult::Approved), &mut port);
+        assert_eq!(port.installs, [ids(&["a"])]);
+    }
+
     /// V-f4: 둘을 고르면 인증 1회, 승인 뒤 설치 2.
     #[test]
     fn two_selected_ask_once_and_install_both_after_approval() {
-        let mut step = PluginsStep::new(ids(&["claude", "codex"]), Vec::new());
+        let mut step = PluginsStep::new(packages(&["claude", "codex"]), Vec::new());
         let mut port = FakeBundle::default();
         assert_eq!(step.start(&mut port), StartOutcome::Waiting);
         assert!(port.installs.is_empty(), "nothing before approval");
         assert_eq!(step.start(&mut port), StartOutcome::Busy);
-        let effect = step.on_auth_result(AuthResult::Approved, &mut port);
+        let effect = step.on_auth_result(reply(&port, AuthResult::Approved), &mut port);
         assert_eq!(port.auth_requests, [ids(&["claude", "codex"])]);
         assert_eq!(port.installs, [ids(&["claude", "codex"])]);
         assert_eq!(
@@ -294,7 +330,7 @@ mod tests {
     #[test]
     fn all_excluded_asks_nothing() {
         let excluded = vec![("a".to_owned(), "mismatch".to_owned())];
-        let mut step = PluginsStep::new(ids(&["a"]), excluded.clone());
+        let mut step = PluginsStep::new(packages(&["a"]), excluded.clone());
         let mut port = FakeBundle::default();
         assert_eq!(step.start(&mut port), StartOutcome::NothingToInstall);
         assert!(port.auth_requests.is_empty());
@@ -305,7 +341,7 @@ mod tests {
     #[test]
     fn an_empty_selection_asks_nothing() {
         let excluded = vec![("bad".to_owned(), "mismatch".to_owned())];
-        let mut step = PluginsStep::new(ids(&["a", "b", "bad"]), excluded);
+        let mut step = PluginsStep::new(packages(&["a", "b", "bad"]), excluded);
         step.set_all(false);
         step.set_selected("bad", true);
         let mut port = FakeBundle::default();
@@ -324,10 +360,13 @@ mod tests {
             AuthResult::Failed("x".to_owned()),
             AuthResult::Unavailable("no agent".to_owned()),
         ] {
-            let mut step = PluginsStep::new(ids(&["a"]), Vec::new());
+            let mut step = PluginsStep::new(packages(&["a"]), Vec::new());
             let mut port = FakeBundle::default();
             step.start(&mut port);
-            assert_eq!(step.on_auth_result(refused.clone(), &mut port), None);
+            assert_eq!(
+                step.on_auth_result(reply(&port, refused.clone()), &mut port),
+                None
+            );
             assert!(port.installs.is_empty(), "{refused:?}");
             assert_eq!(step.auth(), &AuthState::Done(refused));
             assert_eq!(step.start(&mut port), StartOutcome::Waiting);
@@ -337,24 +376,27 @@ mod tests {
 
     #[test]
     fn the_selection_is_frozen_while_waiting() {
-        let mut step = PluginsStep::new(ids(&["a", "b"]), Vec::new());
+        let mut step = PluginsStep::new(packages(&["a", "b"]), Vec::new());
         let mut port = FakeBundle::default();
         step.start(&mut port);
         step.set_selected("b", false);
         step.set_all(false);
-        step.on_auth_result(AuthResult::Approved, &mut port);
+        step.on_auth_result(reply(&port, AuthResult::Approved), &mut port);
         assert_eq!(port.installs, [ids(&["a", "b"])]);
     }
 
     #[test]
     fn an_install_failure_keeps_the_reason_and_installs_nothing() {
-        let mut step = PluginsStep::new(ids(&["a"]), Vec::new());
+        let mut step = PluginsStep::new(packages(&["a"]), Vec::new());
         let mut port = FakeBundle {
             fail_install: true,
             ..FakeBundle::default()
         };
         step.start(&mut port);
-        assert_eq!(step.on_auth_result(AuthResult::Approved, &mut port), None);
+        assert_eq!(
+            step.on_auth_result(reply(&port, AuthResult::Approved), &mut port),
+            None
+        );
         assert_eq!(step.install_error(), Some("disk full"));
         assert!(step.installed().is_empty());
     }
@@ -362,11 +404,15 @@ mod tests {
     /// 이미 설치한 항목은 다시 인증·설치하지 않는다. 결과는 기다릴 때만 받는다.
     #[test]
     fn installed_items_are_not_asked_again() {
-        let mut step = PluginsStep::new(ids(&["a"]), Vec::new());
+        let mut step = PluginsStep::new(packages(&["a"]), Vec::new());
         let mut port = FakeBundle::default();
-        assert_eq!(step.on_auth_result(AuthResult::Approved, &mut port), None);
+        let unrelated = Request::new(Operation::Install, Origin::Host, packages(&["a"]));
+        assert_eq!(
+            step.on_auth_result(unrelated.finish(AuthResult::Approved), &mut port),
+            None
+        );
         step.start(&mut port);
-        step.on_auth_result(AuthResult::Approved, &mut port);
+        step.on_auth_result(reply(&port, AuthResult::Approved), &mut port);
         assert_eq!(step.start(&mut port), StartOutcome::NothingToInstall);
         assert_eq!(port.auth_requests.len(), 1);
     }
@@ -374,7 +420,7 @@ mod tests {
     /// 대역 판정 결과가 플러그인별로 남고, 편집하면 그 플러그인의 결과만 바뀐다.
     #[test]
     fn a_setting_edit_rechecks_only_that_plugin() {
-        let mut step = PluginsStep::new(ids(&["a", "b"]), Vec::new());
+        let mut step = PluginsStep::new(packages(&["a", "b"]), Vec::new());
         let mut port = FakeDeclarations::default();
         let negative =
             |key: &str| DraftVerdict::Invalid(vec![(key.to_owned(), "negative".to_owned())]);
