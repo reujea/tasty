@@ -98,6 +98,8 @@ impl InstallRequest {
             .map_err(|error| cleanup.failed(failure(error)))
     }
     fn prepare(&self, cleanup: &mut Cleanup) -> anyhow::Result<Installed> {
+        use tasty_host_plugin::package_files::PackageFiles;
+        let files = PackageFiles::capture(&self.source)?;
         let digest = lifecycle::manifest_digest(&self.source)?;
         if self
             .reviewed
@@ -133,6 +135,9 @@ impl InstallRequest {
         )?;
         if self.copy {
             lifecycle::copy_dir_recursive(&self.source, &dir)?;
+        }
+        if PackageFiles::capture(&dir)? != files {
+            anyhow::bail!("plugin files changed while installing; verify the folder again");
         }
         if lifecycle::manifest_digest(&dir)? != digest {
             anyhow::bail!("plugin manifest changed while installing; verify the folder again");

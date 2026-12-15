@@ -55,6 +55,10 @@ surface kind 는 콘텐츠를 **누가 렌더하느냐**로 다시 갈린다 (�
 
 설치·활성된 플러그인은 호스트 IPC 중 플러그인에 연 메서드(`plugin_callable`)를 모두 부를 수 있다. 설치·제거·활성 전환 같은 Local 전용 메서드와 debug 메서드는 부를 수 없다. 호출자별 판정과 Agent 세션의 권한 토큰은 [dev-guide/plugin-permissions](../dev-guide/plugin-permissions.md), 민감 데이터 취급은 [dev-guide/plugin-development 민감 데이터](../dev-guide/plugin-development.md#민감-데이터--regular--secret--keyring-선택).
 
+## 로컬 설치 복사 확인
+
+설치 작업자는 복사 전 원본과 복사 후 설치 폴더의 파일 목록을 대조한다. 상대 경로를 `/`로 구분해 바이트 순으로 정렬하고 파일 크기와 SHA-256을 비교한다. 빈 디렉터리는 비교에서 뺀다. 심볼릭 링크, 하드 링크, Windows 재분석 지점, 일반 파일이나 디렉터리가 아닌 항목은 거절한다. 복사 결과가 다르면 설치 실패로 처리한다. 이 비교만으로 게시자 인증이나 OS 승인이 생기지는 않는다.
+
 ## 관련
 
 - **관리/설치 UI** (사용자 기능) → [`features/plugin-system/`](../features/plugin-system/index.md)

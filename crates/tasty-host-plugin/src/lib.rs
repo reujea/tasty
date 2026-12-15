@@ -20,6 +20,7 @@ pub mod listener;
 pub mod manager;
 pub mod manifest_error;
 pub mod official;
+pub mod package_files;
 pub mod process;
 pub mod protocol;
 pub mod reaper;
