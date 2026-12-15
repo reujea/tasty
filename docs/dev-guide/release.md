@@ -372,6 +372,12 @@ release 의 `build-linux-arm64` 는 GitHub 호스트 러너 `ubuntu-24.04-arm` �
 - 서명 키: 러너 홈이 잡마다 새로 만들어지므로 `ensure-sign-key.sh` 가 매 실행 새 dev 키를 만든다. 산출물은 그 키로 서명하고 공개키를 임베드한다([plugin-packaging](plugin-packaging.md) "영구 release 키를 두지 않는 이유"). 그래서 Linux ARM64 는 릴리스마다 서명 키가 달라, 이전 판으로 되돌리면 그보다 새 판의 플러그인을 다시 승인해야 할 수 있다.
 - `build-linux.sh` 에 도구 의존성을 더하면 이 스크립트에도 더한다. 빠지면 호스트 러너 잡만 실패한다.
 
+### Windows GUI 설치 형식
+
+`scripts/build-windows.ps1`은 GUI ZIP에 `tasty-zip.layout`을 넣고 WiX는 MSI의 실행 파일 옆에 `tasty-msi.layout`을 설치한다. 빌드에서 압축과 MSI를 풀어 각 표식의 내용을 대조한다. 이 파일은 CLI 경로 등록에 쓰는 설치 형식 정보다. 두 표식이 있으면 MSI를 우선한다. 표식이 없는 이전 배포본과 형식을 확인할 수 없는 폴더는 자동으로 ZIP으로 분류하지 않는다.
+
+첫 실행용 Windows 어댑터는 ZIP에서 동의를 받은 경우에만 HKCU의 `Environment` 아래 `Path` 끝에 폴더를 추가한다. 기존 문자열의 변수 참조와 REG_SZ·REG_EXPAND_SZ 형식을 보존하며 새 값은 REG_EXPAND_SZ로 만든다. 쓴 뒤 WM_SETTINGCHANGE를 보낸다. 이미 열린 프로세스의 PATH에는 반영되지 않을 수 있다. MSI의 PATH 처리는 설치 프로그램이 담당한다.
+
 ### Windows ARM64
 
 Windows ARM64 산출물은 x64 Windows 호스트에 두 번째로 등록한 전용 러너 `tasty-win-arm64`(라벨 `win-arm64`)에서 `build-windows.ps1 -Arch arm64`로 교차 빌드한다. ARM64 Windows 기기를 러너로 두지 않는 이유는 저장소 밖 인프라를 늘리지 않고 같은 MSVC·WiX 환경에서 두 아키텍처를 만들 수 있기 때문이다. 러너를 따로 등록한 이유는 x64 빌드와 동시에 돌리기 위해서다([러너 인벤토리](#러너-인벤토리)). 이 러너도 x64 호스트에 있어 ARM64 실행 파일을 실행할 수 없다. 그래서 아래처럼 실행 검사를 대신한다.

@@ -579,6 +579,7 @@ Get-ChildItem -Path $BuildDir -Filter "*.dll" | ForEach-Object {
 
 Stage-Plugins (Join-Path $StageDir "plugins")
 Stage-Notice $StageDir
+[IO.File]::WriteAllText((Join-Path (Resolve-Path $StageDir).Path "tasty-zip.layout"), "Tasty GUI ZIP 1", [Text.Encoding]::ASCII)
 
 Write-Host "==> Creating $ArchiveName..."
 $ArchivePath = Join-Path $DistDir $ArchiveName
@@ -671,6 +672,7 @@ if (-not $SkipMsi) {
         }
 
         New-BundledPluginsWxs
+        [IO.File]::WriteAllText((Join-Path (Resolve-Path $BuildDir).Path "tasty-msi.layout"), "Tasty GUI MSI 1", [Text.Encoding]::ASCII)
 
         # WiX는 파일을 명시하므로 notice 목록의 Source 항목이 선언됐는지 먼저 확인한다.
         $WxsContent = Get-Content (Join-Path "wix" "main.wxs") -Raw
@@ -820,6 +822,7 @@ try {
         exit 1
     }
     Test-PeTree $VerifyDir $ArchiveName $BundleExeCount
+    if ([IO.File]::ReadAllText((Join-Path $VerifyDir "tasty-zip.layout")) -cne "Tasty GUI ZIP 1") { throw "Invalid zip layout marker" }
     Test-PdbPair $VerifyDir $ArchiveName
     Test-Launch $VerifyExe "$ArchiveName tasty.exe"
     Test-NoticeTree $VerifyDir $ArchiveName
@@ -880,6 +883,7 @@ if ($BuildsMsi) {
                 Write-Error "expected one tasty.exe in the MSI, found $($msiExe.Count)"
                 exit 1
             }
+            if ([IO.File]::ReadAllText((Join-Path $msiExe[0].DirectoryName "tasty-msi.layout")) -cne "Tasty GUI MSI 1") { throw "Invalid msi layout marker" }
             Test-PdbPair $msiExe[0].DirectoryName $MsiName
             Test-BundledPluginTree (Join-Path $msiExe[0].DirectoryName "plugins") $MsiName
         } else {
@@ -919,6 +923,7 @@ if ($BuildsMsi) {
             }
             Test-NoticeTree $MsiTree $MsiName
             Test-PeTree $MsiTree $MsiName $BundleExeCount
+            if ([IO.File]::ReadAllText((Join-Path $MsiTree "tasty-msi.layout")) -cne "Tasty GUI MSI 1") { throw "Invalid msi layout marker" }
             Test-PdbPair $MsiTree $MsiName
             Test-BundledPluginTree (Join-Path $MsiTree "plugins") $MsiName
         }

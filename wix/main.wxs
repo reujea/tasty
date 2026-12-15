@@ -132,6 +132,8 @@
                                 DiskId='1'
                                 Source='$(var.CargoTargetBinDir)\tasty.exe'
                                 KeyPath='yes'/>
+                            <File Id='GuiMsiLayout' Name='tasty-msi.layout' DiskId='1'
+                                  Source='$(var.CargoTargetBinDir)\tasty-msi.layout'/>
                             <!-- Symbols for the exe above, so panic backtraces name functions.
                                  build-windows.ps1 checks that the pair matches. -->
                             <File

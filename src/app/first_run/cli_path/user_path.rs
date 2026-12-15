@@ -20,11 +20,64 @@ pub(crate) enum InstallSource {
 }
 
 impl InstallSource {
-    /// 지금 실행 파일의 출처. MSI 제품 등록과 설치 폴더 구조를 대조하는 식별 방법이 정해지기 전까지는
-    /// 출처를 단정하지 않는다.
-    pub(crate) fn detect(_exe: &Path) -> Self {
-        Self::Unknown
+    /// GUI 패키지 전용 표식을 본다. MSI 위에 ZIP을 풀어 두 표식이 있으면 MSI를 우선한다.
+    pub(crate) fn detect(exe: &Path) -> Self {
+        let Some(dir) = exe.parent() else {
+            return Self::Unknown;
+        };
+        if !exe.is_file() {
+            return Self::Unknown;
+        }
+        match marker(&dir.join("tasty-msi.layout"), b"Tasty GUI MSI 1") {
+            Ok(true) => Self::Msi,
+            Ok(false) if marker(&dir.join("tasty-zip.layout"), b"Tasty GUI ZIP 1") == Ok(true) => {
+                Self::Zip
+            }
+            _ => Self::Unknown,
+        }
     }
+}
+
+fn marker(path: &Path, expected: &[u8]) -> Result<bool, ()> {
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Ok(meta)
+            if meta.is_file()
+                && meta.len() == expected.len() as u64
+                && std::fs::read(path).is_ok_and(|data| data == expected) =>
+        {
+            Ok(true)
+        }
+        _ => Err(()),
+    }
+}
+
+#[cfg(windows)]
+pub(crate) mod registry;
+
+/// Path에는 확장 전의 UTF-16 문자열을 그대로 보존한다. 손실 변환한 값으로 덮어쓰지 않는다.
+fn decode_path(bytes: &[u8], expandable: bool) -> Result<UserPathValue, String> {
+    if !bytes.len().is_multiple_of(2) {
+        return Err("invalid user Path byte length".into());
+    }
+    let units: Vec<_> = bytes
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .collect();
+    let text = units.strip_suffix(&[0]).unwrap_or(&units);
+    if text.contains(&0) {
+        return Err("embedded NUL in user Path".into());
+    }
+    Ok(UserPathValue {
+        text: String::from_utf16(text).map_err(|e| e.to_string())?,
+        expandable,
+    })
+}
+fn encode_path(text: &str) -> Vec<u8> {
+    text.encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect()
 }
 
 /// 사용자 Path 값. 확장 문자열(`%변수%`를 펼치는 종류)인지도 함께 든다.
@@ -43,7 +96,12 @@ pub(crate) trait UserPathStore {
 
 /// 비교용 형태: 대소문자와 끝 구분자를 무시한다. `%변수%`는 펼치지 않는다.
 fn normalized(entry: &str) -> String {
-    entry.trim().trim_end_matches(['\\', '/']).to_lowercase()
+    entry
+        .trim()
+        .trim_matches('"')
+        .trim_end_matches(['\\', '/'])
+        .replace('/', "\\")
+        .to_lowercase()
 }
 
 /// `text`의 항목 중 `dir`과 같은 폴더가 있는지.
@@ -108,7 +166,13 @@ pub(crate) fn register(
     if source != InstallSource::Zip || consent != PathConsent::Granted {
         return Ok(None);
     }
+    if install_dir.trim().is_empty() || install_dir.contains([';', '\0', '"']) {
+        return Err("invalid user Path entry".into());
+    }
     let current = store.read()?;
+    if install_dir.contains('%') && current.as_ref().is_none_or(|v| v.expandable) {
+        return Err("cannot append a literal percent sign to an expandable user Path".into());
+    }
     let Some(next) = appended(current.as_ref(), install_dir) else {
         return Ok(None);
     };

@@ -154,3 +154,48 @@ fn detection_reports_registration_and_other_first() {
         CliPathStatus::OtherFirst(other.clone())
     );
 }
+
+#[test]
+fn the_msi_layout_takes_priority_over_a_portable_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("tasty.exe");
+    std::fs::write(&exe, b"fixture").unwrap();
+    let zip = dir.path().join("tasty-zip.layout");
+    let msi = dir.path().join("tasty-msi.layout");
+    assert_eq!(InstallSource::detect(&exe), InstallSource::Unknown);
+    std::fs::write(&zip, b"wrong").unwrap();
+    assert_eq!(InstallSource::detect(&exe), InstallSource::Unknown);
+    std::fs::write(&zip, b"Tasty GUI ZIP 1").unwrap();
+    assert_eq!(InstallSource::detect(&exe), InstallSource::Zip);
+    std::fs::write(&msi, b"partial").unwrap();
+    assert_eq!(InstallSource::detect(&exe), InstallSource::Unknown);
+    std::fs::write(&msi, b"Tasty GUI MSI 1").unwrap();
+    assert_eq!(InstallSource::detect(&exe), InstallSource::Msi);
+    std::fs::remove_file(zip).unwrap();
+    assert_eq!(InstallSource::detect(&exe), InstallSource::Msi);
+}
+
+#[test]
+fn registry_text_round_trips_without_expanding_or_replacing_bytes() {
+    for expandable in [true, false] {
+        let text = "%USERPROFILE%\\도구;C:\\app \u{20000}";
+        let bytes = encode_path(text);
+        let value = decode_path(&bytes, expandable).unwrap();
+        assert_eq!(value.text, text);
+        assert_eq!(value.expandable, expandable);
+        assert_eq!(encode_path(&value.text), bytes);
+    }
+    for invalid in [&[0u8][..], &[0, 216], &[0, 0, 65, 0]] {
+        assert!(decode_path(invalid, false).is_err());
+    }
+}
+
+#[test]
+fn registration_never_splits_a_folder_or_changes_existing_spelling() {
+    let mut s = store(r#""C:/Users/u/Tasty/";C:\existing"#, true);
+    assert_eq!(zip_register(&mut s, PathConsent::Granted), None);
+    for path in ["", r"C:\one;D:\two", r"C:\%name%\tools"] {
+        assert!(register(InstallSource::Zip, PathConsent::Granted, &mut s, path).is_err());
+    }
+    assert_eq!(s.writes, 0);
+}
