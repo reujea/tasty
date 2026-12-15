@@ -851,7 +851,7 @@ plugin banner 는 host `BannerManager` 의 **같은 큐/TTL/z-order 단일 지�
 ### 데이터 흐름 (popup 대비 차이만)
 
 ```text
-[host]  banner.open { banner_id, instance_id, target, context }   (open_banner_instance)
+[host]  banner.open { banner_id, instance_id, target, context }   (send_banner_open)
 [host]  banner.set_context { instance_id, width_px, height_px, ppp, raw_input, theme }
           │  draw_plugin_banners(src/plugin_bridge/banner_render.rs)가 BannerManager 가
           │  그린 content_rect 슬롯을 받아 forward. geom/입력/theme 변경 + bootstrap 시만.

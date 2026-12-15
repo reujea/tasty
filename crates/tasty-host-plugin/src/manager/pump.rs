@@ -473,7 +473,9 @@ impl PluginManager {
                 out.new_invalidated_popups.push(instance_id);
             }
             PluginEvent::BannerInvalidated { instance_id } => {
-                out.new_invalidated_banners.push(instance_id);
+                if self.owns_banner(id, instance_id) {
+                    out.new_invalidated_banners.push(instance_id);
+                }
             }
             PluginEvent::PaintFrame {
                 surface_id,
@@ -650,7 +652,11 @@ impl PluginManager {
             self.popup_mesh_frames.insert(instance_id, frame);
         }
         for (instance_id, frame) in new_banner_paint_frames {
-            self.banner_mesh_frames.insert(instance_id, frame);
+            if self.owns_banner(&frame.plugin_id, instance_id) {
+                self.banner_mesh_frames.insert(instance_id, frame);
+            } else {
+                self.release_plugin_buffer(&frame.plugin_id, frame.buffer_id);
+            }
         }
         if !new_invalidated.is_empty() {
             self.invalidated_surfaces.extend(new_invalidated);
@@ -1202,6 +1208,17 @@ mod tests {
         let old: PluginEvent = serde_json::from_value(old).expect("old wire still parses");
 
         let mut mgr = mgr();
+        mgr.banner_routes.insert(
+            9,
+            crate::manager::BannerRoute {
+                plugin_id: "com.example.demo".into(),
+                window: 9,
+            },
+        );
+        let mut out = CollectedPluginEvents::default();
+        mgr.classify_event("com.example.unrelated", new.clone(), &mut out);
+        mgr.apply_collected_events(out);
+        assert!(mgr.banner_mesh_frame(9).is_none());
         let mut out = CollectedPluginEvents::default();
         mgr.classify_event("com.example.demo", new, &mut out);
         mgr.apply_collected_events(out);
@@ -1224,6 +1241,13 @@ mod tests {
     #[test]
     fn banner_invalidated_accumulates_and_drains_once() {
         let mut mgr = mgr();
+        mgr.banner_routes.insert(
+            7,
+            crate::manager::BannerRoute {
+                plugin_id: "com.example.demo".into(),
+                window: 9,
+            },
+        );
         let mut out = CollectedPluginEvents::default();
         mgr.classify_event(
             "com.example.demo",
@@ -1238,6 +1262,31 @@ mod tests {
             mgr.take_invalidated_banners().is_empty(),
             "드레인은 1회여야 한다"
         );
+    }
+
+    #[test]
+    fn invalidations_end_with_the_original_banner_route() {
+        let mut mgr = mgr();
+        mgr.banner_routes.insert(
+            9,
+            crate::manager::BannerRoute {
+                plugin_id: "owner".into(),
+                window: 1,
+            },
+        );
+        let mut out = CollectedPluginEvents::default();
+        mgr.classify_event(
+            "other",
+            PluginEvent::BannerInvalidated { instance_id: 9 },
+            &mut out,
+        );
+        mgr.close_banner_instance(9, tasty_plugin_protocol::BannerCloseReason::Ttl);
+        mgr.classify_event(
+            "owner",
+            PluginEvent::BannerInvalidated { instance_id: 9 },
+            &mut out,
+        );
+        assert!(out.new_invalidated_banners.is_empty());
     }
 
     /// 새 frame을 받은 surface는 호스트가 다시 그리도록 한 번 넘긴다. 플러그인이 입력 없이 보낸
@@ -1320,7 +1369,14 @@ mod tests {
     /// 배너와 팝업의 갱신 요청을 따로 모은다.
     #[test]
     fn banner_and_popup_invalidations_land_in_separate_accumulators() {
-        let mgr = mgr();
+        let mut mgr = mgr();
+        mgr.banner_routes.insert(
+            7,
+            crate::manager::BannerRoute {
+                plugin_id: "com.example.demo".into(),
+                window: 9,
+            },
+        );
         let mut out = CollectedPluginEvents::default();
         mgr.classify_event(
             "com.example.demo",

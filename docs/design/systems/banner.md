@@ -24,7 +24,7 @@ Popup은 독립 기능, Banner는 안내와 조치, Toast는 짧은 정보 표�
 
 ## 위치 규칙
 
-같은 플러그인의 같은 배너도 대상 surface마다 별도 인스턴스로 열린다. 같은 대상에서 다시 열면 기존 인스턴스를 사용한다. 프레임을 갱신할 때는 그 인스턴스를 보유한 창만 다시 그린다.
+창의 배너 관리자가 호스트와 플러그인 배너 모두에 프로세스 안에서 고유한 인스턴스 ID를 발급한다. 표시 중인 배너와 대기 중인 배너 모두 ID가 있다. 같은 선언과 같은 대상의 요청을 반복하면 원래 ID와 열 때의 선언을 유지한다. 표시 중인 TTL 배너는 남은 시간을 초기화한다. 닫은 뒤 다시 열거나 다른 대상에 열면 새 ID를 받는다. 프레임을 갱신할 때는 그 인스턴스를 보유한 창만 다시 그린다.
 
 배너 대상 스코프는 **View(최상위) / Workspace / Pane / Tab / Surface** 중 하나다. 공통 원칙은 하나다:
 
@@ -87,7 +87,7 @@ Popup은 독립 기능, Banner는 안내와 조치, Toast는 짧은 정보 표�
 
 ### inset 배치
 
-tasty가 위에 그릴 수 없는 네이티브 레이어(HTML surface의 WebView 등)를 콘텐츠로 가진 스코프는 floating 대신 inset 배치를 쓴다. floating 배너는 네이티브 레이어 아래에 가려지기 때문이다. inset은 일회성 예외가 아니라 배너 시스템의 정식 배치이며, 그 밖의 스코프는 floating이 기본값이다.
+일반 배너는 WebView 위에서도 floating으로 표시한다. HTML 화면의 전용 안내는 inset 배치를 사용한다.
 
 - 셸·패딩·닫기 슬롯은 floating과 같다. 같은 `banner_shell`을 쓴다.
 - margin: **상·좌·우 8px(`banner_margin()`) + 하 8px(`banner_inset_gap()`)**. 네 변 모두 margin을 둔다.
@@ -258,6 +258,7 @@ mirror 가 서버의 이름을 아직 받지 못했거나 이름을 보내지 �
     그래서 뜬 직후 첫 프레임에는 없다 — 배너는 popup 과 달리 자기 좌표를 모델에 들고
     있지 않고 컨테이너가 매 프레임 배치한다.
   - `debug.banner.show` (`show --banner-id <id> --scope <token> [--origin user|agent|system]`) — 배너 발생. `outcome`(`Shown`/`Refused`/`Queued`/`ResetCountdown`/`Ignored`) 반환.
+  - `debug.banner.close_instance` (`close-instance --instance-id <id>`)는 표시 중이거나 대기 중인 인스턴스 하나만 닫는다. `list`의 `last_closed`에서 최근에 닫힌 인스턴스의 ID, 범위와 사유를 확인한다.
   - `debug.banner.close` (`close --banner-id <id>`) — id 로 닫기(표시 중이면 큐 head 승격).
   - `debug.banner.set_countdown` (`set-countdown --scope <token> --seconds <n>`) — 표시 중 TTL 배너 남은 시간 강제 설정.
   - `scope` 토큰: `view` / `workspace:<id>` / `pane:<id>` / `tab:<id>` / `surface:<id>` ([`BannerScope::from_token`]). 반환은 별도 구조 없이 "호출 함수 정보 + 인자값" 수준.
@@ -270,10 +271,19 @@ mirror 가 서버의 이름을 아직 받지 못했거나 이름을 보내지 �
 |---|---|
 | `BannerDecl` | 호스트 배너 3종과 플러그인이 함께 쓰는 범위 종류·TTL·크기 힌트다. 열 때 선언 값으로 초기화한 뒤 인스턴스마다 남은 시간을 관리한다. |
 | `BannerDef` | 호스트의 정적 콘텐츠 두 종류에 쓰는 고유 ID, `BannerDecl`, 그리기 함수다. `defs::all_defs()`·`defs::find(&str)`로 조회 |
-| `BannerState` | id·scope·ttl_ms·remaining_ms·content를 담는 인스턴스. `persistent`·`with_ttl`·`plugin_mesh`로 생성 |
+| `BannerState` | id·scope·ttl_ms·remaining_ms·content를 담는 표시 상태. `persistent`·`with_ttl`·`plugin_mesh`로 생성 |
+| `BannerInstance` | 창의 관리자가 수락할 때 발급한 `BannerInstanceId`, 출처와 표시 상태를 보관한다. 대기열에서 표시로 옮길 때도 같은 ID를 쓴다. |
 | `BannerContentSource` | Host의 `content_fn`과 PluginMesh의 egui-mesh 콘텐츠 구분 |
 | `BannerKey` | `Host(id)`·`Plugin(instance_id)`로 정적 배너와 동적 plugin 배너를 같은 큐에서 구분 |
 | `BannerManager` | 스코프당 1개 표시·최대 5개 대기, TTL·배치·겹침·디밍·마우스 입력 관리 |
+
+플러그인 관리자는 IPC를 전달할 플러그인 ID와 창 ID만 인스턴스별로 기록한다. 배너의 대상과 남은 시간, 대기 순서, 종료 처리는 창의 배너 관리자가 맡는다. 대기열에 자리가 없으면 플러그인에 열기 요청을 보내지 않는다.
+
+| 배너 범위 | 팝업과 공유하는 기준 영역 | 배너 위치 |
+|---|---|---|
+| View | 창 전체를 쓰는 Window 팝업과 별개 | 호스트 View가 정한 자리 |
+| Workspace, Pane | 같은 ID의 작업 공간 또는 패널 | 탭 바 아래 |
+| Tab, Surface | 같은 ID의 탭 또는 화면 | 콘텐츠 상단 |
 
 워크스페이스와 탭은 순번이 바뀌어도 ID로 추적한다. 배너의 대상이 사라지면 그 범위에서 표시 중이거나 대기 중인 배너를 함께 닫는다. WebView 위에 배너가 있으면 그린 카드 영역만 페이지의 그림과 포인터 입력에서 뺀다.
 

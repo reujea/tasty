@@ -21,6 +21,8 @@
 
 ### Changed
 
+- 디버그 배너 목록에서 호스트와 플러그인 배너가 모두 인스턴스 ID를 표시한다. `tasty debug banner close-instance`로 대기 중인 항목도 개별적으로 닫을 수 있다.
+
 - Windows GUI 실행 파일 옆에 설치 형식을 나타내는 파일을 동봉한다. ZIP은 `tasty-zip.layout`, MSI는 `tasty-msi.layout`이다.
 
 - 원격에서 문서를 열 때 대상 파일이 없으면 기존 화면을 유지한다. 원문을 제공하거나 `file`을 필수 파일 경로로 선언한 플러그인에 적용한다.

@@ -4650,10 +4650,10 @@ help = "プラグインが宣言したバナー ID"
 help = "対象サーフェスID（既定値：現在のサーフェス）"
 
 [cli.help._root.debug.banner.close-instance]
-about = "ID で指定したプラグインのバナーを閉じる"
+about = "ID で指定したホストまたはプラグインのバナーを閉じる"
 
 [cli.help._root.debug.banner.close-instance.arg.instance_id]
-help = "`banner open` が返したバナーインスタンスID"
+help = "`banner list` に表示されたバナーインスタンスID"
 
 [cli.help._root.debug.webview-history]
 about = "html サーフェスでユーザーのページ移動を再現します。アドレスバーに入力したようにアドレスを開くか、戻る・進む・再読み込み・停止を行います (debug ビルド専用)。"

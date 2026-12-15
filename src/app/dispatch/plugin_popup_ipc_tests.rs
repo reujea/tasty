@@ -466,6 +466,23 @@ mod app_level {
                     .count(),
                 3
             );
+            let (state, session) = crate::state::tests::test_state();
+            app.engines.park_for_test(state, session);
+            let other = crate::app::auto_attach::test_rig::restore_hidden_window(&mut app, active);
+            let manager = app.plugin_manager.as_mut().unwrap();
+            manager.invalidate_banner_for_test(ids[0]);
+            manager.invalidate_banner_for_test(u64::MAX);
+            app.mark_invalidated_banners_dirty();
+            let pending = |id| {
+                &app.view.views[&id]
+                    .as_main()
+                    .unwrap()
+                    .state
+                    .plugin_mesh_banner_pending_repaint
+            };
+            assert_eq!(pending(window), &std::collections::HashSet::from([ids[0]]));
+            assert!(pending(other).is_empty());
+
             let (state, _) = crate::state::tests::test_state();
             assert!(app.engines.park(window, state).is_some());
             app.dispatch_plugin_popup_events();

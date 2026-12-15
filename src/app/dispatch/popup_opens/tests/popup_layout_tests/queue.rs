@@ -72,13 +72,22 @@ impl QueueCase {
             (self.first, PopupCloseReason::PluginRequest),
             (self.second, PopupCloseReason::OutsideClick),
         ];
-        let banner = (19, BannerCloseReason::UserClose);
+        let (_, id) = state.banners.admit(
+            tasty_model::banner_kind::BannerOrigin::User,
+            crate::adapters::ui::BannerState::plugin_mesh(
+                crate::adapters::ui::BannerScope::Surface(self.surface),
+                PLUGIN.into(),
+                "notice".into(),
+                serde_json::from_value(serde_json::json!({"scope_kind":"surface"})).unwrap(),
+            ),
+        );
+        let banner = (id.unwrap(), BannerCloseReason::UserClose);
         state.plugin_popup_closes.extend([
             unrelated[0],
             (self.row, PopupCloseReason::Escape),
             unrelated[1],
         ]);
-        state.plugin_banner_closes.push(banner);
+        assert!(state.banners.close_by_instance(banner.0, banner.1));
         state
             .plugin_popup_focus_bumps
             .extend([self.second, self.first]);
@@ -90,7 +99,7 @@ impl QueueCase {
 
         let state = self.app.engines.parked_view_mut(self.engine).unwrap();
         assert_eq!(state.plugin_popup_closes.as_slice(), unrelated);
-        assert_eq!(state.plugin_banner_closes.as_slice(), [banner]);
+        assert_eq!(state.banners.drain_closed_plugin_banners(), [banner]);
         assert_eq!(
             state.plugin_popup_focus_bumps.as_slice(),
             [self.second, self.first]

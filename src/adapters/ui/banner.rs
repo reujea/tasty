@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
-use tasty_plugin_protocol::{BannerDecl, BannerScopeKind};
+use tasty_plugin_protocol::{BannerCloseReason, BannerDecl, BannerScopeKind};
 
 use tasty_ui_widgets::{
     AttachSizeSyncBannerClicks, AttachSizeSyncBannerView, ControlSize, IconButton,
@@ -50,8 +50,6 @@ pub enum BannerContentSource {
         /// 소유 plugin id — set_context forward / mesh frame lookup 에 필요.
         plugin_id: String,
         banner_id: String,
-        /// host 발급 banner 인스턴스 식별자.
-        instance_id: u64,
         /// 실행 중 선언한 size_hint.height 또는 기본값으로 정한 카드 높이. 너비는 소속 범위를 따른다.
         height: f32,
     },
@@ -152,7 +150,6 @@ impl BannerState {
         scope: BannerScope,
         plugin_id: String,
         banner_id: String,
-        instance_id: u64,
         decl: BannerDecl,
     ) -> Self {
         const DEFAULT_HEIGHT: tasty_type_geometry::length::LogicalPx =
@@ -161,7 +158,6 @@ impl BannerState {
             content: BannerContentSource::PluginMesh {
                 plugin_id,
                 banner_id,
-                instance_id,
                 height: decl
                     .size_hint
                     .map(|s| s.height.get() as f32)
@@ -171,12 +167,23 @@ impl BannerState {
         }
     }
 
-    pub fn key(&self) -> BannerKey {
-        match &self.content {
-            BannerContentSource::Host | BannerContentSource::AttachSizeSync { .. } => {
-                BannerKey::Host(self.id)
-            }
-            BannerContentSource::PluginMesh { instance_id, .. } => BannerKey::Plugin(*instance_id),
+    fn same_definition(&self, other: &Self) -> bool {
+        match (&self.content, &other.content) {
+            (
+                BannerContentSource::PluginMesh {
+                    plugin_id: a,
+                    banner_id: b,
+                    ..
+                },
+                BannerContentSource::PluginMesh {
+                    plugin_id: c,
+                    banner_id: d,
+                    ..
+                },
+            ) => a == c && b == d,
+            (BannerContentSource::PluginMesh { .. }, _)
+            | (_, BannerContentSource::PluginMesh { .. }) => false,
+            _ => self.id == other.id,
         }
     }
 
@@ -210,13 +217,51 @@ pub enum BannerPushOutcome {
     Replaced,
 }
 
-/// 호스트에서 닫힌 플러그인 배너의 사유. banner.closed로 전달한다.
+/// 창마다 관리자는 따로 있지만 IPC와 프레임 ID는 프로세스 전체에서 구분한다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PluginBannerCloseKind {
-    /// TTL 카운트다운 만료.
-    Ttl,
-    /// 사용자가 셸 우상단 close X 를 눌렀음.
-    UserClose,
+pub(crate) struct BannerInstanceId(pub u64);
+
+#[derive(Clone, Debug)]
+pub(crate) struct BannerInstance {
+    pub instance_id: BannerInstanceId,
+    pub origin: BannerOrigin,
+    pub state: BannerState,
+}
+
+impl std::ops::Deref for BannerInstance {
+    type Target = BannerState;
+    fn deref(&self) -> &BannerState {
+        &self.state
+    }
+}
+
+impl BannerInstance {
+    fn new(state: BannerState, origin: BannerOrigin) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .expect("banner instance ID exhausted");
+        Self {
+            instance_id: BannerInstanceId(id),
+            origin,
+            state,
+        }
+    }
+
+    pub fn key(&self) -> BannerKey {
+        match &self.content {
+            BannerContentSource::PluginMesh { .. } => BannerKey::Plugin(self.instance_id.0),
+            _ => BannerKey::Host(self.id),
+        }
+    }
+
+    pub fn plugin(&self) -> Option<&str> {
+        match &self.content {
+            BannerContentSource::PluginMesh { plugin_id, .. } => Some(plugin_id),
+            _ => None,
+        }
+    }
 }
 
 /// plugin mesh를 합성할 카드 내부의 논리 좌표 영역.
@@ -231,8 +276,8 @@ pub struct PluginBannerMeshSlot {
 
 #[derive(Default, Clone)]
 struct ScopeLane {
-    shown: Option<BannerState>,
-    queue: VecDeque<BannerState>,
+    shown: Option<BannerInstance>,
+    queue: VecDeque<BannerInstance>,
 }
 
 impl ScopeLane {
@@ -253,8 +298,10 @@ pub struct BannerManager {
     card_rects: HashMap<(BannerScope, BannerKey), egui::Rect>,
     /// 이번 프레임의 플러그인 합성 영역. draw 직후 합성기가 가져간다.
     plugin_mesh_slots: Vec<PluginBannerMeshSlot>,
-    /// TTL이나 사용자 닫기로 종료된 플러그인 배너. 합성기가 매니저에 전달한다.
-    closed_plugin_banners: Vec<(u64, PluginBannerCloseKind)>,
+    /// 프레임이 다시 그려지지 않아도 앱이 회수할 종료 통지.
+    closed_plugin_banners: Vec<(u64, BannerCloseReason)>,
+    #[cfg(debug_assertions)]
+    pub(crate) last_closed: Option<(BannerInstanceId, BannerScope, BannerCloseReason)>,
 }
 
 impl BannerManager {
@@ -274,101 +321,171 @@ impl BannerManager {
         origin: BannerOrigin,
         banner: BannerState,
     ) -> BannerPushOutcome {
+        self.admit(origin, banner).0
+    }
+
+    pub(crate) fn admit(
+        &mut self,
+        origin: BannerOrigin,
+        banner: BannerState,
+    ) -> (BannerPushOutcome, Option<u64>) {
         if origin != BannerOrigin::User {
             tracing::debug!(?origin,scope=?banner.scope,"banner requires a user action");
-            return BannerPushOutcome::Refused;
+            return (BannerPushOutcome::Refused, None);
         }
-        let lane = self.scopes.entry(banner.scope.clone()).or_default();
+        self.insert(origin, banner)
+    }
 
+    /// 이미 열린 배너는 열 때의 선언과 ID를 보존한다. 표시 중인 경우에만 TTL을 갱신한다.
+    pub(crate) fn reuse_plugin(
+        &mut self,
+        scope: &BannerScope,
+        plugin: &str,
+        banner: &str,
+    ) -> Option<u64> {
+        let lane = self.scopes.get_mut(scope)?;
+        let matches = |b: &BannerInstance| {
+            matches!(&b.content, BannerContentSource::PluginMesh { plugin_id, banner_id, .. }
+                if plugin_id == plugin && banner_id == banner)
+        };
+        if let Some(entry) = lane.shown.as_mut().filter(|b| matches(b)) {
+            entry.state.reset_countdown();
+            return Some(entry.instance_id.0);
+        }
+        lane.queue
+            .iter()
+            .find(|b| matches(b))
+            .map(|b| b.instance_id.0)
+    }
+
+    fn insert(
+        &mut self,
+        origin: BannerOrigin,
+        banner: BannerState,
+    ) -> (BannerPushOutcome, Option<u64>) {
+        let lane = self.scopes.entry(banner.scope.clone()).or_default();
         if let Some(shown) = lane.shown.as_mut()
-            && shown.key() == banner.key()
+            && shown.same_definition(&banner)
         {
-            // 전경 프로세스가 바뀌었으면 같은 종류도 새 배너로 교체한다. None끼리는 재사용한다.
             if shown.origin_generation != banner.origin_generation {
-                *shown = banner;
-                return BannerPushOutcome::Replaced;
+                let old = std::mem::replace(shown, BannerInstance::new(banner, origin));
+                let id = shown.instance_id.0;
+                self.finish(old, BannerCloseReason::HostShutdown);
+                return (BannerPushOutcome::Replaced, Some(id));
             }
-            return if shown.ttl_ms.is_some() {
-                shown.reset_countdown();
+            let outcome = if shown.ttl_ms.is_some() {
+                shown.state.reset_countdown();
                 BannerPushOutcome::ResetCountdown
             } else {
                 BannerPushOutcome::Ignored
             };
+            return (outcome, Some(shown.instance_id.0));
         }
-
-        if lane.queue.iter().any(|b| b.key() == banner.key()) {
-            return BannerPushOutcome::Ignored;
+        if let Some(old) = lane.queue.iter().find(|b| b.same_definition(&banner)) {
+            return (BannerPushOutcome::Ignored, Some(old.instance_id.0));
         }
-
-        if lane.shown.is_none() {
-            lane.shown = Some(banner);
+        if lane.queue.len() >= MAX_QUEUED {
+            return (BannerPushOutcome::Ignored, None);
+        }
+        let instance = BannerInstance::new(banner, origin);
+        let id = instance.instance_id.0;
+        let outcome = if lane.shown.is_none() {
+            lane.shown = Some(instance);
             BannerPushOutcome::Shown
-        } else if lane.queue.len() < MAX_QUEUED {
-            lane.queue.push_back(banner);
-            BannerPushOutcome::Queued
         } else {
-            BannerPushOutcome::Ignored
-        }
+            lane.queue.push_back(instance);
+            BannerPushOutcome::Queued
+        };
+        (outcome, Some(id))
     }
 
-    /// 표시 중인 배너를 닫고 다음 항목을 표시한다. 반환된 플러그인 배너의 종료 통지는 호출자가 맡는다.
-    pub fn close_shown(&mut self, scope: &BannerScope) -> Option<BannerState> {
+    fn finish(&mut self, instance: BannerInstance, reason: BannerCloseReason) -> BannerState {
+        let id = instance.instance_id;
+        self.card_rects
+            .remove(&(instance.scope.clone(), instance.key()));
+        if instance.plugin().is_some() {
+            self.plugin_mesh_slots.retain(|s| s.instance_id != id.0);
+            self.closed_plugin_banners.push((id.0, reason));
+        }
+        tracing::debug!(instance=id.0,?reason,origin=?instance.origin,"banner closed");
+        #[cfg(debug_assertions)]
+        {
+            self.last_closed = Some((id, instance.scope.clone(), reason));
+        }
+        instance.state
+    }
+
+    fn remove(
+        &mut self,
+        scope: &BannerScope,
+        id: BannerInstanceId,
+        reason: BannerCloseReason,
+    ) -> Option<BannerState> {
         let lane = self.scopes.get_mut(scope)?;
-        let removed = lane.shown.take()?;
-        lane.shown = lane.queue.pop_front();
+        let removed = if lane.shown.as_ref().is_some_and(|b| b.instance_id == id) {
+            let removed = lane.shown.take()?;
+            lane.shown = lane.queue.pop_front();
+            removed
+        } else {
+            let index = lane.queue.iter().position(|b| b.instance_id == id)?;
+            lane.queue.remove(index)?
+        };
         if lane.is_empty() {
             self.scopes.remove(scope);
         }
-        Some(removed)
+        Some(self.finish(removed, reason))
     }
 
-    /// 자동 닫기가 다른 배너를 닫지 않도록 종류가 일치할 때만 제거한다.
+    fn close_front(
+        &mut self,
+        scope: &BannerScope,
+        reason: BannerCloseReason,
+    ) -> Option<BannerState> {
+        let id = self.scopes.get(scope)?.shown.as_ref()?.instance_id;
+        self.remove(scope, id, reason)
+    }
+
+    #[cfg(test)]
+    pub fn close_shown(&mut self, scope: &BannerScope) -> Option<BannerState> {
+        self.close_front(scope, BannerCloseReason::UserClose)
+    }
+
     pub fn close_shown_if_id(&mut self, scope: &BannerScope, id: BannerId) -> Option<BannerState> {
-        let lane = self.scopes.get(scope)?;
-        if lane.shown.as_ref()?.id != id {
+        if self.scopes.get(scope)?.shown.as_ref()?.id != id {
             return None;
         }
-        self.close_shown(scope)
+        self.close_front(scope, BannerCloseReason::HostShutdown)
     }
 
-    /// 플러그인 인스턴스를 표시 또는 대기열에서 제거한다. 매니저 통지는 호출자가 처리한다.
-    pub fn close_by_instance(&mut self, instance_id: u64) -> bool {
-        let target = BannerKey::Plugin(instance_id);
-        let mut target_scope: Option<BannerScope> = None;
-        for (scope, lane) in self.scopes.iter_mut() {
-            if lane.shown.as_ref().is_some_and(|b| b.key() == target) {
-                target_scope = Some(scope.clone());
-                break;
-            }
-            if let Some(pos) = lane.queue.iter().position(|b| b.key() == target) {
-                lane.queue.remove(pos);
-                return true;
-            }
-        }
-        if let Some(scope) = target_scope {
-            return self.close_shown(&scope).is_some();
-        }
-        false
+    fn entries(&self) -> impl Iterator<Item = &BannerInstance> {
+        self.scopes
+            .values()
+            .flat_map(|l| l.shown.iter().chain(l.queue.iter()))
     }
 
-    pub(crate) fn retain_scopes(&mut self, live: impl Fn(&BannerScope) -> bool) -> bool {
-        let before = self.scopes.len();
-        self.scopes.retain(|s, _| live(s));
-        self.card_rects
-            .retain(|(s, _), _| self.scopes.contains_key(s));
-        self.scopes.len() != before
+    pub(crate) fn close_by_instance(&mut self, id: u64, reason: BannerCloseReason) -> bool {
+        let scope = self
+            .entries()
+            .find(|b| b.instance_id.0 == id)
+            .map(|b| b.scope.clone());
+        scope.is_some_and(|s| self.remove(&s, BannerInstanceId(id), reason).is_some())
+    }
+
+    pub(crate) fn retain_instances(&mut self, live: impl Fn(&BannerInstance) -> bool) -> bool {
+        let gone: Vec<_> = self
+            .entries()
+            .filter(|b| !live(b))
+            .map(|b| (b.scope.clone(), b.instance_id))
+            .collect();
+        for (scope, id) in &gone {
+            self.remove(scope, *id, BannerCloseReason::ScopeGone);
+        }
+        !gone.is_empty()
     }
 
     pub fn plugin_instances(&self) -> impl Iterator<Item = u64> + '_ {
-        self.scopes.values().flat_map(|lane| {
-            lane.shown
-                .iter()
-                .chain(lane.queue.iter())
-                .filter_map(|b| match &b.content {
-                    BannerContentSource::PluginMesh { instance_id, .. } => Some(*instance_id),
-                    BannerContentSource::Host | BannerContentSource::AttachSizeSync { .. } => None,
-                })
-        })
+        self.entries()
+            .filter_map(|b| b.plugin().map(|_| b.instance_id.0))
     }
 
     /// Return only invalidations for banners this window still owns, including queued ones.
@@ -392,26 +509,16 @@ impl BannerManager {
         std::mem::take(&mut self.plugin_mesh_slots)
     }
 
-    pub fn drain_closed_plugin_banners(&mut self) -> Vec<(u64, PluginBannerCloseKind)> {
+    pub fn drain_closed_plugin_banners(&mut self) -> Vec<(u64, BannerCloseReason)> {
         std::mem::take(&mut self.closed_plugin_banners)
     }
 
     pub fn close_by_id(&mut self, id: BannerId) -> bool {
-        let mut target_scope: Option<BannerScope> = None;
-        for (scope, lane) in self.scopes.iter_mut() {
-            if lane.shown.as_ref().is_some_and(|b| b.id == id) {
-                target_scope = Some(scope.clone());
-                break;
-            }
-            if let Some(pos) = lane.queue.iter().position(|b| b.id == id) {
-                lane.queue.remove(pos);
-                return true;
-            }
-        }
-        if let Some(scope) = target_scope {
-            return self.close_shown(&scope).is_some();
-        }
-        false
+        let selected = self
+            .entries()
+            .find(|b| b.plugin().is_none() && b.id == id)
+            .map(|b| b.instance_id.0);
+        selected.is_some_and(|iid| self.close_by_instance(iid, BannerCloseReason::HostShutdown))
     }
 
     /// 크기 동기화 실패 배너를 `desired` 하나로 맞춘다. 규칙은 `sync_single`과 같다.
@@ -427,6 +534,7 @@ impl BannerManager {
             .values()
             .flat_map(|lane| lane.shown.iter().chain(lane.queue.iter()))
             .filter(|b| b.id == id)
+            .map(|b| &b.state)
             .collect();
         if current.len() == usize::from(desired.is_some())
             && current.first().copied() == desired.as_ref()
@@ -448,19 +556,14 @@ impl BannerManager {
                 && shown.ttl_ms.is_some()
                 && !is_paused(scope, &shown.key())
             {
-                shown.remaining_ms -= dt_ms;
+                shown.state.remaining_ms -= dt_ms;
                 if shown.remaining_ms <= 0.0 {
                     expired.push(scope.clone());
                 }
             }
         }
         for scope in expired {
-            if let Some(removed) = self.close_shown(&scope)
-                && let BannerContentSource::PluginMesh { instance_id, .. } = removed.content
-            {
-                self.closed_plugin_banners
-                    .push((instance_id, PluginBannerCloseKind::Ttl));
-            }
+            self.close_front(&scope, BannerCloseReason::Ttl);
         }
     }
 
@@ -474,15 +577,15 @@ impl BannerManager {
             && shown.ttl_ms.is_some()
         {
             let ms = seconds as f32 * 1000.0;
-            shown.ttl_ms = Some(ms);
-            shown.remaining_ms = ms;
+            shown.state.ttl_ms = Some(ms);
+            shown.state.remaining_ms = ms;
             return true;
         }
         false
     }
 
     /// 현재 표시 중인 배너들 (스코프당 0~1). draw·debug 가 순회.
-    pub fn shown_banners(&self) -> impl Iterator<Item = &BannerState> {
+    pub fn shown_banners(&self) -> impl Iterator<Item = &BannerInstance> {
         self.scopes.values().filter_map(|lane| lane.shown.as_ref())
     }
 
@@ -490,7 +593,7 @@ impl BannerManager {
     // 이유: 호출부가 debug.rs(`#![cfg(debug_assertions)]`)뿐이라 release 빌드에서
     // 미사용으로 잡힌다.
     #[cfg_attr(not(debug_assertions), allow(dead_code))]
-    pub fn queued_banners(&self, scope: &BannerScope) -> impl Iterator<Item = &BannerState> {
+    pub fn queued_banners(&self, scope: &BannerScope) -> impl Iterator<Item = &BannerInstance> {
         self.scopes
             .get(scope)
             .into_iter()
@@ -595,6 +698,7 @@ impl BannerManager {
         self.plugin_mesh_slots.clear();
 
         struct Slot {
+            instance_id: BannerInstanceId,
             scope: BannerScope,
             key: BannerKey,
             /// host 배너 content_fn 조회용 id (plugin 배너면 `""`).
@@ -617,11 +721,8 @@ impl BannerManager {
             };
             let mesh = match &banner.content {
                 BannerContentSource::PluginMesh {
-                    plugin_id,
-                    instance_id,
-                    height,
-                    ..
-                } => Some((plugin_id.clone(), *instance_id, *height)),
+                    plugin_id, height, ..
+                } => Some((plugin_id.clone(), banner.instance_id.0, *height)),
                 BannerContentSource::Host | BannerContentSource::AttachSizeSync { .. } => None,
             };
             let size_sync = match &banner.content {
@@ -633,6 +734,7 @@ impl BannerManager {
                 _ => None,
             };
             slots.push(Slot {
+                instance_id: banner.instance_id,
                 scope: banner.scope.clone(),
                 key: banner.key(),
                 id: banner.id,
@@ -651,7 +753,7 @@ impl BannerManager {
         let pointer = ctx.pointer_hover_pos();
         let mut hovered_any = false;
         let mut hovered_ids: Vec<(BannerScope, BannerKey)> = Vec::new();
-        let mut close_requests: Vec<BannerScope> = Vec::new();
+        let mut close_requests: Vec<(BannerScope, BannerInstanceId)> = Vec::new();
         let mut more_clicked: Option<(BannerScope, egui::Rect)> = None;
         let mut attach_size_sync: Option<(u32, AttachSizeSyncBannerClicks)> = None;
         let mut mesh_drawn: Vec<PluginBannerMeshSlot> = Vec::new();
@@ -729,7 +831,7 @@ impl BannerManager {
                                 },
                             );
                             if clicks.dismiss {
-                                close_requests.push(slot.scope.clone());
+                                close_requests.push((slot.scope.clone(), slot.instance_id));
                             }
                             if clicks.retry || clicks.dismiss {
                                 attach_size_sync = Some((*anchor, clicks));
@@ -782,7 +884,7 @@ impl BannerManager {
                                         })
                                         .clicked()
                                     {
-                                        close_requests.push(slot.scope.clone());
+                                        close_requests.push((slot.scope.clone(), slot.instance_id));
                                     }
                                 } else if let Some(secs) = slot.remaining_seconds {
                                     ui.label(
@@ -840,13 +942,8 @@ impl BannerManager {
             hovered_set.contains(&k) || !visible_ids.contains(&k)
         });
 
-        for scope in close_requests {
-            if let Some(removed) = self.close_shown(&scope)
-                && let BannerContentSource::PluginMesh { instance_id, .. } = removed.content
-            {
-                self.closed_plugin_banners
-                    .push((instance_id, PluginBannerCloseKind::UserClose));
-            }
+        for (scope, id) in close_requests {
+            self.remove(&scope, id, BannerCloseReason::UserClose);
         }
 
         if self.has_any() {
@@ -870,56 +967,26 @@ impl BannerManager {
         theme: &Theme,
     ) -> Option<(egui::Rect, f32)> {
         let margin = theme.spacing_sm.value();
-        let base = match scope {
+        use super::popup::{PopupManager, PopupScope};
+        let rect = |s| PopupManager::scope_rect(&s, Some(draw_ctx));
+        let below_bar = |r: egui::Rect| {
+            egui::Rect::from_min_max(
+                egui::pos2(r.left(), r.top() + theme.tab_bar_height.value()),
+                r.max,
+            )
+        };
+        let base = match *scope {
             BannerScope::View => view_placeholder?,
-            BannerScope::Workspace(id) => {
-                if *id != draw_ctx.active_workspace_id {
-                    return None;
-                }
-                // 워크스페이스 콘텐츠 = 보이는 pane 전체. 사이드바·제목 표시줄을 덮지 않고 탭 바 아래에 둔다.
-                let rect = draw_ctx
-                    .pane_rects
-                    .iter()
-                    .map(|(_, r)| *r)
-                    .reduce(|a, b| a.union(b))?;
-                egui::Rect::from_min_max(
-                    egui::pos2(rect.left(), rect.top() + theme.tab_bar_height.value()),
-                    rect.max,
-                )
-            }
-            BannerScope::Pane(pane_id) => {
-                let rect = draw_ctx
-                    .pane_rects
-                    .iter()
-                    .find(|(id, _)| id == pane_id)
-                    .map(|(_, r)| *r)?;
-                egui::Rect::from_min_max(
-                    egui::pos2(rect.left(), rect.top() + theme.tab_bar_height.value()),
-                    rect.max,
-                )
-            }
-            BannerScope::Tab(tab_id) => {
-                let (pane_id, _) = draw_ctx
-                    .active_tab_ids
-                    .iter()
-                    .find(|(_, id)| id == tab_id)?;
-                draw_ctx
-                    .tab_content_rects
-                    .iter()
-                    .find(|(id, _)| id == pane_id)?
-                    .1
-            }
-            BannerScope::Surface(surface_id) => draw_ctx
-                .surface_rects
-                .iter()
-                .find(|(id, _)| id == surface_id)
-                .map(|(_, r)| *r)?,
+            BannerScope::Workspace(id) => below_bar(rect(PopupScope::Workspace(id))?),
+            BannerScope::Pane(id) => below_bar(rect(PopupScope::Pane(id))?),
+            BannerScope::Tab(id) => rect(PopupScope::Tab(id))?,
+            BannerScope::Surface(id) => rect(PopupScope::Surface(id))?,
         };
         let zone = egui::Rect::from_min_max(
             egui::pos2(base.left() + margin, base.top() + margin),
             egui::pos2(base.right() - margin, base.bottom()),
         );
-        if zone.width() <= 0.0 {
+        if !zone.is_positive() {
             return None;
         }
         Some((zone, base.width()))
@@ -1377,12 +1444,11 @@ mod tests {
         assert_eq!(mgr.shown_banners().count(), 2);
     }
 
-    fn plugin_mesh(instance_id: u64, scope: BannerScope, ttl: Option<u32>) -> BannerState {
+    fn plugin_mesh(name: &str, scope: BannerScope, ttl: Option<u32>) -> BannerState {
         BannerState::plugin_mesh(
             scope,
-            "com.example.p".to_string(),
-            "notice".into(),
-            instance_id,
+            "com.example.p".into(),
+            name.into(),
             BannerDecl {
                 scope_kind: BannerScopeKind::Surface,
                 ttl_seconds: ttl.and_then(std::num::NonZeroU32::new),
@@ -1391,12 +1457,16 @@ mod tests {
         )
     }
 
+    fn open(mgr: &mut BannerManager, banner: BannerState) -> u64 {
+        mgr.admit(BannerOrigin::User, banner).1.unwrap()
+    }
+
     #[test]
     fn host_and_plugin_use_the_same_declared_lifetime() {
         let scope = BannerScope::Surface(42);
         let def = defs::SHELL_INTEGRATION_MISSING;
         let host = BannerState::from_def(&def, scope.clone());
-        let mesh = BannerState::plugin_mesh(scope, "plugin".into(), "notice".into(), 1, def.decl);
+        let mesh = BannerState::plugin_mesh(scope, "plugin".into(), "notice".into(), def.decl);
         assert_eq!(host.remaining_seconds(), Some(10));
         assert_eq!(mesh.remaining_seconds(), host.remaining_seconds());
         assert_eq!(
@@ -1410,15 +1480,62 @@ mod tests {
     }
 
     #[test]
-    fn plugin_mesh_key_uses_instance_id() {
-        let a = plugin_mesh(1, BannerScope::Surface(9), None);
-        let b = plugin_mesh(2, BannerScope::Surface(9), None);
-        assert_eq!(a.key(), BannerKey::Plugin(1));
-        assert_ne!(a.key(), b.key());
-        assert_ne!(
-            a.key(),
-            BannerState::persistent("x", BannerScope::Surface(9)).key()
+    fn the_same_declaration_has_an_independent_instance_per_surface() {
+        let mut mgr = BannerManager::new();
+        let a = BannerScope::Surface(9);
+        let b = BannerScope::Surface(10);
+        let first = open(&mut mgr, plugin_mesh("notice", a.clone(), Some(3)));
+        let second = open(&mut mgr, plugin_mesh("notice", b.clone(), None));
+        assert_ne!(first, second);
+        assert_eq!(mgr.reuse_plugin(&a, "com.example.p", "notice"), Some(first));
+        assert_eq!(mgr.reuse_plugin(&a, "other", "notice"), None);
+        assert_eq!(
+            mgr.shown_banners().find(|i| i.scope == a).unwrap().key(),
+            BannerKey::Plugin(first)
         );
+        assert!(mgr.close_by_instance(first, BannerCloseReason::PluginRequest));
+        assert_eq!(mgr.plugin_instances().collect::<Vec<_>>(), [second]);
+        assert_eq!(
+            mgr.drain_closed_plugin_banners(),
+            [(first, BannerCloseReason::PluginRequest)]
+        );
+    }
+
+    #[test]
+    fn both_sources_keep_identity_until_their_scope_is_gone() {
+        let mut mgr = BannerManager::new();
+        let scope = BannerScope::Surface(44);
+        let host = open(
+            &mut mgr,
+            BannerState::from_def(&defs::SHELL_INTEGRATION_MISSING, scope.clone()),
+        );
+        let plugin = open(&mut mgr, plugin_mesh("notice", scope.clone(), None));
+        assert_ne!(host, plugin);
+        assert_eq!(
+            open(
+                &mut mgr,
+                BannerState::from_def(&defs::SHELL_INTEGRATION_MISSING, scope.clone())
+            ),
+            host
+        );
+        assert_eq!(
+            open(&mut mgr, plugin_mesh("notice", scope.clone(), None)),
+            plugin
+        );
+        assert_eq!(mgr.total_queued(), 1);
+        assert!(mgr.retain_instances(|_| false));
+        assert!(!mgr.retain_instances(|_| false));
+        assert!(!mgr.has_any());
+        assert_eq!(
+            mgr.drain_closed_plugin_banners(),
+            [(plugin, BannerCloseReason::ScopeGone)]
+        );
+        let later = open(
+            &mut mgr,
+            BannerState::from_def(&defs::SHELL_INTEGRATION_MISSING, scope),
+        );
+        assert_ne!(later, host);
+        assert!(!mgr.close_by_instance(host, BannerCloseReason::UserClose));
     }
 
     #[test]
@@ -1440,15 +1557,16 @@ mod tests {
     fn only_the_owner_of_a_live_banner_schedules_a_repaint() {
         let mut a = BannerManager::new();
         let mut b = BannerManager::new();
-        a.push(plugin_mesh(1, BannerScope::Surface(9), None));
-        b.push(plugin_mesh(2, BannerScope::Surface(10), None));
-        let ids = std::collections::HashSet::from([1, 3]);
+        let first = open(&mut a, plugin_mesh("notice", BannerScope::Surface(9), None));
+        let second = open(&mut b, plugin_mesh("notice", BannerScope::Surface(9), None));
+        assert_ne!(first, second);
+        let ids = std::collections::HashSet::from([first]);
         let mut pending = std::collections::HashSet::new();
         assert!(!b.schedule_plugin_repaints(&ids, &mut pending));
         assert!(pending.is_empty());
         assert!(a.schedule_plugin_repaints(&ids, &mut pending));
-        assert_eq!(pending, std::collections::HashSet::from([1]));
-        a.close_by_instance(1);
+        assert_eq!(pending, ids);
+        a.close_by_instance(first, BannerCloseReason::UserClose);
         assert!(!a.schedule_plugin_repaints(&ids, &mut pending));
     }
 
@@ -1457,11 +1575,11 @@ mod tests {
         let mut mgr = BannerManager::new();
         let scope = BannerScope::Surface(9);
         assert_eq!(
-            mgr.push(plugin_mesh(1, scope.clone(), None)),
+            mgr.push(plugin_mesh("a", scope.clone(), None)),
             BannerPushOutcome::Shown
         );
         assert_eq!(
-            mgr.push(plugin_mesh(2, scope.clone(), None)),
+            mgr.push(plugin_mesh("b", scope, None)),
             BannerPushOutcome::Queued
         );
         assert_eq!(mgr.shown_banners().count(), 1);
@@ -1473,11 +1591,15 @@ mod tests {
     fn plugin_ttl_expiry_records_close_reason() {
         let mut mgr = BannerManager::new();
         let scope = BannerScope::Surface(9);
-        mgr.push(plugin_mesh(7, scope.clone(), Some(2))); // 2000ms
-        mgr.advance(2100.0, |_, _| false); // 만료
-        let closed = mgr.drain_closed_plugin_banners();
-        assert_eq!(closed, vec![(7, PluginBannerCloseKind::Ttl)]);
-        assert!(!mgr.has_any());
+        let first = open(&mut mgr, plugin_mesh("notice", scope.clone(), Some(2)));
+        let next = open(&mut mgr, plugin_mesh("next", scope.clone(), None));
+        mgr.advance(2100.0, |_, _| false);
+        assert_eq!(
+            mgr.drain_closed_plugin_banners(),
+            [(first, BannerCloseReason::Ttl)]
+        );
+        assert!(!mgr.close_by_instance(first, BannerCloseReason::UserClose));
+        assert_eq!(mgr.shown_banners().next().unwrap().instance_id.0, next);
         assert!(mgr.drain_closed_plugin_banners().is_empty());
     }
 
@@ -1485,13 +1607,13 @@ mod tests {
     fn close_by_instance_removes_plugin_banner() {
         let mut mgr = BannerManager::new();
         let scope = BannerScope::Surface(9);
-        mgr.push(plugin_mesh(1, scope.clone(), None)); // shown
-        mgr.push(plugin_mesh(2, scope.clone(), None)); // queued
-        assert!(mgr.close_by_instance(2));
+        let a = open(&mut mgr, plugin_mesh("a", scope.clone(), None));
+        let b = open(&mut mgr, plugin_mesh("b", scope, None));
+        assert!(mgr.close_by_instance(b, BannerCloseReason::UserClose));
         assert_eq!(mgr.total_queued(), 0);
-        assert!(mgr.close_by_instance(1));
+        assert!(mgr.close_by_instance(a, BannerCloseReason::UserClose));
         assert!(!mgr.has_any());
-        assert!(!mgr.close_by_instance(1)); // 더 없음
+        assert!(!mgr.close_by_instance(a, BannerCloseReason::UserClose));
     }
 
     /// mouse-capture 배너를 그리고 hover 한 채 × 왼쪽의 ⋯ 자리(`banner-more-reserve` 열)를 차례로 누른다.

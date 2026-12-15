@@ -504,9 +504,9 @@ pub enum BannerDebugCommands {
         #[arg(long)]
         surface: Option<u32>,
     },
-    /// Close a plugin banner instance by id.
+    /// Close a host or plugin banner instance by id.
     CloseInstance {
-        /// Banner instance id returned by `banner open`.
+        /// Banner instance id shown by `banner list`.
         #[arg(long)]
         instance_id: u64,
     },

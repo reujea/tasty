@@ -4,11 +4,10 @@
 
 use egui::{Context, Event, Pos2, Rect};
 use tasty_plugin_protocol::{
-    BannerCloseReason, BannerSetContextParams, ModifiersWire, PointerButtonWire, RawInputEventWire,
-    RawInputWire, ThemeWire,
+    BannerSetContextParams, ModifiersWire, PointerButtonWire, RawInputEventWire, RawInputWire,
+    ThemeWire,
 };
 
-use crate::adapters::ui::PluginBannerCloseKind;
 use crate::app::plugin_display::PluginDisplay;
 use crate::model::LogicalPx;
 use crate::plugin_bridge::wire_scroll;
@@ -20,7 +19,7 @@ pub(crate) struct BannerMeshPaint {
     pub(crate) region: crate::model::PhysicalRect,
 }
 
-/// 호스트에서 닫힌 배너를 매니저에 전달하고 표시 중인 본문에 입력을 보낸다.
+/// 표시 중인 본문에 입력을 보낸다.
 pub fn draw_plugin_banners(
     ctx: &Context,
     state: &mut RequestContext,
@@ -30,21 +29,11 @@ pub fn draw_plugin_banners(
     state.plugin_mesh_banner_regions.clear();
 
     let slots = state.banners.take_plugin_mesh_slots();
-    let closed = state.banners.drain_closed_plugin_banners();
 
     let Some(mgr) = plugin_manager else {
         state.plugin_mesh_banner_forward.clear();
         return;
     };
-
-    // 렌더 중 매니저를 변경하지 않고, 메인 루프에 닫기 처리를 요청한다.
-    for (instance_id, kind) in closed {
-        let reason = match kind {
-            PluginBannerCloseKind::Ttl => BannerCloseReason::Ttl,
-            PluginBannerCloseKind::UserClose => BannerCloseReason::UserClose,
-        };
-        state.plugin_banner_closes.push((instance_id, reason));
-    }
 
     let live_slots: std::collections::HashSet<u64> = slots.iter().map(|s| s.instance_id).collect();
     state

@@ -51,9 +51,7 @@ pub mod input;
 #[cfg(test)]
 pub(crate) use egui_panels::find_fields_seen;
 
-pub use banner::{
-    BannerManager, BannerScope, BannerState, PluginBannerCloseKind, PluginBannerMeshSlot,
-};
+pub use banner::{BannerManager, BannerScope, BannerState, PluginBannerMeshSlot};
 pub use divider::{draw_pane_dividers, draw_surface_highlights};
 pub use draw::draw_ui;
 pub(crate) use egui_panels::apply_explorer_action;

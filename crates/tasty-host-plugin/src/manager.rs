@@ -466,10 +466,8 @@ pub struct PluginManager {
     pub(super) popup_decls: HashMap<(String, String), tasty_plugin_protocol::popup_decl::PopupDecl>,
     banner_inputs: std::cell::RefCell<banner::BannerInputs>,
     pub(super) banner_decls: HashMap<(String, String), tasty_plugin_protocol::BannerDecl>,
-    /// 현재 열려 있는 banner 인스턴스(A3). host가 발급한 `instance_id`를 키로 사용.
-    pub(super) banner_instances: HashMap<u64, BannerInstance>,
-    /// 다음 banner `instance_id`. popup 과 별도 카운터, 1부터 단조 증가.
-    pub(super) next_banner_instance_id: u64,
+    /// IPC 전달 주소만 유지한다. 선언 스냅샷과 범위·표시 수명은 창의 배너 관리자가 소유한다.
+    banner_routes: HashMap<u64, BannerRoute>,
     /// egui-mesh banner instance_id → 최근 paint_frame 메타(A3). plugin 의
     /// `BannerPaintFrame` 알림마다 갱신되고, 호스트 banner 합성기가 instance_id 로
     /// lookup 한다. banner 가 닫히거나 plugin 이 종료되면 해당 엔트리를 정리한다.
@@ -535,16 +533,9 @@ pub struct PopupInstance {
     pub z_seq: u64,
 }
 
-/// 호스트가 추적 중인 banner 인스턴스 한 건(A3). plugin process가 죽으면 함께 제거된다.
-///
-/// 열린 시점의 선언과 대상을 보관한다.
-#[derive(Debug, Clone)]
-pub struct BannerInstance {
-    pub plugin_id: String,
-    pub banner_id: String,
-    pub contribute: tasty_plugin_protocol::BannerDecl,
-    pub target: tasty_plugin_protocol::BannerTarget,
-    pub window: u64,
+struct BannerRoute {
+    plugin_id: String,
+    window: u64,
 }
 
 /// 회신을 송신 큐에 넣지 못한 이유.

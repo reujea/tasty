@@ -4798,10 +4798,10 @@ help = "所属插件声明的横幅 ID"
 help = "目标 Surface ID（默认为当前 Surface）"
 
 [cli.help._root.debug.banner.close-instance]
-about = "按 ID 关闭插件横幅实例"
+about = "按 ID 关闭主机或插件横幅实例"
 
 [cli.help._root.debug.banner.close-instance.arg.instance_id]
-help = "`banner open` 返回的横幅实例 ID"
+help = "`banner list` 显示的横幅实例 ID"
 
 [cli.help._root.debug.webview-history]
 about = "在 HTML Surface 上复现用户导航：打开地址，如同在地址栏中输入，或执行后退、前进、重新加载或停止。仅限调试构建——用于代替用户导航"

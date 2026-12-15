@@ -411,7 +411,8 @@ impl App {
         if let Some(engine) = self.engines.window_engine_mut(wid) {
             engine.runtime.http_viewer_available = false;
         }
-        let crate::view::main::MainView { state, .. } = *main;
+        let crate::view::main::MainView { mut state, .. } = *main;
+        state.banners.retain_instances(|_| false);
         if self.engines_mut().park(wid, state).is_none() {
             tracing::error!("parking window {wid:?} without an engine relation");
         }

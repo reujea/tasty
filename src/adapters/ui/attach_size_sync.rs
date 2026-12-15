@@ -82,7 +82,7 @@ mod tests {
     }
 
     fn shown(banners: &BannerManager) -> Vec<BannerState> {
-        banners.shown_banners().cloned().collect()
+        banners.shown_banners().map(|b| b.state.clone()).collect()
     }
 
     #[test]

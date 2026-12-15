@@ -803,18 +803,29 @@ impl App {
         }
     }
 
-    /// 창별 배너 목록을 기준으로 무효화된 인스턴스를 소유한 창만 다시 그린다.
-    fn mark_invalidated_banners_dirty(&mut self) {
-        let invalidated_banners = self
-            .plugin_manager
-            .as_mut()
-            .map(|mgr| mgr.take_invalidated_banners())
-            .unwrap_or_default();
-        if invalidated_banners.is_empty() {
+    /// 열 때 기록한 소유 창에만 배너 무효화를 전달한다.
+    pub(super) fn mark_invalidated_banners_dirty(&mut self) {
+        let Some(manager) = self.plugin_manager.as_mut() else {
             return;
+        };
+        let mut by_window = std::collections::HashMap::new();
+        for id in manager.take_invalidated_banners() {
+            if let Some(window) = manager.banner_window(id) {
+                by_window
+                    .entry(WindowId::from(window))
+                    .or_insert_with(std::collections::HashSet::new)
+                    .insert(id);
+            }
         }
-        let invalidated = invalidated_banners.into_iter().collect();
-        for main in self.main_windows_iter_mut() {
+        for (window, invalidated) in by_window {
+            let Some(main) = self
+                .view
+                .views
+                .get_mut(&window)
+                .and_then(|view| view.as_main_mut())
+            else {
+                continue;
+            };
             if main.state.banners.schedule_plugin_repaints(
                 &invalidated,
                 &mut main.state.plugin_mesh_banner_pending_repaint,

@@ -460,7 +460,6 @@ impl RequestContext {
             #[cfg(feature = "gui")]
             plugin_popup_focus_bumps: Vec::new(),
             #[cfg(feature = "gui")]
-            plugin_banner_closes: Vec::new(),
             #[cfg(feature = "gui")]
             plugin_mesh_popup_regions: Vec::new(),
             #[cfg(feature = "gui")]

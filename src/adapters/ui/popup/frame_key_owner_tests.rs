@@ -606,7 +606,7 @@ fn dispatch_like_app(
 ) -> Vec<(u64, tasty_plugin_protocol::PopupCloseReason)> {
     let closes = std::mem::take(&mut state.plugin_popup_closes);
     crate::app::dispatch::plugin_popup_events::cancel_child_file_picker(state, &closes);
-    for (id, reason) in std::mem::take(&mut state.plugin_banner_closes) {
+    for (id, reason) in state.banners.drain_closed_plugin_banners() {
         mgr.close_banner_instance(id, reason);
     }
     for id in std::mem::take(&mut state.plugin_popup_focus_bumps) {

@@ -97,10 +97,7 @@ impl PluginDisplayRequest {
                 }
             }
             Self::Banner { plugin, params } => {
-                if manager
-                    .banner_instances()
-                    .any(|(id, instance)| id == params.instance_id && instance.plugin_id == *plugin)
-                {
+                if manager.owns_banner(plugin, params.instance_id) {
                     manager.send_banner_set_context(plugin, params);
                 }
             }

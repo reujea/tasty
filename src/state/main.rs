@@ -445,10 +445,6 @@ pub struct MainViewState {
     #[cfg(feature = "gui")]
     pub(crate) plugin_popup_focus_bumps: Vec<u64>,
 
-    /// TTL이나 닫기 버튼으로 종료한 배너. 렌더 이후 App이 매니저에 전달한다.
-    #[cfg(feature = "gui")]
-    pub(crate) plugin_banner_closes: Vec<(u64, tasty_plugin_protocol::BannerCloseReason)>,
-
     /// 플러그인 팝업의 (instance_id, 콘텐츠 물리 rect). GPU가 z-order에 맞춰 mesh를 합성한다.
     #[cfg(feature = "gui")]
     pub(crate) plugin_mesh_popup_regions: Vec<(u64, crate::model::PhysicalRect)>,

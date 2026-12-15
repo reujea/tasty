@@ -300,13 +300,12 @@ pub(super) fn handle_debug_banner_list(
         .banners
         .shown_banners()
         .map(|b| {
-            let identity = |entry: &crate::adapters::ui::BannerState| match &entry.content {
-                crate::adapters::ui::banner::BannerContentSource::PluginMesh {
-                    plugin_id, banner_id,
-                    instance_id,
-                    ..
-                } => json!({"kind":"plugin","banner_id":banner_id,"plugin_id":plugin_id,"instance_id":instance_id}),
-                _ => json!({"kind":"host","banner_id":entry.id}),
+            let identity = |entry:&crate::adapters::ui::banner::BannerInstance| {
+                let instance_id=entry.instance_id.0;
+                match &entry.content{
+                    crate::adapters::ui::banner::BannerContentSource::PluginMesh {plugin_id,banner_id,..}=>json!({"kind":"plugin","banner_id":banner_id,"plugin_id":plugin_id,"instance_id":instance_id}),
+                    _=>json!({"kind":"host","banner_id":entry.id,"instance_id":instance_id}),
+                }
             };
             let queued_instances: Vec<_> = state
                 .banners
@@ -323,13 +322,10 @@ pub(super) fn handle_debug_banner_list(
                 .card_rect(&b.scope, &b.key())
                 .map(|r| json!({ "x": r.min.x, "y": r.min.y, "w": r.width(), "h": r.height() }));
             let content_rect = match &b.content {
-                crate::adapters::ui::banner::BannerContentSource::PluginMesh {
-                    instance_id,
-                    ..
-                } => state
+                crate::adapters::ui::banner::BannerContentSource::PluginMesh {..} => state
                     .plugin_mesh_banner_regions
                     .iter()
-                    .find(|(inst, _)| inst == instance_id)
+                    .find(|(inst, _)| *inst == b.instance_id.0)
                     .map(|(_, r)| {
                         json!({
                             "x": r.x.value(),
@@ -359,6 +355,7 @@ pub(super) fn handle_debug_banner_list(
         json!({
             "defs": defs,
             "shown": shown,
+            "last_closed":state.banners.last_closed.as_ref().map(|(id,scope,reason)|json!({"instance_id":id.0,"scope":scope.to_token(),"reason":reason})),
             "total_queued": state.banners.total_queued(),
             "coords": { "rect": "logical", "content_rect": "physical" },
         }),

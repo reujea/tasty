@@ -38,6 +38,18 @@ fn owner(engine: &EngineRef<'_>, target: BannerTarget, caller: Option<&str>) -> 
     caller.map(String::from)
 }
 
+pub(super) fn flush_banner_closes(
+    state: &mut crate::state::MainViewState,
+    mut manager: Option<&mut crate::plugin::PluginManager>,
+) {
+    for (id, reason) in state.banners.drain_closed_plugin_banners() {
+        state.plugin_mesh_banner_pending_repaint.remove(&id);
+        if let Some(mgr) = manager.as_deref_mut() {
+            mgr.close_banner_instance(id, reason);
+        }
+    }
+}
+
 impl App {
     pub(crate) fn open_plugin_banner(
         &mut self,
@@ -83,30 +95,27 @@ impl App {
             .plugin_manager
             .as_mut()
             .ok_or("banner.open: plugin manager unavailable")?;
-        let iid = mgr
-            .open_banner_instance(
-                &plugin,
-                banner_id,
-                target,
-                wid.into(),
-                serde_json::Value::Null,
-            )
-            .ok_or_else(|| {
-                format!("banner.open: could not open '{plugin}/{banner_id}' on {target:?}")
-            })?;
+        let scope = scope(target);
+        let banners = &mut main.state.banners;
+        if let Some(id) = banners.reuse_plugin(&scope, &plugin, banner_id) {
+            // The old process may have exited before this round drained its retired routes.
+            if mgr.owns_banner(&plugin, id) {
+                main.mark_dirty();
+                return Ok(id);
+            }
+            banners.close_by_instance(id, BannerCloseReason::HostShutdown);
+        }
         let decl = mgr
-            .banner_instances()
-            .find(|(id, _)| *id == iid)
-            .ok_or("banner.open: instance missing")?
-            .1
-            .contribute;
-        main.state.banners.push_from(
+            .banner_decl(&plugin, banner_id, target)
+            .ok_or("banner.open: missing declaration or scope mismatch")?;
+        let (_, iid) = banners.admit(
             tasty_model::banner_kind::BannerOrigin::User,
-            BannerState::plugin_mesh(scope(target), plugin, banner_id.to_owned(), iid, decl),
+            BannerState::plugin_mesh(scope, plugin.clone(), banner_id.to_owned(), decl),
         );
-        if !main.state.banners.plugin_instances().any(|id| id == iid) {
-            mgr.close_banner_instance(iid, BannerCloseReason::HostShutdown);
-            return Err("banner.open: target queue is full".into());
+        let iid = iid.ok_or("banner.open: target queue is full")?;
+        if !mgr.send_banner_open(&plugin, banner_id, target, wid.into(), iid) {
+            banners.close_by_instance(iid, BannerCloseReason::HostShutdown);
+            return Err("banner.open: plugin unavailable".into());
         }
         main.mark_dirty();
         Ok(iid)
@@ -114,43 +123,39 @@ impl App {
 
     /// A hidden tab remains live. Only loss of the node or of surface ownership ends its lane.
     pub(crate) fn close_gone_plugin_banners(&mut self) {
+        if let Some(mgr) = self.plugin_manager.as_mut() {
+            for (window, id) in mgr.take_retired_banners() {
+                self.remove_banner_from_window(window, id, BannerCloseReason::HostShutdown);
+            }
+        }
         for (wid, view) in &mut self.view.views {
-            let (Some(main), Some(engine)) = (view.as_main_mut(), self.engines.window_engine(*wid))
-            else {
+            let Some(main) = view.as_main_mut() else {
                 continue;
             };
-            if main.state.banners.retain_scopes(|scope| match *scope {
-                BannerScope::View => true,
-                BannerScope::Workspace(id) => engine.node_of_workspace(id).is_some(),
-                BannerScope::Pane(id) => engine.node_of_pane(id).is_some(),
-                BannerScope::Tab(id) => engine.node_of_tab(id).is_some(),
-                BannerScope::Surface(id) => engine.has_surface(id),
+            let engine = self.engines.window_engine(*wid);
+            if main.state.banners.retain_instances(|b| {
+                let Some(engine) = engine.as_ref() else {
+                    return false;
+                };
+                match b.scope {
+                    BannerScope::View => true,
+                    BannerScope::Workspace(id) => engine.node_of_workspace(id).is_some(),
+                    BannerScope::Pane(id) => engine.node_of_pane(id).is_some(),
+                    BannerScope::Tab(id) => engine.node_of_tab(id).is_some(),
+                    BannerScope::Surface(id) => {
+                        engine.has_surface(id)
+                            && b.plugin().is_none_or(|p| {
+                                plugin_surface_owner_in(engine, id).as_deref() == Some(p)
+                            })
+                    }
+                }
             }) {
                 main.mark_dirty();
             }
-        }
-        let Some(mgr) = self.plugin_manager.as_mut() else {
-            return;
-        };
-        let retired = mgr.take_retired_banners();
-        for (wid, id) in retired {
-            self.remove_banner_from_window(wid, id);
-        }
-        let Some(mgr) = self.plugin_manager.as_ref() else {
-            return;
-        };
-        let gone: Vec<_> = mgr
-            .banner_instances()
-            .filter_map(|(id, b)| {
-                let live = self.engines().windows().any(|(wid, engine)| {
-                    u64::from(wid) == b.window
-                        && owner(&engine, b.target, Some(&b.plugin_id)).is_some()
-                });
-                (!live).then_some(id)
-            })
-            .collect();
-        for id in gone {
-            self.close_plugin_banner(id, BannerCloseReason::ScopeGone);
+            // A detached view no longer participates in the session drain below.
+            if engine.is_none() {
+                flush_banner_closes(&mut main.state, self.plugin_manager.as_mut());
+            }
         }
     }
 
@@ -159,40 +164,63 @@ impl App {
         instance_id: u64,
         reason: BannerCloseReason,
     ) -> bool {
-        let Some(mgr) = self.plugin_manager.as_mut() else {
+        let Some(window) = self
+            .plugin_manager
+            .as_ref()
+            .and_then(|m| m.banner_window(instance_id))
+        else {
             return false;
         };
-        let window = mgr
-            .banner_instances()
-            .find(|(id, _)| *id == instance_id)
-            .map(|(_, b)| b.window);
-        mgr.close_banner_instance(instance_id, reason);
-        window.is_some_and(|wid| self.remove_banner_from_window(wid, instance_id))
+        self.remove_banner_from_window(window, instance_id, reason)
     }
 
-    fn remove_banner_from_window(&mut self, window: u64, instance_id: u64) -> bool {
-        self.view
+    fn remove_banner_from_window(
+        &mut self,
+        window: u64,
+        id: u64,
+        reason: BannerCloseReason,
+    ) -> bool {
+        let Some(main) = self
+            .view
             .views
-            .iter_mut()
-            .find(|(wid, _)| u64::from(**wid) == window)
-            .and_then(|(_, view)| view.as_main_mut())
-            .is_some_and(|main| {
-                main.state
-                    .plugin_mesh_banner_pending_repaint
-                    .remove(&instance_id);
-                let removed = main.state.banners.close_by_instance(instance_id);
-                if removed {
-                    main.mark_dirty();
-                }
-                removed
-            })
+            .get_mut(&winit::window::WindowId::from(window))
+            .and_then(|view| view.as_main_mut())
+        else {
+            return false;
+        };
+        let removed = main.state.banners.close_by_instance(id, reason);
+        if removed {
+            main.mark_dirty();
+        }
+        flush_banner_closes(&mut main.state, self.plugin_manager.as_mut());
+        removed
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn debug_close_banner(&mut self, id: u64) -> bool {
+        if self
+            .plugin_manager
+            .as_ref()
+            .is_some_and(|m| m.banner_window(id).is_some())
+        {
+            return self.close_plugin_banner(id, BannerCloseReason::PluginRequest);
+        }
+        self.engines_mut().window_pairs().any(|(_, main, _)| {
+            let removed = main
+                .state
+                .banners
+                .close_by_instance(id, BannerCloseReason::HostShutdown);
+            if removed {
+                main.mark_dirty();
+            }
+            removed
+        })
     }
 
     pub(crate) fn plugin_owns_banner(&self, plugin_id: &str, instance_id: u64) -> bool {
-        self.plugin_manager.as_ref().is_some_and(|m| {
-            m.banner_instances()
-                .any(|(iid, b)| iid == instance_id && b.plugin_id == plugin_id)
-        })
+        self.plugin_manager
+            .as_ref()
+            .is_some_and(|m| m.owns_banner(plugin_id, instance_id))
     }
 }
 

@@ -78,6 +78,7 @@ pub(crate) fn close_retired_window<'a>(
     others: impl Iterator<Item = &'a mut MainViewState>,
     mut mgr: Option<&mut crate::plugin::PluginManager>,
 ) {
+    retired.banners.retain_instances(|_| false);
     let mut remaining: Vec<&mut MainViewState> = others.collect();
     let mut reasons = std::collections::HashMap::new();
     for state in std::iter::once(&*retired).chain(remaining.iter().map(|s| &**s)) {
@@ -150,14 +151,12 @@ pub(crate) fn drain_plugin_popup_events<'a>(
         .map(|m| m.take_failed_popup_open_records())
         .unwrap_or_default();
     let mut drained_closes: Vec<(u64, tasty_plugin_protocol::PopupCloseReason)> = Vec::new();
-    let mut drained_banner_closes: Vec<(u64, tasty_plugin_protocol::BannerCloseReason)> =
-        Vec::new();
     let mut drained_focus_bumps: Vec<u64> = Vec::new();
     let mut states: Vec<_> = sessions.collect();
     for s in &mut states {
         forget_failed_popup_opens(s, &failed);
         drained_closes.append(&mut s.plugin_popup_closes);
-        drained_banner_closes.append(&mut s.plugin_banner_closes);
+        super::plugin_banner::flush_banner_closes(s, mgr.as_deref_mut());
         for id in std::mem::take(&mut s.plugin_popup_focus_bumps) {
             if s.popups.raise_plugin(id) {
                 drained_focus_bumps.push(id);
@@ -178,10 +177,7 @@ pub(crate) fn drain_plugin_popup_events<'a>(
             .into_iter()
             .map(|id| (id, tasty_plugin_protocol::PopupCloseReason::HostShutdown)),
     );
-    if drained_closes.is_empty()
-        && drained_banner_closes.is_empty()
-        && drained_focus_bumps.is_empty()
-    {
+    if drained_closes.is_empty() && drained_focus_bumps.is_empty() {
         return;
     }
     for state in states {
@@ -198,12 +194,6 @@ pub(crate) fn drain_plugin_popup_events<'a>(
     for (instance_id, reason) in drained_closes {
         if seen.insert(instance_id) {
             mgr.close_popup_instance(instance_id, reason);
-        }
-    }
-    let mut seen_banner = std::collections::HashSet::new();
-    for (instance_id, reason) in drained_banner_closes {
-        if seen_banner.insert(instance_id) {
-            mgr.close_banner_instance(instance_id, reason);
         }
     }
     for instance_id in drained_focus_bumps {

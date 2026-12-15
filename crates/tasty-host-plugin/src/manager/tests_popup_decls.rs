@@ -339,10 +339,14 @@ fn runtime_banner_declarations_are_local_to_the_process_and_snapshot_on_open() {
     assert!(mgr.declare_banner(PLUGIN, "Bad_Id", decl).is_err());
     assert!(mgr.declare_banner("other", "notice", decl).is_err());
     mgr.declare_banner(PLUGIN, "notice", decl).unwrap();
-    let open =
-        |m: &mut PluginManager, t, w| m.open_banner_instance(PLUGIN, "notice", t, w, json!(null));
-    assert!(open(&mut mgr, BannerTarget::Tab(10), 1).is_none());
-    let id = open(&mut mgr, BannerTarget::Pane(10), 1).unwrap();
+    assert!(
+        mgr.banner_decl(PLUGIN, "notice", BannerTarget::Tab(10))
+            .is_none()
+    );
+    let target = BannerTarget::Pane(10);
+    let snapshot = mgr.banner_decl(PLUGIN, "notice", target).unwrap();
+    assert!(mgr.send_banner_open(PLUGIN, "notice", target, 1, 7));
+    assert!(!mgr.send_banner_open(PLUGIN, "notice", target, 2, 7));
     mgr.declare_banner(
         PLUGIN,
         "notice",
@@ -352,14 +356,24 @@ fn runtime_banner_declarations_are_local_to_the_process_and_snapshot_on_open() {
         },
     )
     .unwrap();
-    assert_eq!(open(&mut mgr, BannerTarget::Pane(10), 1), Some(id));
-    assert_eq!(mgr.banner_instances[&id].contribute, decl);
-    let other = open(&mut mgr, BannerTarget::Pane(10), 2).unwrap();
-    assert_ne!(id, other);
-    assert_eq!(mgr.banner_instances[&other].contribute.ttl_seconds, None);
+    assert_eq!(snapshot, decl);
+    assert_eq!(
+        mgr.banner_decl(PLUGIN, "notice", target)
+            .unwrap()
+            .ttl_seconds,
+        None
+    );
+    assert!(mgr.send_banner_open(PLUGIN, "notice", target, 2, 8));
+    assert_eq!(mgr.banner_window(7), Some(1));
+    assert!(mgr.owns_banner(PLUGIN, 7));
+    assert!(!mgr.owns_banner("other", 7));
+    mgr.close_banner_instance(7, tasty_plugin_protocol::BannerCloseReason::ScopeGone);
+    assert_eq!(mgr.banner_window(7), None);
+    assert_eq!(mgr.banner_window(8), Some(2));
     mgr.forget_plugin_runtime(PLUGIN, "stopped");
-    assert!(mgr.banner_instances.is_empty());
-    assert!(open(&mut mgr, BannerTarget::Pane(10), 1).is_none());
+    assert_eq!(mgr.take_retired_banners(), [(2, 8)]);
+    assert_eq!(mgr.banner_window(8), None);
+    assert!(mgr.banner_decl(PLUGIN, "notice", target).is_none());
 }
 
 #[test]
@@ -377,11 +391,8 @@ fn banner_rejects_invalid_dimensions_or_window_scope_and_failed_sends() {
     let decl = serde_json::from_value(json!({"scope_kind":"workspace"})).unwrap();
     mgr.declare_banner(PLUGIN, "notice", decl).unwrap();
     drop(tap);
-    assert!(
-        mgr.open_banner_instance(PLUGIN, "notice", BannerTarget::Workspace(2), 1, json!(null))
-            .is_none()
-    );
-    assert_eq!(mgr.banner_instances().count(), 0);
+    assert!(!mgr.send_banner_open(PLUGIN, "notice", BannerTarget::Workspace(2), 1, 7));
+    assert_eq!(mgr.banner_window(7), None);
 }
 
 #[test]

@@ -4738,10 +4738,10 @@ help = "Banner id declared by the owning plugin"
 help = "Target surface id (defaults to the current surface)"
 
 [cli.help._root.debug.banner.close-instance]
-about = "Close a plugin banner instance by id"
+about = "Close a host or plugin banner instance by id"
 
 [cli.help._root.debug.banner.close-instance.arg.instance_id]
-help = "Banner instance id returned by `banner open`"
+help = "Banner instance id shown by `banner list`"
 
 [cli.help._root.debug.webview-history]
 about = "Reproduce a user navigation on an html surface: open an address as if typed into the address bar, or go back, forward, reload or stop. Debug builds only — it stands in for user navigation"

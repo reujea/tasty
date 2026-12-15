@@ -199,10 +199,7 @@ impl App {
                     match params::read_int::<u64>(params, "instance_id") {
                         Err(msg) => host_ipc::protocol::JsonRpcResponse::invalid_params(id, &msg),
                         Ok(Some(iid)) => {
-                            let closed = self.close_plugin_banner(
-                                iid,
-                                tasty_plugin_protocol::BannerCloseReason::PluginRequest,
-                            );
+                            let closed = self.debug_close_banner(iid);
                             host_ipc::protocol::JsonRpcResponse::success(
                                 id,
                                 serde_json::json!({ "closed": closed }),
