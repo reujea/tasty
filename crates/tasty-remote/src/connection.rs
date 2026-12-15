@@ -163,6 +163,42 @@ impl ConnectionSender {
         let _input = self.input();
         self.send_frame(frame)
     }
+    /// Keep input chunks together even when another producer sends a checkpoint.
+    pub fn send_mesh_input(
+        &self,
+        control: tasty_ipc::stream::StreamControl,
+        negotiated: bool,
+    ) -> anyhow::Result<()> {
+        use std::sync::atomic::AtomicU64;
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let tasty_ipc::stream::StreamControl::MeshInput { surface_id, .. } = control else {
+            anyhow::bail!("expected mesh input");
+        };
+        let payload = serde_json::to_vec(&control)?;
+        if payload.len() <= tasty_ipc::stream::MAX_FRAME_LEN as usize {
+            return self
+                .send(OutFrame {
+                    tag: tasty_ipc::stream::StreamTag::Control,
+                    payload,
+                })
+                .map_err(|_| anyhow::anyhow!("mesh input queue closed"));
+        }
+        let frames = tasty_ipc::mesh_input::chunks(
+            surface_id,
+            NEXT.fetch_add(1, Ordering::Relaxed),
+            payload,
+            negotiated,
+        )?;
+        let _input = self.input();
+        for frame in frames {
+            self.send_frame(OutFrame {
+                tag: tasty_ipc::stream::StreamTag::MeshData,
+                payload: frame,
+            })
+            .map_err(|_| anyhow::anyhow!("mesh input queue closed"))?;
+        }
+        Ok(())
+    }
     pub(crate) fn send_guarded(
         &self,
         frame: OutFrame,
@@ -320,5 +356,65 @@ mod input_tests {
         assert!(sender.send_guarded(data(8), Arc::new(|| false)).is_err());
         assert_eq!(sender.bytes.load(Ordering::Acquire), 0);
         assert!(sender.epoch().is_active());
+    }
+}
+
+#[cfg(test)]
+mod mesh_input_tests {
+    use super::*;
+    use tasty_ipc::stream::{MAX_FRAME_LEN, StreamControl, StreamTag};
+
+    fn paste(size: usize) -> StreamControl {
+        StreamControl::MeshInput {
+            surface_id: 77,
+            input: serde_json::from_value(serde_json::json!({
+                "focused": true,
+                "events": [{"t":"paste_text","text":"a".repeat(size)}]
+            }))
+            .unwrap(),
+        }
+    }
+
+    #[test]
+    fn older_server_keeps_the_connection_and_receives_the_next_small_input() {
+        let (tx, rx) = channel();
+        assert!(
+            tx.send_mesh_input(paste(MAX_FRAME_LEN as usize), false)
+                .is_err()
+        );
+        assert!(rx.try_recv().is_err());
+        tx.send_mesh_input(paste(3), false).unwrap();
+        let next = rx.try_recv().unwrap();
+        assert_eq!(next.frame.tag, StreamTag::Control);
+        assert_eq!(next.frame.payload, serde_json::to_vec(&paste(3)).unwrap());
+        assert!(tx.epoch().is_active());
+    }
+
+    #[test]
+    fn a_large_input_is_complete_before_the_checkpoint() {
+        let (tx, rx) = channel();
+        tx.enable_input_receipts(true);
+        let input = paste(MAX_FRAME_LEN as usize + 24);
+        tx.send_mesh_input(input.clone(), true).unwrap();
+        tx.user_input_dispatched(std::time::Instant::now());
+        let mut assembly = tasty_ipc::mesh_input::InputAssembly::default();
+        let mut inputs = vec![];
+        for item in rx.try_iter() {
+            let frame = item.frame;
+            assert!(frame.payload.len() <= MAX_FRAME_LEN as usize);
+            if frame.tag == StreamTag::Control {
+                assert!(matches!(
+                    serde_json::from_slice(&frame.payload).unwrap(),
+                    StreamControl::InputCheckpoint { .. }
+                ));
+                assert_eq!(inputs, [input]);
+                return;
+            }
+            assert_eq!(frame.tag, StreamTag::MeshData);
+            if let Some((surface_id, input)) = assembly.push(&frame.payload) {
+                inputs.push(StreamControl::MeshInput { surface_id, input });
+            }
+        }
+        panic!("missing checkpoint");
     }
 }

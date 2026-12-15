@@ -228,13 +228,16 @@ impl App {
         else {
             return;
         };
-        let payload = serde_json::to_vec(&StreamControl::MeshInput {
+        let control = StreamControl::MeshInput {
             surface_id: remote_sid,
             input,
-        })
-        .unwrap_or_default();
-        if let Err(e) = sess.send_frame(StreamTag::Control, payload) {
-            tracing::warn!("mesh input forward: 전송 큐가 닫혀 요청을 보내지 못했다: {e}");
+        };
+        if let Err(e) = sess
+            .transport
+            .frame_tx
+            .send_mesh_input(control, sess.transport.mesh_input_chunks)
+        {
+            tracing::warn!("mesh input forward: 입력을 보내지 못했다: {e}");
         } else {
             sess.transport.frame_tx.user_input_dispatched(admitted);
         }

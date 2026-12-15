@@ -112,7 +112,7 @@ OS 화면 캡처는 App의 ScreenshotWorkers가 최대4개 worker를 소유한�
 
 `Terminal::snapshot_and_stream`은 snapshot·행/열·ordered Output/Resize receiver를 같은 parser lock에서 만든다. 구독당 256개 event/1MiB를 넘으면 이미 큐에 든 prefix 뒤 Loss 한 번을 전달하고 종료한다. Remote는 선언과 무관하게 원 registration에 `Loss { frames: 1 }` 통지를 시도하고 그 연결만 끊는다. client는 다시 붙어 새 snapshot으로 재동기화한다(아래 "client 에게 공백을 알린다"). 느린 소비자가 parser를 블로킹하지 않으며 GUI 없는 서버도 같은 primitive를 쓴다. 기존 snapshot_and_tap API는 유지한다.
 
-mesh context도 원 granted_seq·StreamHub registration·activation에 묶는다. holder나 grant가 바뀌면 이전 raw 입력과 texture/frame dedup 상태를 버린다. 누적 입력은1024 events/1MiB로 제한하고 초과 시 원 연결을 명시적으로 끊는다. window의 로컬 geometry와 parked/headless의 context pump 역할은 유지한다.
+mesh context도 원 granted_seq·StreamHub registration·activation에 묶는다. holder나 grant가 바뀌면 이전 raw 입력과 texture/frame dedup 상태를 버린다. 입력은 구독마다 최대 1,024개 이벤트를 보관한다. 일반 입력은 합계 1 MiB까지, 조립한 큰 입력은 한 묶음까지 함께 보관하고, 다음 전송에서 둘 다 비운다. 대기 한도를 넘으면 원 연결을 끊는다. window의 로컬 geometry와 parked/headless의 context pump 역할은 유지한다.
 
 bulk·capture 수신 내용은 연결별 owned 임시 파일에 순서대로 기록하고 commit에서 목적 파일로 복사한다. 파일 전체를 Vec에 누적하지 않으며 IPC 큐 바이트 상한을 새 파일 크기 제한으로 사용하지 않는다. bulk의 기존 `remote_transfer.max_mb` 폴더 용량 정책은 유지한다. bulk는 declared total_size와 연속 seq를 검사하고, 잘못된 순서·길이·임시파일 I/O 실패는 명시 실패와 원 연결 종료로 처리한다. 동시에 열어 둔 미완 전송의 내부 입장 예산은 종류별256개다.
 
@@ -565,6 +565,8 @@ egui-mesh surface(번들 image 와 커스텀 plugin 의 egui-mesh kind — 서�
   저장된 것을 GPU 렌더 경로(`render_attach_mesh_surfaces`, `src/gfx/gpu/egui_mesh_prepare.rs`)
   가 소비해 화면에 그린다.
 - **창이 있는 서버**의 `relay_subscribed_mesh`는 최초 렌더 또는 대기 입력이 있을 때 플러그인에 컨텍스트를 보내고, 평소에는 로컬에서 그린 프레임을 전달한다. 전체 텍스처가 필요한데 입력이 없으면 창의 다음 렌더에 요청한다.
+- 긴 한 줄을 편집하면 화면 밖 글자의 정점까지 포함된 그림이 클라이언트의 수신 큐보다 커질 수 있다. 서버는 1 MiB가 넘는 mesh에서 가로 클립 영역 밖 한쪽에 세 정점이 모두 있는 삼각형을 전송 전에 뺀다. 픽셀 반올림을 고려해 양옆 한 물리 픽셀은 남긴다. 텍스트 자체, 표시 순서, 텍스처 갱신과 후보창 위치는 그대로다.
+- **큰 입력**. 직렬화한 `MeshInput`이 1 MiB 이하면 Control 한 프레임으로 보낸다. 그보다 크고 8 MiB 이하이면 서버가 descriptor에 `mesh_input_chunks`를 알린 경우에만 클라이언트가 `MeshData`로 나눠 보낸다. 한 묶음의 모든 조각을 같은 연결에서 연속으로 보내고 마지막 조각 뒤에 입력 확인 지점을 둔다. 반대 방향의 화면 전송과 같은 헤더를 쓰며 입력에는 generation·frame_seq가 0이고 full_textures는 거짓이다. 서버는 연결마다 한 묶음만 순서대로 조립한다. 조각이 빠지거나 헤더가 어긋나면 일부만 전달하지 않는다. 원래 surface ID와 일치하는 입력만 일반 입력과 같은 순서로 점유와 구독을 검사한 뒤 플러그인에 전달한다.
 - **편집 결과**는 descriptor의 `mesh_edit_relay`, 클라이언트의 `MeshContext.mesh_edit_relay`, 서버의 surface별 `MeshEditSupport`로 협상한다. 플러그인이 지원하지 않으면 원래 키가 전달된다. 서버는 요청 번호를 발급하고 점유·연결·활성화 세대에 묶인 구독에 원래 번호를 보관한다. 각 pump에서 로컬 편집 보류를 처리하기 전에 구독을 확인하고 `MeshEditOutcome`을 보낸다. 새 화면을 기다리지 않는다.
 - 복사 텍스트는 UTF-8 경계로 96 KiB씩 분리한다. 클라이언트는 8 MiB 이하의 연속된 조각만 합친다. 요청한 창이 키를 잃거나 세션이 종료되면 폐기한다. 1초 안에 실행하지 않았다는 회신을 받은 경우에만 원래 키를 한 번 더 처리한다. 유실·시간 초과·상태 불명은 재생하지 않는다.
 - **`MeshFullResendRequest` 복구**: 텍스처 델타 체인이 깨졌다고 판단되면(로컬 `EguiMeshRenderTarget` 의 generation 검증 실패 등) client 가 `attach_mesh_full_requests`(`GpuState`)에 surface_id 를 쌓고, `App::dispatch_pending_mesh_full_resend_forwards`가 `MeshFullResendRequest{surface_id}` 를 서버로 forward 한다. 서버는 이를 받으면 `MeshMirrorRegistry::request_full_resend` 로 해당 surface 의 다음 프레임을 풀 텍스처 포함(full_textures=true)으로 강제한다. 서버는 표시만 세우므로 같은 요청을 여러 번 받아도 풀 프레임은 한 번 나가고, 재요청은 진행 중인 요청을 취소하지 않는다. 그래서 client 는 단절을 발견하면 바로 한 번 보내고, 풀 프레임을 받지 못한 동안에는 0.5초에서 시작해 두 배씩, 최대 5초 간격으로만 다시 보낸다(`src/gfx/gpu/egui_mesh_prepare/full_request.rs`). 간격이 차지 않은 동안에는 요청도 redraw 표시도 만들지 않고 그 시각에 다시 그리도록 예약한다. 매 프레임 다시 보내면 바쁜 서버에 요청이 쌓여 서버 회차를 잡아먹고, client 도 응답을 기다리며 계속 다시 그린다. 풀 프레임을 받으면 간격은 처음으로 돌아간다. 로컬 plugin 경로는 응답이 latest-wins 버퍼에서 덮일 수 있어 지금처럼 매 tick 다시 요청한다([egui-mesh-channel](egui-mesh-channel.md)).

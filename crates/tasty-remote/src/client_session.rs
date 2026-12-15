@@ -406,6 +406,7 @@ pub struct ClientTransport {
     /// 지켜지지 않는다. client 는 이 값과 관계없이 원본을 싣는다.
     pub inherit_cwd: bool,
     pub mesh_edit_relay: bool,
+    pub mesh_input_chunks: bool,
     /// 서버가 터미널 유래 알림을 직접 만들어 그 소리를 넘긴다(`NOTIFICATION_SOUND_CAPABILITY`). 참이면
     /// mirror가 같은 바이트로 만든 터미널 유래 알림은 소리 없이 기록한다.
     pub notification_sounds: bool,

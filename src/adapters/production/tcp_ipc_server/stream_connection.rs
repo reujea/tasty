@@ -196,6 +196,7 @@ impl TcpIpcServer {
         reader: &mut remote_link::ChannelReader,
     ) {
         let client_id = end.client_id;
+        let mut assembly = tasty_ipc::mesh_input::InputAssembly::default();
         loop {
             match reader.read_frame() {
                 Ok(frame) if frame.tag == StreamTag::Detach => {
@@ -210,11 +211,20 @@ impl TcpIpcServer {
                     break;
                 }
                 Ok(frame) => {
-                    if ctx
-                        .inbound_tx
-                        .send(StreamInbound::Frame { client_id, frame })
-                        .is_err()
-                    {
+                    let inbound = if frame.tag == StreamTag::MeshData {
+                        let Some((surface_id, input)) = assembly.push(&frame.payload) else {
+                            continue;
+                        };
+                        StreamInbound::MeshInput {
+                            client_id,
+                            surface_id,
+                            input,
+                        }
+                    } else {
+                        assembly = Default::default();
+                        StreamInbound::Frame { client_id, frame }
+                    };
+                    if ctx.inbound_tx.send(inbound).is_err() {
                         break; // main loop gone
                     }
                     (ctx.waker)();

@@ -31,6 +31,7 @@ pub(crate) struct MeshMirrorContext {
     next_frame_id: u64,
     pending_events: Vec<RawInputEventWire>,
     pending_bytes: usize,
+    large_input_pending: bool,
     /// MeshContext에는 modifier가 없어 마지막 MeshInput의 값을 다음 context 전송에 쓴다.
     pub(crate) last_modifiers: ModifiersWire,
 }
@@ -109,6 +110,7 @@ impl MeshMirrorRegistry {
                         next_frame_id: 0,
                         pending_events: Vec::new(),
                         pending_bytes: 0,
+                        large_input_pending: false,
                         last_modifiers: ModifiersWire::default(),
                     },
                 );
@@ -191,13 +193,23 @@ impl MeshMirrorRegistry {
         match self.contexts.get_mut(&surface_id) {
             Some(ctx) => {
                 let bytes = serde_json::to_vec(&input).map_or(usize::MAX, |value| value.len());
+                // One assembled input can share a pump with the normal queue of pointer and key events.
+                let large = bytes > tasty_ipc::stream::MAX_FRAME_LEN as usize;
                 if ctx.pending_events.len().saturating_add(input.events.len()) > 1024
-                    || ctx.pending_bytes.saturating_add(bytes) > 1024 * 1024
+                    || (large
+                        && (ctx.large_input_pending || bytes > tasty_ipc::mesh_input::MAX_INPUT))
+                    || (!large
+                        && ctx.pending_bytes.saturating_add(bytes)
+                            > tasty_ipc::stream::MAX_FRAME_LEN as usize)
                 {
                     tracing::warn!(surface_id, "remote mesh input capacity exhausted");
                     return false;
                 }
-                ctx.pending_bytes += bytes;
+                if large {
+                    ctx.large_input_pending = true;
+                } else {
+                    ctx.pending_bytes += bytes;
+                }
                 ctx.last_modifiers = input.modifiers;
                 ctx.pending_events.extend(input.events);
                 ctx.dirty = true;
@@ -212,6 +224,7 @@ impl MeshMirrorRegistry {
             .get_mut(&surface_id)
             .map(|c| {
                 c.pending_bytes = 0;
+                c.large_input_pending = false;
                 std::mem::take(&mut c.pending_events)
             })
             .unwrap_or_default()
@@ -465,6 +478,43 @@ mod tests {
         assert!(reg.get(9).unwrap().last_modifiers.ctrl);
         assert!(reg.take_pending_events(9).is_empty());
     }
+    #[test]
+    fn an_assembled_paste_keeps_the_adjacent_events_and_releases_its_slot_on_drain() {
+        let mut reg = MeshMirrorRegistry::default();
+        reg.upsert(
+            9,
+            1,
+            1,
+            std::sync::Weak::new(),
+            Some(1),
+            10,
+            10,
+            1.0,
+            None,
+            true,
+        );
+        let input = |event| RawInputWire {
+            events: vec![event],
+            ..Default::default()
+        };
+        let pointer = RawInputEventWire::PointerMoved { x: 1., y: 2. };
+        let paste = RawInputEventWire::EditRequest {
+            edit_id: 1,
+            edit: tasty_plugin_protocol::EditRequestWire::PasteText {
+                text: "v20-".repeat(262150),
+            },
+        };
+        assert!(reg.push_input(9, input(pointer.clone())));
+        assert!(reg.push_input(9, input(paste.clone())));
+        assert!(reg.push_input(9, input(pointer.clone())));
+        assert!(!reg.push_input(9, input(paste.clone())));
+        assert_eq!(
+            reg.take_pending_events(9),
+            [pointer.clone(), paste.clone(), pointer]
+        );
+        assert!(reg.push_input(9, input(paste)));
+    }
+
     #[test]
     fn input_overflow_preserves_the_retained_prefix() {
         let mut reg = MeshMirrorRegistry::default();

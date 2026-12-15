@@ -408,11 +408,10 @@ Some↔None 으로 바뀌면 frame 을 보내므로, host 의 최신 frame 캐�
 **banner 는 대상이 아니다** — 키/텍스트/IME 를 forward 받지 않으므로(포커스를 주지 않는
 non-modal 공지) `BannerPaintFrame` 에는 그 칸이 없다.
 
-### 알려진 한계 (attach mesh mirror 의 candidate 위치 · Cut/Paste)
+### 원격 입력 위치와 편집 요청
 
-**attach mesh mirror 는 위 경로 밖이다** — 그 frame 은 고정 길이 바이너리 chunk 헤더
-(`tasty-ipc` `mesh_stream`)로 나르고 거기에는 `ime_cursor` 칸이 없다. 원격 mesh surface 를
-편집할 때 후보창은 여전히 마지막 위치나 창 원점 근처에 뜬다.
+attach mesh mirror에서 후보창 위치는 화면 프레임과 짝을 이룬 `MeshImeCursor`로 전달한다.
+편집 결과와 큰 붙여넣기의 전송 조건은 [mesh mirror 채널](attach-behavior.md#mesh-mirror-채널)에 있다.
 
 Copy·Paste 는 위 표대로 회신을 약속하지 않은 plugin 에서 각각 `egui_copy`·`egui_paste` capability 를 가진 kind 한정으로 wire 에 있다.
 `Paste` 는 형식 붙여넣기 신호다. 클립보드 내용을 싣지 않고 SDK 가 내용 없는 `egui::Event::Paste` 로
@@ -421,7 +420,7 @@ Copy·Paste 는 위 표대로 회신을 약속하지 않은 plugin 에서 각각
 포커스된 `TextEdit` 에 넣는다. `Cut` 은 SDK 가 `egui::Event::Cut` 으로 바꾼다. plugin popup 에는 호스트가 편집 키 판정 뒤
 `PasteText`·`Copy`·`Cut` 을 보낸다(아래 "egui-mesh popup 채널"의 입력 게이트). egui-mesh surface 에는 회신을
 약속한 plugin 에만 아래 `EditRequest` 로 보낸다. `egui_paste` kind 의 surface 이면 클립보드에 글자가 없는 붙여넣기도
-형식 붙여넣기 `paste` 요청으로 보낸다. attach mesh mirror 와 popup 미러 경로에는 Copy·Paste 전달이 없다.
+형식 붙여넣기 `paste` 요청으로 보낸다. 원격 mesh 편집은 복사·잘라내기·텍스트 붙여넣기를 지원한다. 서버의 클립보드를 읽는 형식 붙여넣기는 전달하지 않는다.
 
 편집 키 결과를 회신하는 plugin(hello `capabilities` 의 `edit_outcome`)에는 호스트가 위 편집 이벤트 대신
 `EditRequest { edit_id, edit }` 를 보낸다. `edit` 은 `copy`·`cut`·`paste_text { text }`·`paste` 이고 SDK 가 위와
@@ -430,8 +429,7 @@ Copy·Paste 는 위 표대로 회신을 약속하지 않은 plugin 에서 각각
 없는 입력은 예전처럼 패스 하나다. plugin 은 요청마다 `PluginEvent::EditOutcome { target, edit_id, result, copied }`
 를 한 번 보낸다. 판정·약속·보고 API 는 [plugin 개발 가이드의 편집 결과 회신](plugin-development.md#편집-결과-회신)에
 있다. 호스트는 플러그인 팝업과 로컬 egui-mesh surface 에 요청을 보낸다([키 매핑의 플러그인 입력칸](../design/policies/key-mapping.md#플러그인-입력칸)).
-surface 요청은 `MainView::queue_plugin_edit_request` 가 그 surface 의 다음 컨텍스트 전송 입력 끝에 붙인다. 원격 mirror
-에는 보내지 않는다. 네이티브 Wayland 에서 다른 앱의 선택을 읽는 중이면 호스트가 원래 키를 붙잡고 읽기를 기다린 뒤 그
+surface 요청은 `MainView::queue_plugin_edit_request` 가 그 surface 의 다음 컨텍스트 전송 입력 끝에 붙인다. 원격 mirror에서는 서버가 구독별 요청 번호를 플러그인 요청 번호로 바꾼다. 네이티브 Wayland 에서 다른 앱의 선택을 읽는 중이면 호스트가 원래 키를 붙잡고 읽기를 기다린 뒤 그
 글자로 `paste_text` 요청을 보낸다. 글자 없이 끝나면 `egui_paste` kind 의 surface 는 `paste` 요청을 받고, 그 밖은 요청 없이
 원래 키를 넘긴다([키 매핑의 플러그인 입력칸](../design/policies/key-mapping.md#플러그인-입력칸)).
 

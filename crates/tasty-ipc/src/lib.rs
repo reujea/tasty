@@ -22,6 +22,7 @@ pub mod html_transfer;
 pub mod instance;
 pub mod instance_file;
 pub mod ipc_namespace;
+pub mod mesh_input;
 pub mod mesh_stream;
 pub mod method_meta;
 pub mod output_cursor;

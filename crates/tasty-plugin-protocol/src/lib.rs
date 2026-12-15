@@ -10,6 +10,7 @@ pub mod events;
 pub mod host_port;
 pub mod ipc_method;
 pub mod line;
+pub mod mesh_clip;
 #[cfg(feature = "egui-mesh")]
 pub mod mesh_wire;
 pub mod popup_decl;

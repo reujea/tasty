@@ -21,6 +21,8 @@
 
 ### Fixed
 
+- **원격 플러그인 입력칸에 긴 글을 붙여넣을 때 연결이 끊기는 문제를 고쳤다.** 양쪽이 지원하면 큰 입력을 나눠 보내고 한 번에 적용한다. [원격 플러그인 편집](docs/features/remote-attach/index.md#원격-플러그인-편집)
+
 - **macOS와 Windows의 웹페이지에서 실행할 수 없는 편집 키를 돌려준다.** 선택이 없는 복사와 읽기 전용 입력란의 붙여넣기 등이 해당한다. [편집 액션](docs/design/systems/webview.md#편집-액션)
 
 - **웹페이지의 복사 버튼도 공통 알림을 표시한다.** 페이지가 직접 쓴 형식은 그대로 유지한다. [클립보드](docs/features/clipboard/index.md)

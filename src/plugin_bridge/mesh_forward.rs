@@ -194,6 +194,11 @@ pub(crate) fn relay_mesh_frame_if_new(
             );
         }
     }
+    let compact = tasty_plugin_protocol::mesh_clip::compact_paint(
+        bytes,
+        tasty_ipc::stream::MAX_FRAME_LEN as usize,
+    );
+    let bytes = compact.as_deref().unwrap_or(bytes);
     for payload in tasty_ipc::mesh_stream::split_mesh_frame(
         sid,
         frame_id,

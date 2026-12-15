@@ -123,6 +123,7 @@ pub(crate) fn test_session_with_frames(
             file_download: true,
             inherit_cwd: true,
             mesh_edit_relay: true,
+            mesh_input_chunks: true,
             notification_sounds: false,
             path_syntax: tasty_remote::remote_path_syntax::RemoteSyntax::Announced(
                 tasty_utils::host_path::PathSyntax::Posix,

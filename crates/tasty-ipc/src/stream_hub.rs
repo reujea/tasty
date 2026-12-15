@@ -29,6 +29,12 @@ pub type StreamClientId = u32;
 
 /// One message routed from a stream connection to the main loop.
 pub enum StreamInbound {
+    /// Complete input assembled by the ordered reader, before the next checkpoint.
+    MeshInput {
+        client_id: StreamClientId,
+        surface_id: u32,
+        input: tasty_plugin_protocol::protocol::RawInputWire,
+    },
     /// A frame received from a stream client.
     Frame {
         client_id: StreamClientId,
@@ -882,6 +888,14 @@ impl StreamHub {
         {
             taken += 1;
             match msg {
+                StreamInbound::MeshInput {
+                    client_id,
+                    surface_id,
+                    input,
+                } => {
+                    out.input_events
+                        .push((client_id, InputEvent::Mesh { surface_id, input }));
+                }
                 StreamInbound::Disconnected { client_id } => out.disconnected.push(client_id),
                 StreamInbound::AttachRequest {
                     client_id,
