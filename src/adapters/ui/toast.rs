@@ -267,10 +267,10 @@ impl ToastManager {
         held.extend(hovered.iter().copied());
         hold_hovered(&mut self.toasts, &held, now, self.lifetime);
 
-        // X11 applies the child window shape after the parent presents. Back
+        // X11 and Windows apply the child window shape after the parent presents. Back
         // the old hole for this one submission, excluding it from hit testing
         // and the next shape. Clip to the page so nothing lingers beside it.
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         if !self.keyed_pages.is_empty() {
             for &(id, rect) in &self.drawn_cards {
                 let Some(card) = self.toasts.iter().find(|t| t.id == id) else {
@@ -893,7 +893,7 @@ mod tests {
         assert!(!mgr.present_opens_cutout());
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     #[test]
     fn closing_a_page_cutout_backs_only_the_last_submission() {
         let ctx = egui::Context::default();

@@ -810,7 +810,11 @@ pub(crate) fn main_view_class(
     #[cfg(windows)]
     {
         use winit::platform::windows::WindowAttributesExtWindows;
-        attrs.with_class_name(crate::platform::single_instance_windows::MAIN_VIEW_CLASS)
+        // WebView2 영역을 열기 전부터 부모 표면에 카드가 그려져 있어야 한다.
+        // WS_CLIPCHILDREN이 있으면 그 부분에 한 프레임 동안 빈 배경이 보인다.
+        attrs
+            .with_clip_children(false)
+            .with_class_name(crate::platform::single_instance_windows::MAIN_VIEW_CLASS)
     }
     #[cfg(not(windows))]
     {

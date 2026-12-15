@@ -39,6 +39,8 @@ mirror 비율은 서버 구조를 바꾸지 않는 로컬 표시 override다. �
 5. **WebView 오버레이 pass** — 그림 위치가 오버레이 창이고 그 창이 있을 때만 돈다(아래 절). 그림 위치가 주 표면이면 이 pass 없이 주 표면 present 뒤에 준비 기록을 남긴다
 6. **텍스처 해제** — 이번 프레임에 풀 egui 텍스처는 4·5가 모두 끝난 뒤 해제한다(`free_egui_textures`)
 
+키를 받는 페이지 위의 [토스트](../design/systems/toast.md)는 주 표면에 그린다. macOS에서는 새로 드러나는 부분이 있을 때만 present 뒤의 Metal 큐 제출 완료를 기다린다. Windows에서는 메인 창이 자식 창 뒤쪽까지 그린다. 두 경우 모두 같은 프레임에 이어지는 WebView 동기화에서 카드 영역을 잘라낸다.
+
 ## WebView 오버레이 pass
 
 native WebView 위에 egui 대상 팝업을 합성할 때의 두 번째 pass다. 모드·대상·backend 계약은 [WebView §egui 오버레이와 native WebView](../design/systems/webview.md#egui-오버레이와-native-webview)에 있다.
