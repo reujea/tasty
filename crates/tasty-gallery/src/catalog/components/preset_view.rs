@@ -130,7 +130,7 @@ fn terminal(startup: Option<&'static str>) -> Surf {
     leaf_with(Kind::Terminal, rows)
 }
 fn editor(cwd: &'static str) -> Surf {
-    leaf_with(Kind::Editor, vec![cell("cwd", cwd, true)])
+    leaf_with(Kind::Explorer, vec![cell("cwd", cwd, true)])
 }
 fn log() -> Surf {
     leaf_with(Kind::Log, vec![cell("cwd", DEFAULT_CWD, true)])

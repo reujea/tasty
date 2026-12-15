@@ -275,12 +275,12 @@ src/catalog/components/port_scanner.rs	Workspace	child_graph.drawer.workspace,po
 src/catalog/components/port_scanner.rs	not running	port_scanner.favorites_not_running
 src/catalog/components/port_scanner.rs	system-wide	port_scanner.favorites_system_wide
 src/catalog/components/port_scanner.rs	—	port_scanner.external_dash,workflow.detail.none
-src/catalog/components/preset_editor.rs	Log	plugins.attn_error,plugins.log_path
 src/catalog/components/preset_editor.rs	Markdown	explorer.kind.markdown
 src/catalog/components/preset_editor.rs	Pane	preset.tab.pane,settings.keybindings.subtab.pane,tutorial.step_pane_title
 src/catalog/components/preset_editor.rs	Tab	port_scanner.column_tab,preset.tab.tab,settings.keybindings.subtab.tab,tutorial.step_tab_title
 src/catalog/components/preset_editor.rs	Terminal	convert_popup.terminal,settings.appearance.subtab.terminal,settings.tab.terminal,settings.terminal.heading,surface.kind.terminal
 src/catalog/components/preset_editor.rs	Workspace	child_graph.drawer.workspace,port_scanner.column_workspace,preset.tab.workspace,settings.keybindings.subtab.workspace,tutorial.step_workspace_title
+src/catalog/components/preset_editor.rs	{} · {}	workflow_list.row_meta
 src/catalog/components/preset_surface_settings.rs	(none)	remote_tool.passkey_none
 src/catalog/components/preset_surface_settings.rs	Browse…	preset.field.browse,settings.remote_transfer.browse,settings.scripts.browse
 src/catalog/components/preset_surface_settings.rs	Cancel	button.cancel,download_run.dialog.cancel,explorer.op.cancel,preset.popup.cancel_button,quit_modal.cancel_button,remote_attach.cancel,remote_tool.cancel,settings.keybindings.key_recorder_cancel,setup.cancel,transfer.progress.cancel

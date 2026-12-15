@@ -15,7 +15,7 @@ use crate::adapters::ui::icons;
 use crate::i18n::{t, t_fmt};
 use crate::runtime::surface_registry::{PresetFieldInput, PresetFieldSpec, PresetFieldTarget};
 
-use super::demo_layout::{KindCatalog, LeafDraft, LeafLocation, kind_accent};
+use super::demo_layout::{KindCatalog, LeafDraft, LeafLocation};
 
 /// 대상 leaf, 초안과 변경 비교 기준. 다른 프리셋으로 바뀌면 적용하지 않고 버린다.
 #[derive(Clone, Debug)]
@@ -191,14 +191,37 @@ fn draw_header(
         let (icon_rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
         catalog
             .kind_icon(kind)
-            .image(size, kind_accent(theme, kind))
+            .image(size, catalog.kind_accent(theme, kind))
             .paint_at(ui, icon_rect);
-        ui.label(
-            egui::RichText::new(catalog.label(kind))
-                .size(theme.font_size_max.value())
-                .strong()
-                .color(theme.text_primary().to_egui()),
-        );
+        let missing = catalog.is_missing(kind);
+        let note = t("plugins.attn_not_registered");
+        let reserve = if missing {
+            ui.painter()
+                .layout_no_wrap(note.to_string(), egui::FontId::proportional(caption), muted)
+                .size()
+                .x
+                + theme.spacing_sm.value()
+        } else {
+            0.0
+        };
+        let name_width = (ui.available_width() - reserve).max(0.0);
+        ui.scope(|ui| {
+            ui.set_max_width(name_width);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(catalog.label(kind))
+                        .size(theme.font_size_max.value())
+                        .strong()
+                        .color(theme.text_primary().to_egui()),
+                )
+                .truncate(),
+            );
+        });
+        if missing {
+            ui.add(
+                egui::Label::new(egui::RichText::new(note).size(caption).color(muted)).truncate(),
+            );
+        }
         if !path.is_empty() {
             ui.add(
                 egui::Label::new(
@@ -260,13 +283,9 @@ fn draw_form(
 ) {
     let gap = theme.preset_cfg_field_gap().value();
 
-    // Kind. 후보는 저장본 kind 기준으로 만든다 — plugin 이 꺼져 catalog 에 없는 원래
-    // kind 로도 되돌아갈 수 있어야 한다.
+    // 등록 해제된 종류는 현재 초안이 그 종류일 때만 표시한다.
     field_label(ui, theme, t("preset.edit.kind"));
-    let mut candidates = catalog.candidates(cfg.orig.kind());
-    if !candidates.iter().any(|k| k == cfg.draft.kind()) {
-        candidates.push(cfg.draft.kind().to_string());
-    }
+    let candidates = catalog.candidates(cfg.draft.kind());
     let labels: Vec<String> = candidates.iter().map(|k| catalog.label(k)).collect();
     let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
     let mut idx = candidates

@@ -174,6 +174,9 @@ impl KindCatalog {
 
     /// 등록된 표시명을 사용하고 없으면 fallback_kind_label로 구한다.
     pub(super) fn label(&self, kind: &str) -> String {
+        if self.is_missing(kind) {
+            return capitalize_first(kind);
+        }
         self.specs
             .iter()
             .find(|s| s.kind == kind)
@@ -190,8 +193,35 @@ impl KindCatalog {
             .unwrap_or_else(|| fallback_fields(kind))
     }
 
-    /// registry의 아이콘 이름을 해석한다. 없으면 FILE이다.
+    pub(super) fn is_missing(&self, kind: &str) -> bool {
+        if self.specs.is_empty() {
+            !EDIT_KINDS.contains(&kind)
+        } else {
+            !self.specs.iter().any(|s| s.kind == kind)
+        }
+    }
+
+    pub(super) fn kind_accent(&self, theme: &Theme, kind: &str) -> egui::Color32 {
+        match kind {
+            _ if self.is_missing(kind) => theme.text_muted().to_egui(),
+            "terminal" => theme.accent_success_raised().to_egui(),
+            "explorer" => theme.accent_agent_raised().to_egui(),
+            _ => theme.text_secondary().to_egui(),
+        }
+    }
+
+    /// 등록 해제와 아이콘을 선언하지 않은 종류를 구별한다.
     pub(super) fn kind_icon(&self, kind: &str) -> Icon {
+        if self.is_missing(kind) {
+            return icons::UNKNOWN_ITEM;
+        }
+        if self.specs.is_empty() {
+            return if kind == "terminal" {
+                icons::TERM
+            } else {
+                icons::FOLDER
+            };
+        }
         self.specs
             .iter()
             .find(|s| s.kind == kind)
@@ -230,18 +260,6 @@ fn fallback_fields(kind: &str) -> Vec<PresetFieldSpec> {
             },
         ],
         _ => vec![cwd_field()],
-    }
-}
-
-// 아이콘은 registry에서 읽는다. 종류별 accent는 대응 토큰이 없어 여기서 정하며 미지정 종류는 중립색이다.
-
-pub(super) fn kind_accent(theme: &Theme, kind: &str) -> egui::Color32 {
-    match kind {
-        "terminal" => theme.accent_success().to_egui(),
-        "markdown" => theme.accent_primary().to_egui(),
-        "image" => theme.accent_info().to_egui(),
-        "explorer" => theme.accent_agent().to_egui(),
-        _ => theme.text_secondary().to_egui(),
     }
 }
 
@@ -1561,6 +1579,13 @@ fn draw_surface_box(
             };
             ui.ctx().set_cursor_icon(cursor);
         }
+        if cx.catalog.is_missing(&leaf.kind) {
+            resp.clone().on_hover_text(format!(
+                "{} · {}",
+                cx.catalog.label(&leaf.kind),
+                t("plugins.attn_not_registered")
+            ));
+        }
         if resp.double_clicked() && zone.is_none() {
             // 중앙 더블클릭은 설정을 열고 경계의 연속 클릭은 분할을 반복한다.
             cx.act = Some(Act::OpenSettings(leaf.id));
@@ -1579,6 +1604,18 @@ fn draw_surface_box(
         }
     }
 
+    if !cx.edit && cx.catalog.is_missing(&leaf.kind) {
+        ui.interact(
+            rect,
+            ui.id().with(("missing_kind", leaf.id)),
+            egui::Sense::hover(),
+        )
+        .on_hover_text(format!(
+            "{} · {}",
+            cx.catalog.label(&leaf.kind),
+            t("plugins.attn_not_registered")
+        ));
+    }
     draw_leaf_preview(ui, theme, rect, leaf, cx.catalog);
 
     if selected {
@@ -1628,13 +1665,18 @@ fn draw_leaf_preview(
         && rect.width() >= z(theme, LEAF_SUMMARY_MIN_W).value()
         && rect.height() >= z(theme, LEAF_SUMMARY_MIN_H).value();
 
-    let rows = if show_summary {
+    let missing = catalog.is_missing(&leaf.kind);
+
+    let rows = if show_summary && !missing {
         leaf_summary_rows(leaf, catalog)
     } else {
         Vec::new()
     };
 
     let mut total = icon;
+    if missing && show_summary {
+        total += gap + row_h;
+    }
     if show_kind {
         total += z(theme, LEAF_GAP) + label_h;
     }
@@ -1650,20 +1692,40 @@ fn draw_leaf_preview(
         catalog.kind_icon(&leaf.kind),
         egui::pos2(cx_x.value(), (y + icon.scaled(0.5)).value()),
         icon,
-        kind_accent(theme, &leaf.kind),
+        catalog.kind_accent(theme, &leaf.kind),
     );
     y += icon;
 
     if show_kind {
         y += z(theme, LEAF_GAP);
+        let label = if missing {
+            catalog.label(&leaf.kind)
+        } else {
+            leaf.label.clone()
+        };
         ui.painter_at(rect).text(
             egui::pos2(cx_x.value(), (y + label_h.scaled(0.5)).value()),
             egui::Align2::CENTER_CENTER,
-            &leaf.label,
+            elide_to_width(
+                ui,
+                &label,
+                tasty_ui_widgets::label_font(label_h.value()),
+                LogicalPx(rect.width()) - gap.scaled(2.0),
+                false,
+            ),
             tasty_ui_widgets::label_font(label_h.value()),
             theme.text_secondary().to_egui(),
         );
         y += label_h;
+        if missing && show_summary {
+            ui.painter_at(rect).text(
+                egui::pos2(cx_x.value(), (y + gap + row_h.scaled(0.5)).value()),
+                egui::Align2::CENTER_CENTER,
+                t("plugins.attn_not_registered"),
+                tasty_ui_widgets::label_font(row_h.value()),
+                theme.text_muted().to_egui(),
+            );
+        }
     }
 
     if !rows.is_empty() {
@@ -2034,7 +2096,7 @@ fn draw_pane_card(
             tab_rect.center().y,
         );
         let icon_color = if on {
-            kind_accent(theme, rep)
+            cx.catalog.kind_accent(theme, rep)
         } else {
             theme.text_muted().to_egui()
         };
@@ -2272,6 +2334,45 @@ mod tests {
         for kind in ["blueprint", "image", "markdown", "html"] {
             assert_eq!(after.fields(kind), fallback_fields("unknown"));
         }
+    }
+
+    #[test]
+    fn plugin_ink_and_missing_kind_are_independent_of_plugin_name() {
+        let cat = KindCatalog::from_pairs(
+            ["markdown", "image", "plugin:csv", "terminal", "explorer"]
+                .into_iter()
+                .map(|k| (k.into(), k.into()))
+                .collect(),
+        );
+        let theme = Theme::with_colors_and_zoom(tasty_themes::mocha_fallback_colors(), false, 1.0);
+        for k in ["markdown", "image", "plugin:csv"] {
+            assert_eq!(cat.kind_accent(&theme, k), theme.text_secondary().to_egui());
+        }
+        assert_eq!(cat.kind_icon("plugin:csv").uri, icons::FILE.uri);
+        assert_eq!(cat.kind_icon("plugin:gone").uri, icons::UNKNOWN_ITEM.uri);
+        assert_eq!(
+            cat.kind_accent(&theme, "plugin:gone"),
+            theme.text_muted().to_egui()
+        );
+        assert_eq!(cat.label("plugin:gone"), "Plugin:gone");
+        assert!(
+            cat.candidates("plugin:gone")
+                .iter()
+                .any(|k| k == "plugin:gone")
+        );
+        assert!(
+            !cat.candidates("terminal")
+                .iter()
+                .any(|k| k == "plugin:gone")
+        );
+        assert_eq!(
+            cat.kind_accent(&theme, "terminal"),
+            theme.accent_success_raised().to_egui()
+        );
+        assert_eq!(
+            cat.kind_accent(&theme, "explorer"),
+            theme.accent_agent_raised().to_egui()
+        );
     }
 
     #[test]

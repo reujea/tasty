@@ -67,7 +67,11 @@ const DIRECT_BOX: (f32, f32) = (320.0, 200.0);
 pub(super) enum Kind {
     Terminal,
     Markdown,
-    Editor,
+    Explorer,
+    Image,
+    Html,
+    Csv,
+    Missing,
     Log,
     /// 플러그인 kind 예 — 시안 `plugin:portscan`.
     PortScan,
@@ -78,8 +82,12 @@ impl Kind {
         match self {
             Kind::Terminal => icons::TERMINAL,
             Kind::Markdown => icons::MARKDOWN,
-            Kind::Editor => icons::EDIT,
-            Kind::Log => icons::LOG,
+            Kind::Explorer => icons::FOLDER,
+            Kind::Log => icons::LIST,
+            Kind::Image => icons::IMAGE,
+            Kind::Html => icons::HTML,
+            Kind::Csv => icons::FILE,
+            Kind::Missing => icons::UNKNOWN_ITEM,
             Kind::PortScan => icons::PORT,
         }
     }
@@ -87,20 +95,60 @@ impl Kind {
         match self {
             Kind::Terminal => "Terminal",
             Kind::Markdown => "Markdown",
-            Kind::Editor => "Editor",
-            Kind::Log => "Log",
+            Kind::Explorer => crate::i18n::t("surface.kind.explorer"),
+            Kind::Image => crate::i18n::t("convert_popup.image"),
+            Kind::Html => "HTML",
+            Kind::Csv => "CSV table",
+            Kind::Missing => "Plugin:archive",
+            Kind::Log => "Structured log viewer",
             Kind::PortScan => "Port scanner",
         }
     }
-    /// 디자인 KINDS accent 매핑 (terminal→success / markdown→primary / editor→agent / log→warning).
     fn accent(self, theme: &Theme) -> egui::Color32 {
         match self {
-            Kind::Terminal => theme.accent_success().to_egui(),
-            Kind::Markdown => theme.accent_primary().to_egui(),
-            Kind::Editor => theme.accent_agent().to_egui(),
-            Kind::Log => theme.accent_warning().to_egui(),
-            Kind::PortScan => theme.accent_attention().to_egui(),
+            Kind::Terminal => theme.accent_success_raised().to_egui(),
+            Kind::Explorer => theme.accent_agent_raised().to_egui(),
+            Kind::Missing => theme.text_muted().to_egui(),
+            _ => theme.text_secondary().to_egui(),
         }
+    }
+}
+
+pub fn draw_kinds(ui: &mut egui::Ui, theme: &Theme) {
+    use Kind::*;
+    for kinds in [
+        &[Terminal, Explorer, Markdown, Image][..],
+        &[Html, Log, PortScan, Csv],
+        &[Missing, Missing, Missing],
+    ] {
+        spec::stage(ui, theme, StageVariant::Wrap, |ui| {
+            for (index, &kind) in kinds.iter().enumerate() {
+                let small = matches!(kind, Missing) && index == 1;
+                let (w, h) = match (kind, index) {
+                    (Missing, 1) => LEAF_BOX_SUMMARY_HIDDEN,
+                    (Missing, 2) => LEAF_BOX_ICON_ONLY,
+                    _ => LEAF_BOX_ONE_ROW,
+                };
+                let item = DemoLeaf {
+                    kind,
+                    summary: vec![],
+                };
+                leaf_summary_demo(
+                    ui,
+                    theme,
+                    if small {
+                        "Compact"
+                    } else if w == LEAF_BOX_ICON_ONLY.0 {
+                        "Icon"
+                    } else {
+                        kind.label()
+                    },
+                    &item,
+                    w,
+                    h,
+                );
+            }
+        });
     }
 }
 
@@ -203,9 +251,9 @@ pub(super) fn build_workspace() -> Scope {
             vec![
                 tab(
                     "edit",
-                    ssplit(false, 0.64, leaf(Kind::Editor), leaf(Kind::Terminal)),
+                    ssplit(false, 0.64, leaf(Kind::Explorer), leaf(Kind::Terminal)),
                 ),
-                tab("agent", leaf(Kind::Editor)),
+                tab("agent", leaf(Kind::Explorer)),
             ],
             0,
         ),
@@ -225,7 +273,7 @@ pub(super) fn build_tab() -> Scope {
     Scope::TabFrame(ssplit(
         true,
         0.5,
-        leaf(Kind::Editor),
+        leaf(Kind::Explorer),
         ssplit(false, 0.5, leaf(Kind::Terminal), leaf(Kind::Log)),
     ))
 }
@@ -315,9 +363,13 @@ fn draw_surface_box(ui: &mut egui::Ui, theme: &Theme, rect: egui::Rect, leaf: &D
     let show_summary = show_kind
         && rect.width() >= LEAF_SUMMARY_MIN_W.value()
         && rect.height() >= LEAF_SUMMARY_MIN_H.value();
+    let missing = matches!(leaf.kind, Kind::Missing) && show_summary;
     let rows: &[SummaryCell] = if show_summary { &leaf.summary } else { &[] };
 
     let mut total = icon;
+    if missing {
+        total += gap + row_h;
+    }
     if show_kind {
         total += LEAF_GAP + label_h;
     }
@@ -342,11 +394,26 @@ fn draw_surface_box(ui: &mut egui::Ui, theme: &Theme, rect: egui::Rect, leaf: &D
         ui.painter_at(rect).text(
             egui::pos2(cx_x.value(), (y + label_h.scaled(0.5)).value()),
             egui::Align2::CENTER_CENTER,
-            leaf.kind.label(),
+            elide_to_width(
+                ui,
+                leaf.kind.label(),
+                tasty_ui_widgets::label_font(label_h.value()),
+                LogicalPx(rect.width()) - gap.scaled(2.0),
+                false,
+            ),
             tasty_ui_widgets::label_font(label_h.value()),
             theme.text_secondary().to_egui(),
         );
         y += label_h;
+        if missing {
+            ui.painter_at(rect).text(
+                egui::pos2(cx_x.value(), (y + gap + row_h.scaled(0.5)).value()),
+                egui::Align2::CENTER_CENTER,
+                crate::i18n::t("plugins.attn_not_registered"),
+                tasty_ui_widgets::label_font(row_h.value()),
+                theme.text_muted().to_egui(),
+            );
+        }
     }
 
     if !rows.is_empty() {
@@ -781,7 +848,14 @@ fn leaf_summary_demo(
                 .size(theme.font_size_micro.value())
                 .color(theme.text_muted().to_egui()),
         );
-        let (canvas, _) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
+        let (canvas, response) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
+        if matches!(leaf.kind, Kind::Missing) {
+            response.on_hover_text(format!(
+                "{} · {}",
+                leaf.kind.label(),
+                crate::i18n::t("plugins.attn_not_registered")
+            ));
+        }
         draw_surface_box(ui, theme, canvas, leaf);
         ui.painter_at(canvas).rect_stroke(
             canvas,
@@ -858,7 +932,7 @@ fn draw_edit_direct_mock(ui: &mut egui::Ui, theme: &Theme, rect: egui::Rect) {
     let icon_sz = theme.icon_glyph_size_sm;
     // (kind, name, active, hovered) — active/hover 탭이 close `×` 를 노출한다(탭 2개 → 가드 통과).
     let tabs: &[(Kind, &str, bool, bool)] = &[
-        (Kind::Editor, "edit", true, false),
+        (Kind::Explorer, "edit", true, false),
         (Kind::Terminal, "term", false, true),
     ];
     let mut x = LogicalPx(strip.min.x);
@@ -958,7 +1032,7 @@ fn draw_edit_direct_mock(ui: &mut egui::Ui, theme: &Theme, rect: egui::Rect) {
 
     let body = egui::Rect::from_min_max(egui::pos2(rect.min.x, strip.max.y), rect.max);
     let inner = body.shrink(BODY_PAD.value());
-    draw_surface_box_edit(ui, theme, inner, Kind::Editor, false);
+    draw_surface_box_edit(ui, theme, inner, Kind::Explorer, false);
     draw_split_zone_overlay_mock(ui, theme, inner);
 
     ui.painter_at(rect).rect_stroke(

@@ -1656,3 +1656,7 @@ tasty-page `vendor/ui_kits/terminal/overlays/setup_wizard.jsx`의 WizardPanel과
 ## 설치 승인 복구
 
 `gallery/overlays-windows/plugin-approval.jsx`의 승인 없음, 파일 변경, 승인 기록 읽기 실패와 현재 파일 승인 확인은 Overlays의 `plugin-recovery-actions`에 있다. `PluginRecoveryBar`가 두 복구 동작과 확인 단계를 그린다.
+
+### 프리셋 종류 아이콘
+
+디자인 `gallery/overlays-windows/preset-kinds.js`와 Rust 갤러리 Overlays의 `preset-kind-icons`는 터미널과 탐색기에 각각 `accent-success-raised`, `accent-agent-raised`를 쓴다. 플러그인은 `text-secondary`에 선언된 아이콘을 쓰며 생략하면 파일 모양을 쓴다. 등록이 사라지면 `unknownItem`과 `text-muted`를 쓰고 저장된 종류를 보존한다. 96×72 미만에서는 등록 상태를 툴팁에서 볼 수 있다.

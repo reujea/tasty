@@ -17,6 +17,8 @@ pub fn from_name(name: &str) -> Icon {
         "html" => HTML,
         "terminal" => TERM,
         "git_tree" => GIT_TREE,
+        "list" => LIST,
+        "port" => PORT,
         "file" => FILE,
         _ => FILE,
     }

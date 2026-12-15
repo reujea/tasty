@@ -954,6 +954,7 @@ pub fn pages() -> Vec<Page> {
         Page {
             category: Category::Overlays,
             sections: vec![
+                single("preset-kind-icons","Preset kind icons","Built-in, plugin and missing surface kinds",None,components::preset_editor::draw_kinds),
                 single("notification-sources","Notification sources","Surface, workspace, plugin, host and no source",None,components::notification_panel::draw_sources),
                 section(
                     "plugin-recovery",
