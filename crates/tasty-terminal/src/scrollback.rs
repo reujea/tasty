@@ -593,11 +593,23 @@ impl TerminalState {
         let cols = self.cols;
         let lines = surface.screen_lines();
         let mut result = Vec::new();
-        for line in lines.iter().take(count.min(lines.len())) {
-            let wrapped = Self::line_was_soft_wrapped(line, cols);
+        for (row, line) in lines.iter().take(count).enumerate() {
+            // During a simultaneous width and height shrink the surface still
+            // contains the old cells. Stop at the tail boundary even then.
+            let tail = self.saved_line_tails.get(row).filter(|t| !t.is_empty());
+            let wrapped =
+                tail.map_or_else(|| Self::line_was_soft_wrapped(line, cols), |t| t.wrapped);
             let mut builder = crate::scrollback::ScrollbackLineBuilder::new();
             for cell in line.visible_cells() {
+                if tail.is_some_and(|t| cell.cell_index() >= t.start_col) {
+                    break;
+                }
                 builder.push(cell.str(), cell.attrs());
+            }
+            if let Some(tail) = tail {
+                for (s, attrs) in &tail.cells {
+                    builder.push(s, attrs);
+                }
             }
             result.push(builder.finish(wrapped));
         }
@@ -615,23 +627,88 @@ impl TerminalState {
         }
     }
 
-    /// Inspect a change and capture scrollback lines before it's applied.
-    /// Only the explicit `ScrollRegionUp` path is handled here; the implicit
-    /// scroll caused by auto-wrapping text is handled in
-    /// [`TerminalState::apply_text_honoring_scroll_region`] because the evicted
-    /// rows are produced mid-apply and would not exist in a pre-apply snapshot.
+    /// Move saved cells with the rows inside the scroll region. Rows below
+    /// a partial region keep their original indices.
     pub(crate) fn capture_before_scroll(&mut self, change: &Change) {
-        if let Change::ScrollRegionUp {
-            first_row: 0,
-            region_size,
-            scroll_count,
-        } = change
-        {
-            // Capture at most region_size rows: a larger scroll count must not copy
-            // rows below the region that remain visible.
-            let count = (*scroll_count).min(*region_size);
+        let (first, size, count, up) = match *change {
+            Change::ScrollRegionUp {
+                first_row,
+                region_size,
+                scroll_count,
+            } => (first_row, region_size, scroll_count, true),
+            Change::ScrollRegionDown {
+                first_row,
+                region_size,
+                scroll_count,
+            } => (first_row, region_size, scroll_count, false),
+            Change::ClearScreen(_) => {
+                self.saved_line_tails.clear();
+                return;
+            }
+            Change::ClearToEndOfScreen(_) => {
+                self.saved_line_tails
+                    .truncate(self.primary_surface.cursor_position().1);
+                return;
+            }
+            Change::ClearToEndOfLine(_) => {
+                if let Some(t) = self
+                    .saved_line_tails
+                    .get_mut(self.primary_surface.cursor_position().1)
+                {
+                    *t = Default::default();
+                }
+                return;
+            }
+            _ => return,
+        };
+        let end = first.saturating_add(size).min(self.rows);
+        let count = count.min(end.saturating_sub(first));
+        if count == 0 {
+            return;
+        }
+        if up && first == 0 {
             let captured = self.capture_top_lines(count);
-            self.push_scrolled_off(captured);
+            if end == self.rows {
+                self.push_scrolled_off(captured);
+                return;
+            }
+            self.scrollback.push_lines(captured);
+        }
+        if first >= self.saved_line_tails.len() {
+            return;
+        }
+        if end > self.saved_line_tails.len() {
+            self.saved_line_tails.resize_with(end, Default::default);
+        }
+        let tails = &mut self.saved_line_tails[first..end];
+        if up {
+            tails.rotate_left(count);
+            tails[end - first - count..].fill(Default::default());
+        } else {
+            tails.rotate_right(count);
+            tails[..count].fill(Default::default());
+        }
+    }
+
+    // The caller splits at each scroll, so a printed run touches a contiguous
+    // range. Cursor movement by itself must leave hidden cells intact.
+    fn write_text_run(&mut self, text: String) {
+        if self.use_alternate
+            || self.saved_line_tails.is_empty()
+            || text == "\r"
+            || text == "\n"
+            || text == "\r\n"
+        {
+            self.surface_mut().add_change(Change::Text(text));
+            return;
+        }
+        let (x, y) = self.primary_surface.cursor_position();
+        self.primary_surface.add_change(Change::Text(text));
+        let last = self.primary_surface.cursor_position().1;
+        let first = if x >= self.cols && last > y { y + 1 } else { y };
+        let end = (last + 1).min(self.saved_line_tails.len());
+        if first < end {
+            self.saved_line_tails[first..end].fill(Default::default());
         }
     }
 
@@ -646,7 +723,7 @@ impl TerminalState {
         let (region_top, region_size) = self.scroll_region_params();
         let breaks = self.text_breaks(&text, region_top, region_size);
         if breaks.is_empty() {
-            self.surface_mut().add_change(Change::Text(text));
+            self.write_text_run(text);
             return;
         }
         // A non-empty break list means the grid has rows, so the region does too.
@@ -655,8 +732,7 @@ impl TerminalState {
         let mut prev = 0usize;
         for brk in breaks {
             if brk.at > prev {
-                self.surface_mut()
-                    .add_change(Change::Text(text[prev..brk.at].to_string()));
+                self.write_text_run(text[prev..brk.at].to_string());
             }
             match brk.kind {
                 BreakKind::SurfaceScroll => {
@@ -709,8 +785,7 @@ impl TerminalState {
             prev = brk.at + brk.skip;
         }
         if prev < text.len() {
-            self.surface_mut()
-                .add_change(Change::Text(text[prev..].to_string()));
+            self.write_text_run(text[prev..].to_string());
         }
     }
 

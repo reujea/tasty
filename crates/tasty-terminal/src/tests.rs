@@ -1073,11 +1073,9 @@ fn resize_narrow_and_shrink_in_one_call_keeps_soft_wrap_mark() {
     );
 }
 
-/// Cols narrow first and rows shrink in a later resize: the row goes to
-/// scrollback with the part shown on screen, still marked wrapped. Its saved
-/// tail is dropped with it.
+/// A soft wrap at the original width survives a later height shrink.
 #[test]
-fn resize_narrow_then_shrink_sends_screen_part_of_soft_wrapped_row() {
+fn resize_narrow_then_shrink_keeps_the_entire_soft_wrapped_row() {
     let mut terminal = test_terminal(120, 6);
     terminal.process_bytes("x".repeat(130).as_bytes());
     terminal.process_bytes(b"\r\nout1\r\nout2\r\nout3\r\n$ ");
@@ -1087,7 +1085,7 @@ fn resize_narrow_then_shrink_sends_screen_part_of_soft_wrapped_row() {
     assert_eq!(terminal.scrollback_line_wrapped(0), Some(true));
     assert_eq!(
         copy_scrollback_rows(&terminal, 0..2),
-        format!("{}\n", "x".repeat(64))
+        format!("{}\n", "x".repeat(130))
     );
 }
 
@@ -1143,7 +1141,7 @@ fn resize_shrink_does_not_join_stale_tail_to_rewritten_row() {
 }
 
 /// Restore, widen, narrow again, then shrink rows: the screen keeps the last
-/// rows and scrollback gets the restored row as shown at the narrow width.
+/// rows and scrollback gets the entire restored row.
 #[test]
 fn resize_restore_widen_narrow_then_shrink_keeps_screen_and_scrollback_order() {
     let long = distinct_ascii(80);
@@ -1169,7 +1167,52 @@ fn resize_restore_widen_narrow_then_shrink_keeps_screen_and_scrollback_order() {
                 .to_string()
         })
         .collect();
-    assert_eq!(texts, [&long[..54], "out1", "out2"]);
+    assert_eq!(texts, [long.as_str(), "out1", "out2"]);
+}
+
+#[test]
+fn resize_rotation_keeps_the_complete_hard_line() {
+    let long = distinct_ascii(80);
+    let mut t = long_first_row_then_shrink(120, &long);
+    t.resize(54, 10);
+    t.resize(120, 3);
+    assert_eq!(copy_scrollback_rows(&t, 0..2), format!("{long}\nout1\n"));
+}
+
+#[test]
+fn resize_erasing_or_rewriting_a_row_drops_its_tail() {
+    for op in ["\x1b[2Jshort", "\x1b[Kshort", "short"] {
+        let mut t = test_terminal(120, 6);
+        t.process_bytes("x".repeat(80).as_bytes());
+        t.resize(54, 6);
+        t.process_bytes(format!("\x1b[H{op}").as_bytes());
+        t.resize(120, 6);
+        let first = &screen_rows(&t)[0];
+        assert!(
+            first.starts_with("short") && first.len() <= 54,
+            "{op:?} {first}"
+        );
+    }
+}
+
+#[test]
+fn resize_partial_scroll_moves_only_the_affected_tails() {
+    let mut t = test_terminal(120, 6);
+    for c in ["a", "b", "c", "d"] {
+        t.process_bytes(format!("{}\r\n", c.repeat(80)).as_bytes());
+    }
+    t.resize(54, 6);
+    t.process_bytes(b"\x1b[2;3r\x1b[3;1H\n");
+    t.resize(120, 6);
+    assert_eq!(
+        &screen_rows(&t)[..4],
+        &[
+            "a".repeat(80),
+            "c".repeat(80),
+            String::new(),
+            "d".repeat(80)
+        ]
+    );
 }
 
 /// A screen row whose wide grapheme straddles the new right edge keeps the

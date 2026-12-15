@@ -18,6 +18,7 @@ type OwnedCell = (String, CellAttributes);
 #[derive(Clone, Debug, Default)]
 pub(crate) struct LineTail {
     pub(crate) start_col: usize,
+    pub(crate) wrapped: bool,
     pub(crate) cells: Vec<OwnedCell>,
 }
 
@@ -115,7 +116,13 @@ impl TerminalState {
         let lines = self.primary_surface.screen_lines();
         let mut blank_below = 0;
         for i in ((cursor_y + 1)..old_rows).rev() {
-            if i < lines.len() && Self::is_line_blank(&lines[i]) {
+            if i < lines.len()
+                && Self::is_line_blank(&lines[i])
+                && !self
+                    .saved_line_tails
+                    .get(i)
+                    .is_some_and(|tail| tail.cells.iter().any(|(s, a)| !is_default_padding(s, a)))
+            {
                 blank_below += 1;
             } else {
                 break;
@@ -127,7 +134,7 @@ impl TerminalState {
             let captured = self.capture_top_lines(lines_to_scroll);
             let count = captured.len();
             self.scrollback.push_lines(captured);
-            // Tails of the rows sent to scrollback are dropped with them.
+            // Captured rows already include their hidden cells.
             self.saved_line_tails
                 .drain(..count.min(self.saved_line_tails.len()));
             // These lines are owed back to a symmetric grow.
@@ -228,6 +235,7 @@ impl TerminalState {
         }
         let tail = LineTail {
             start_col: col,
+            wrapped: line.wrapped,
             cells: cells[split_at..]
                 .iter()
                 .map(|(text, attrs)| ((*text).to_string(), (*attrs).clone()))
@@ -298,8 +306,18 @@ impl TerminalState {
                 } else {
                     saved.start_col
                 });
+
+                let wrapped = if saved.cells.is_empty() {
+                    Self::line_was_soft_wrapped(line, old_cols)
+                } else {
+                    saved.wrapped
+                };
                 cells.extend(saved.cells);
-                self.saved_line_tails[i] = LineTail { start_col, cells };
+                self.saved_line_tails[i] = LineTail {
+                    start_col,
+                    cells,
+                    wrapped,
+                };
             }
         }
     }

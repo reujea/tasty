@@ -21,6 +21,8 @@
 
 ### Fixed
 
+- 터미널을 좁혔다가 높이를 줄여도 긴 줄의 뒷부분이 기록에 남는다. 지운 줄은 다시 넓혀도 되살아나지 않는다. [터미널](docs/surfaces/terminal/index.md)
+
 - 화면 배율이 바뀔 때 이전 글꼴 크기로 터미널을 한 번 더 조정하던 문제를 고쳤다. [프레임 흐름](docs/dev-guide/gpu-rendering.md#프레임-흐름)
 
 - 플러그인 입력칸에서 잘라내기 성공 시 복사 대신 잘라내기 알림이 뜬다. [클립보드](docs/features/clipboard/index.md)
