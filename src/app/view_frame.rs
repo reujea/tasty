@@ -3,8 +3,15 @@ use super::App;
 use super::frame_effect::FramePhase;
 impl App {
     pub(super) fn resize_main_surface(&mut self, id: winit::window::WindowId) {
+        let Some(font) = self
+            .engines
+            .window_read(id)
+            .map(|engine| engine.settings.appearance.effective_terminal_font())
+        else {
+            return;
+        };
         if self
-            .with_native_view(id, crate::view::MainView::resize_native_surface)
+            .with_native_view(id, |main| main.resize_native_surface(&font))
             .is_none()
         {
             return;
@@ -48,7 +55,7 @@ impl App {
                 )
                 .into();
         }
-        let rescaled = self
+        let scale_changed = self
             .view
             .views
             .get(&id)
@@ -56,10 +63,20 @@ impl App {
             .is_some_and(|main| {
                 (main.base.winit.scale_factor() as f32 - main.base.gpu.scale_factor()).abs()
                     > f32::EPSILON
-            })
-            && self
-                .with_native_view(id, |main| main.base.gpu.sync_scale_factor(&main.base.winit))
-                .unwrap_or(false);
+            });
+        let rescaled = if scale_changed {
+            let Some(font) = self
+                .engines
+                .window_read(id)
+                .map(|engine| engine.settings.appearance.effective_terminal_font())
+            else {
+                return;
+            };
+            self.with_native_view(id, |main| main.sync_terminal_scale(&font))
+                .unwrap_or(false)
+        } else {
+            false
+        };
         if self.journal.pauses_observation() || self.journal.is_halted() {
             return;
         }

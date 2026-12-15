@@ -756,8 +756,23 @@ impl MainView {
         self.base.gpu.acquire_native_surface(&self.base.winit)
     }
 
-    pub(crate) fn resize_native_surface(&mut self) {
-        let rescaled = self.base.gpu.sync_scale_factor(&self.base.winit);
+    pub(crate) fn sync_terminal_scale(&mut self, font: &crate::settings::EffectiveFont) -> bool {
+        let old_scale = self.base.gpu.scale_factor();
+        if !self.base.gpu.sync_terminal_scale(&self.base.winit, font) {
+            return false;
+        }
+        // The tab strip is measured during paint, after the PTY grid is set.
+        // Keep its last logical height until that first paint at the new DPI.
+        self.state.tab_bar_height = self
+            .state
+            .tab_bar_height
+            .to_logical(old_scale)
+            .to_physical(self.base.gpu.scale_factor());
+        true
+    }
+
+    pub(crate) fn resize_native_surface(&mut self, font: &crate::settings::EffectiveFont) {
+        let rescaled = self.sync_terminal_scale(font);
         self.state.titlebar_rect =
             titlebar_press::titlebar_rect_after_rescale(self.state.titlebar_rect, rescaled);
         let new_size = self.window_surface_size();

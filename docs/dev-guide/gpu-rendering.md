@@ -30,6 +30,8 @@ mirror 비율은 서버 구조를 바꾸지 않는 로컬 표시 override다. �
 
 ## 프레임 흐름
 
+창 배율이 바뀌면 크기 변경 이벤트와 재그리기 경로 모두 새 배율의 터미널 글꼴을 먼저 적용한다. 직전에 측정한 탭 표시줄의 논리 높이도 새 배율로 환산한다. 기본 격자와 PTY는 갱신된 셀 크기로 계산한다. 고정 크기 글꼴은 적용할 값이 같으면 다시 만들지 않는다.
+
 1. **Clear pass** — 배경색으로 클리어
 2. **Terminal pass** — 아래 4단계 accumulator 로 모든 터미널을 한 번에
 3. **egui-mesh pass** — plugin 이 자기 프로세스에서 tessellate 한 mesh 를 surface 영역에 합성 (host chrome 아래 layer). 채널 상세는 [egui-mesh-channel](egui-mesh-channel.md)

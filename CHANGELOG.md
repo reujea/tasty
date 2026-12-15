@@ -21,6 +21,8 @@
 
 ### Fixed
 
+- 화면 배율이 바뀔 때 이전 글꼴 크기로 터미널을 한 번 더 조정하던 문제를 고쳤다. [프레임 흐름](docs/dev-guide/gpu-rendering.md#프레임-흐름)
+
 - 플러그인 입력칸에서 잘라내기 성공 시 복사 대신 잘라내기 알림이 뜬다. [클립보드](docs/features/clipboard/index.md)
 
 - **Linux X11에서 원격 입력칸을 떠나도 입력기 후보창이 남던 문제를 고쳤다.** 조합 중 다른 탭으로 이동하면 이전 입력의 후보창이 닫힌다. [원격 플러그인 편집](docs/features/remote-attach/index.md#원격-플러그인-편집)

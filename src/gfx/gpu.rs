@@ -1105,8 +1105,22 @@ impl GpuState {
         self.egui_ctx.set_zoom_factor(1.0);
     }
 
-    /// Re-sync scale factor from the window and resize if it changed.
-    /// Returns true if scale factor was updated.
+    /// Refresh cells before either resize path computes the terminal grid.
+    pub(crate) fn sync_terminal_scale(
+        &mut self,
+        window: &Window,
+        font: &crate::settings::EffectiveFont,
+    ) -> bool {
+        if !self.sync_scale_factor(window) {
+            return false;
+        }
+        let request = egui_bridge::terminal_font_request(font, self.scale_factor);
+        if egui_bridge::term_font_signature(&request) != self.last_term_font_sig {
+            self.apply_terminal_font(&request);
+        }
+        true
+    }
+
     pub fn sync_scale_factor(&mut self, window: &Window) -> bool {
         let current_sf = window.scale_factor() as f32;
         if (current_sf - self.scale_factor).abs() > f32::EPSILON {

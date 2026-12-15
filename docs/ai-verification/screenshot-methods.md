@@ -30,6 +30,8 @@ GPU 창에서 검게 나온다고 알려져 있고, 이 실측은 그 조건이 
     grid 크기(cols×rows)에 캡처한다. 배경 탭·다른 workspace·비-focus 창의 surface 도 찍히며
     swapchain/present/가시 프레임/focus 를 전혀 건드리지 않는다(`pending_surface_screenshot`
     → `GpuState::capture_surface_to_png`). 소유 창은 surface_id 로 자동 해소(창별 CoreState 순회).
+    창 크기나 배율 변경 직후의 렌더링을 비교할 때는 창을 먼저 캡처한다. surface 캡처는 공유 렌더러의 투영 행렬을
+    오프스크린 크기에 맞춘 뒤 창 크기로 되돌리므로, 잘못된 초기 행렬을 바로잡아 증상을 가릴 수 있다.
     **터미널만 지원**(v1). egui 패널(explorer/markdown/image/html)·plugin·webview surface 는
     범위 밖 — 명확한 에러 반환. **거절됐다고 그 화면을 못 찍는 것이 아니다** — 위 표대로
     비-terminal surface 는 `--window` 로, webview 는 OS 화면 캡처로 찍는다.
