@@ -238,7 +238,11 @@ impl JournalApplication {
                     cwd,
                     inherit_cwd,
                 } => {
-                    if let Some(reason) = missing_markdown_file(&surface_kind, &params) {
+                    if let Some(reason) = missing_document_file(
+                        &session.runtime.surface_registry,
+                        &surface_kind,
+                        &params,
+                    ) {
                         return Err(reason);
                     }
                     let cwd = convert_cwd(
@@ -378,11 +382,22 @@ pub(super) fn check_inherit_cwd(
     }
 }
 
-/// 원격 경로의 존재는 원격이 판정한다. 로컬 `markdown.navigate` 처럼 없는 파일로는 markdown surface 를
-/// 바꾸지 않고 거절 사유를 돌려준다. 바꾸면 보던 문서가 불러오지 못한 문서로 대체된다.
-fn missing_markdown_file(surface_kind: &str, params: &serde_json::Value) -> Option<String> {
+/// 원격 파일을 여는 변환은 원격 호스트가 경로를 검사한다. 실패하면 원래 문서를 유지한다.
+fn missing_document_file(
+    registry: &crate::runtime::surface_registry::SurfaceKindRegistry,
+    surface_kind: &str,
+    params: &serde_json::Value,
+) -> Option<String> {
+    use crate::runtime::surface_registry::{PresetFieldInput, PresetFieldTarget};
     let file = params.get("file")?.as_str()?;
-    (surface_kind == "markdown" && !std::path::Path::new(file).exists()).then(|| {
+    let kind = registry.get_live(surface_kind)?;
+    let opens_file = kind.capabilities.mirror_content
+        || kind.preset_fields.iter().any(|field| {
+            field.required
+                && field.input == PresetFieldInput::FilePath
+                && matches!(&field.target,PresetFieldTarget::Params(key) if key=="file")
+        });
+    (opens_file && !std::path::Path::new(file).exists()).then(|| {
         format!(
             "{}{file}",
             tasty_ipc::stream::STRUCTURAL_REASON_PATH_NOT_FOUND_PREFIX
@@ -640,24 +655,50 @@ mod correlation_tests {
         assert_ne!(request_digest(&request), request_digest(&successor));
     }
 
-    /// 원격에 없는 파일로 바꾸는 markdown 변환만 거절한다. 있는 파일, 파일 없는 변환, 다른 kind 는 통과한다.
     #[test]
-    fn markdown_conversion_to_a_missing_remote_file_is_refused() {
+    fn remote_conversion_checks_the_live_document_declaration() {
+        use crate::runtime::surface_registry::{
+            KindSource, PresetFieldInput, PresetFieldSpec, PresetFieldTarget, SurfaceKindRegistry,
+            test_definition,
+        };
+        let registry = SurfaceKindRegistry::new();
+        let mut viewer = test_definition("third-party");
+        viewer.source = KindSource::Plugin("example.reader".into());
+        viewer.preset_fields.push(PresetFieldSpec {
+            id: "document".into(),
+            label_key: "document".into(),
+            target: PresetFieldTarget::Params("file".into()),
+            input: PresetFieldInput::FilePath,
+            required: true,
+            placeholder_key: None,
+            default: None,
+            derive_cwd: false,
+        });
+        registry.register(viewer);
+        let mut mirror = test_definition("reader");
+        mirror.capabilities.mirror_content = true;
+        registry.register(mirror);
+        registry.register(test_definition("markdown"));
         let missing = "/definitely/not/on/this/server.md";
-        let reason = missing_markdown_file("markdown", &serde_json::json!({ "file": missing }))
-            .expect("missing markdown file must be refused");
-        assert_eq!(reason, format!("path not found: {missing}"));
-        let here = env!("CARGO_MANIFEST_DIR");
+        let params = serde_json::json!({"file":missing});
+        for name in ["third-party", "reader"] {
+            assert_eq!(
+                missing_document_file(&registry, name, &params),
+                Some(format!("path not found: {missing}"))
+            );
+            assert_eq!(
+                missing_document_file(&registry, name, &serde_json::json!({"file":file!()})),
+                None
+            );
+            assert_eq!(
+                missing_document_file(&registry, name, &serde_json::json!({})),
+                None
+            );
+        }
+        assert_eq!(missing_document_file(&registry, "markdown", &params), None);
+        registry.withdraw_plugin("example.reader");
         assert_eq!(
-            missing_markdown_file("markdown", &serde_json::json!({ "file": here })),
-            None
-        );
-        assert_eq!(
-            missing_markdown_file("markdown", &serde_json::json!({})),
-            None
-        );
-        assert_eq!(
-            missing_markdown_file("image", &serde_json::json!({ "file": missing })),
+            missing_document_file(&registry, "third-party", &params),
             None
         );
     }

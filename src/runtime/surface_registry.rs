@@ -511,7 +511,7 @@ pub(crate) fn default_tab_name_for_kind(
     fallback()
 }
 
-#[cfg(all(test, feature = "gui"))]
+#[cfg(test)]
 pub(crate) use tests::dummy_def as test_definition;
 
 #[cfg(test)]
