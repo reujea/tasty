@@ -319,6 +319,8 @@ WebView surface(html·markdown)와 Tasty 가 그리는 surface(터미널·image 
 debug IPC 만으로 끝나므로 X11 이 아닌 환경에서도 같은 절차다. 절차·거절 조건은
 [debug-ipc.md](../dev-guide/debug-ipc.md) "문자 주입은 키 주입과 다른 채널이다" 가 정본이다.
 
+설정 창의 좁은 숫자 칸은 좌우 여백을 피하고 칸 중앙이나 숫자 위를 누른다. `debug windows`의 `inner_size`와 캡처 크기를 대조하고, 앱이 그린 제목 줄이 있으면 그 높이를 포함해 좌표를 정규화한다. OS 창 포커스가 없을 때는 입력 전후의 표시값으로 편집 여부를 판단한다.
+
 그 밖에 이 조합에서 지키는 것:
 
 - **기동은 절대경로로**(`/abs/worktree/target/debug/tasty`). 프로세스 소유를 나중에 가릴 때

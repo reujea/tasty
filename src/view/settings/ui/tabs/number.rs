@@ -691,6 +691,92 @@ mod tests {
         ]
     }
 
+    /// 실제 탭에서 클릭이 끝난 다음 OS 창 포커스가 없어도 편집 중인 문자는 남는다.
+    #[test]
+    fn real_settings_rows_keep_text_focus_across_injected_frames() {
+        use super::super::{draw_general_tab, draw_terminal_tab};
+        use crate::adapters::ui::popup::window_input_test_support::click_widget_at;
+        use egui::{Event, RawInput, Rect, Shape};
+        for (field, text) in [
+            ("general", "50"),
+            ("terminal", "10000"),
+            ("startup", "echo"),
+        ] {
+            let (ctx, _) = setup();
+            let mut settings = crate::settings::Settings::default();
+            settings.general.wheel_line_scroll = 50.0;
+            settings.general.scrollback_lines = 10000;
+            settings.general.startup_command = "echo".into();
+            let mut frame = |events, focused| {
+                ctx.run(
+                    RawInput {
+                        events,
+                        focused,
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(840.0, 640.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            egui::ScrollArea::vertical().show(ui, |ui| {
+                                if field == "general" {
+                                    draw_general_tab(ui, &mut settings, &[]);
+                                } else {
+                                    draw_terminal_tab(ui, &mut settings);
+                                }
+                            });
+                        });
+                    },
+                )
+            };
+            drop(frame(vec![], true));
+            let out = frame(vec![], true);
+            // ScrollArea도 포커스를 받는다. 글자와 겹치는 가장 작은 클릭 영역이 입력 칸이다.
+            let point = out
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text() == text => {
+                        Some(Rect::from_min_size(t.pos, t.galley.size()).center())
+                    }
+                    _ => None,
+                })
+                .expect("initial field value");
+            let id = click_widget_at(&ctx, point).expect("text edit");
+            let pos = ctx.viewport(|v| v.prev_pass.widgets.get(id).unwrap().rect.center());
+            let [press, release] = click(pos);
+            for (step, events) in [
+                ("press", press),
+                ("release", release),
+                ("idle", vec![]),
+                ("text", vec![Event::Text("9".into())]),
+                ("blur", vec![]),
+                ("blur_again", vec![]),
+                ("return", vec![]),
+            ] {
+                let out = frame(events, !step.starts_with("blur"));
+                let focus = ctx.memory(|m| m.focused());
+                let edited = out.shapes.iter().find_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text().replace('9', "") == text => {
+                        Some(t.galley.text())
+                    }
+                    _ => None,
+                });
+                assert_eq!(
+                    focus,
+                    Some(id),
+                    "{field} {step} pos={pos:?} discard={:?} value={edited:?}",
+                    out.platform_output.request_discard_reasons
+                );
+                if matches!(step, "blur" | "blur_again" | "return") {
+                    assert!(edited.is_some_and(|value| value.contains('9')), "{field}");
+                }
+            }
+        }
+    }
+
     fn setup() -> (egui::Context, Theme) {
         let th = crate::theme::theme().clone();
         let ctx = egui::Context::default();
