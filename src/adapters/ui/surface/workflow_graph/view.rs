@@ -32,6 +32,7 @@ pub struct WorkflowPollRequest {
     pub surface_id: SurfaceId,
     /// 관찰 대상 workspace — 모델이 명시하지 않으면 소속 workspace.
     pub workspace_id: u32,
+    explicit_workspace: bool,
     pub workflow_id: Option<String>,
 }
 
@@ -43,6 +44,7 @@ impl WorkflowPollRequest {
         Self {
             surface_id: panel.id,
             workspace_id: panel.workspace_id.unwrap_or(containing_workspace),
+            explicit_workspace: panel.workspace_id.is_some(),
             workflow_id: panel.workflow_id.clone(),
         }
     }
@@ -234,10 +236,24 @@ impl WorkflowGraphViewStore {
                     .find_surface_by_id(req.surface_id)
                     .and_then(|surface| surface.activation_generation),
             );
+            let mut workspace_id = req.workspace_id;
+            if req.explicit_workspace
+                && let Some(origin) = engine.mirror_workspace_of(req.surface_id)
+            {
+                let Some(mapped) = engine.graph_mirror_target(origin, req.workspace_id) else {
+                    view.source = WorkflowGraphSource {
+                        error: Some(crate::i18n::t("child_graph.gap.disconnected_note").to_owned()),
+                        last_poll: Some(Instant::now()),
+                        ..Default::default()
+                    };
+                    continue;
+                };
+                workspace_id = mapped;
+            }
             view.source.poll_if_stale(
                 engine,
                 WorkflowSourceTarget {
-                    workspace_id: req.workspace_id,
+                    workspace_id,
                     workflow_id: req.workflow_id.as_deref(),
                 },
             );
@@ -389,6 +405,7 @@ mod tests {
         WorkflowPollRequest {
             surface_id,
             workspace_id: 1,
+            explicit_workspace: false,
             workflow_id: None,
         }
     }

@@ -1009,7 +1009,7 @@ fn a_workflow_graph_placeholder_restores_its_target_and_the_old_names_do_not() {
     let surfaces = vec![
         serde_json::json!({
             "remote_id": 20, "role": "placeholder", "kind": "workflow_graph",
-            "graph": {"kind": "workflow_graph", "workflow_id": "m:build", "direction": "td"},
+            "graph": {"kind": "workflow_graph", "workflow_id": "m:build", "workspace_id": 77, "direction": "td"},
         }),
         serde_json::json!({
             "remote_id": 21, "role": "placeholder", "kind": "dag_graph",
@@ -1025,6 +1025,7 @@ fn a_workflow_graph_placeholder_restores_its_target_and_the_old_names_do_not() {
         .downcast_ref::<crate::model::WorkflowGraphSurface>()
         .expect("a workflow graph surface");
     assert_eq!(restored.workflow_id.as_deref(), Some("m:build"));
+    assert_eq!(restored.workspace_id, Some(77));
     assert_eq!(restored.direction, crate::model::WorkflowDirection::TopDown);
     let old = engine.surface_object(mapping.remote_to_local[&21]).unwrap();
     assert_ne!(old.kind(), "workflow_graph");

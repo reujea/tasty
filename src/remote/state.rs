@@ -131,6 +131,9 @@ pub(crate) struct RemoteState {
     /// mirror workspace(로컬 ID)마다 붙은 원격 Tasty. App 이 연결 상태에서 맞춘다.
     #[cfg(feature = "gui")]
     pub(crate) explorer_hosts: std::collections::HashMap<u32, ExplorerRemoteHost>,
+    /// 로컬 mirror ID → 서버 workspace ID. 표시 이름과 서버 ID를 분리한다.
+    #[cfg(feature = "gui")]
+    pub(crate) mirror_workspace_ids: std::collections::HashMap<u32, u32>,
     /// mirror workspace(로컬 ID)마다 원격 위치 표시 값. App 이 연결 상태에서 맞춘다.
     #[cfg(feature = "gui")]
     pub(crate) mirror_locations: std::collections::HashMap<u32, MirrorLocation>,
@@ -225,6 +228,8 @@ impl RemoteState {
             explorer_writable: std::collections::HashSet::new(),
             #[cfg(feature = "gui")]
             explorer_hosts: std::collections::HashMap::new(),
+            #[cfg(feature = "gui")]
+            mirror_workspace_ids: Default::default(),
             #[cfg(feature = "gui")]
             mirror_locations: std::collections::HashMap::new(),
             #[cfg(feature = "gui")]

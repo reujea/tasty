@@ -28,6 +28,12 @@ impl App {
     /// 각 engine에 자기가 가진 mirror workspace의 위치 값만 넣는다.
     pub(crate) fn sync_mirror_locations(&mut self) {
         let all = locations_of(&self.remote.sessions);
+        let server_ids: HashMap<u32, u32> = self
+            .remote
+            .sessions
+            .iter()
+            .map(|s| (s.state.local_workspace, s.state.remote_workspace))
+            .collect();
         let mine = |core: &crate::core::CoreState| -> HashMap<u32, MirrorLocation> {
             all.iter()
                 .filter(|(ws, _)| core.find_workspace_index_for_id(**ws).is_some())
@@ -37,13 +43,18 @@ impl App {
         use crate::view::ui::View as _;
         for (_, main, engine) in self.engines_mut().window_pairs() {
             let next = mine(engine.core);
-            if engine.remote.mirror_locations != next {
+            let ids = next.keys().map(|id| (*id, server_ids[id])).collect();
+            if engine.remote.mirror_locations != next || engine.remote.mirror_workspace_ids != ids {
+                engine.remote.mirror_workspace_ids = ids;
                 engine.remote.mirror_locations = next;
                 main.mark_dirty();
             }
         }
         for (_, engine) in self.engines_mut().parked_sessions() {
-            engine.remote.mirror_locations = mine(engine.core);
+            let next = mine(engine.core);
+            engine.remote.mirror_workspace_ids =
+                next.keys().map(|id| (*id, server_ids[id])).collect();
+            engine.remote.mirror_locations = next;
         }
     }
 }
