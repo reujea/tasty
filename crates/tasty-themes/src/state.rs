@@ -51,6 +51,7 @@ pub fn install_global<C: ThemeApplyContext + ?Sized>(ctx: &C) {
 /// 런타임 설정을 반영해 전역 테마를 설치한다.
 pub fn install_global_with_runtime<C: ThemeApplyContext + ?Sized>(ctx: &C, rt: ThemeRuntime) {
     let mut t = resolve_with_runtime(ctx, rt);
+    crate::plugin_defaults::record_overrides(&ctx.theme_overrides().surface_themes);
     crate::plugin_defaults::apply_plugin_defaults_to(&mut t);
     set_theme(t);
 }
@@ -73,9 +74,7 @@ fn apply_inner<C: ThemeApplyContext + ?Sized>(
 ) -> String {
     if let Some(entry) = entries.iter().find(|e| e.id == id) {
         let (partial, is_light) = entry.file.to_partial();
-        let user_kinds: std::collections::HashSet<String> =
-            entry.file.surfaces.keys().cloned().collect();
-        crate::plugin_defaults::record_user_defined_surface_kinds(user_kinds);
+        crate::plugin_defaults::record_user_fields(entry.file.surfaces.clone());
         ctx.theme_base_mut().apply_partial(&partial);
         if let Some(l) = is_light {
             ctx.set_theme_is_light(l);
@@ -87,9 +86,7 @@ fn apply_inner<C: ThemeApplyContext + ?Sized>(
         // Runtime fallback is pure: preserve the file and use embedded colors immediately.
         let const_file = ThemeFile::parse(crate::MOCHA_TOML_TEXT)
             .expect("embedded mocha.toml must be valid TOML");
-        let user_kinds: std::collections::HashSet<String> =
-            const_file.surfaces.keys().cloned().collect();
-        crate::plugin_defaults::record_user_defined_surface_kinds(user_kinds);
+        crate::plugin_defaults::record_user_fields(const_file.surfaces.clone());
         let (partial, is_light) = const_file.to_partial();
         // 현재 기본 색을 내장 전체 색상으로 먼저 초기화한다.
         *ctx.theme_base_mut() = mocha_fallback_colors();

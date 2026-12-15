@@ -95,6 +95,7 @@ pub(crate) fn pump_plugins(app: &mut App, state: &mut RequestContext, engine: &m
         let hello_pairs = mgr.pump(std::time::Instant::now());
         // headless에는 다시 그릴 창이 없다. 기록을 비워 쌓이지 않게 한다.
         drop(mgr.take_fresh_frame_surfaces());
+        drop(mgr.take_fresh_frame_popups());
         // popup·banner도 창이 없어 다시 그릴 곳이 없다. 버려서 쌓이지 않게 한다.
         drop(mgr.take_invalidated_popups());
         drop(mgr.take_invalidated_banners());
@@ -376,9 +377,6 @@ fn register_surface_kinds(
             .cloned()
         {
             for decl in &pkg.manifest.surface_kinds {
-                if let Some(default) = &decl.default_colors {
-                    tasty_themes::add_plugin_surface_default(&decl.kind, default.clone());
-                }
                 register_one_surface_kind(registry, plugin_id, &pkg.manifest, decl, &host_cmd_tx);
             }
         }

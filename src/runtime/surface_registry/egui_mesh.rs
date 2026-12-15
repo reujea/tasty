@@ -65,11 +65,17 @@ pub fn register_egui_mesh_kind(
         return false;
     }
     if let Some(existing) = registry.get_live(&decl.kind) {
-        return accept_existing_registration(&existing, plugin_id, decl);
+        if !accept_existing_registration(&existing, plugin_id, decl) {
+            return false;
+        }
+    } else {
+        let kind_static = build_and_register_egui_mesh_kind_def(registry, plugin_id, decl);
+        log_egui_mesh_kind_registered(kind_static, plugin_id);
     }
-
-    let kind_static = build_and_register_egui_mesh_kind_def(registry, plugin_id, decl);
-    log_egui_mesh_kind_registered(kind_static, plugin_id);
+    tasty_themes::add_plugin_surface_default(
+        &decl.kind,
+        decl.default_colors.clone().unwrap_or_default(),
+    );
     true
 }
 
@@ -415,6 +421,34 @@ mod tests {
         assert!(def.egui_copy);
         assert!(!def.egui_paste);
         assert!(!def.consumes_egui_input);
+    }
+
+    #[test]
+    fn only_an_accepted_declaration_replaces_the_surface_palette() {
+        let reg = SurfaceKindRegistry::new();
+        let id = "com.example.palette";
+        let kind = "test_palette";
+        let mut first = decl(kind);
+        let fields = serde_json::from_value(json!({"focused_bg":"#123456"})).unwrap();
+        first.default_colors = Some(fields);
+        assert!(register_egui_mesh_kind(&reg, id, &first, HOST_API_VERSION));
+        let mut expected = tasty_themes::mocha_fallback();
+        tasty_themes::apply_plugin_defaults_to(&mut expected);
+        let initial = expected.surface(kind).clone();
+        let empty = decl(kind);
+        assert!(!register_egui_mesh_kind(
+            &reg,
+            "com.example.other",
+            &empty,
+            HOST_API_VERSION
+        ));
+        assert!(!register_egui_mesh_kind(&reg, id, &empty, "0.0.0"));
+        tasty_themes::apply_plugin_defaults_to(&mut expected);
+        assert_eq!(expected.surface(kind), &initial);
+        assert!(register_egui_mesh_kind(&reg, id, &empty, HOST_API_VERSION));
+        tasty_themes::apply_plugin_defaults_to(&mut expected);
+        assert_ne!(expected.surface(kind), &initial);
+        assert_eq!(expected.surface(kind), expected.surface("missing_palette"));
     }
 
     #[test]

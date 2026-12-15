@@ -178,6 +178,10 @@ pub fn register_remote_kind(
         capabilities,
     });
 
+    tasty_themes::add_plugin_surface_default(
+        &decl.kind,
+        decl.default_colors.clone().unwrap_or_default(),
+    );
     tracing::info!(
         "registered remote surface kind '{}' from plugin '{}'",
         kind_static,
