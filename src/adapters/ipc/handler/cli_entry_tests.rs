@@ -300,3 +300,28 @@ fn hook_handler_edit_cli_entry_points_reach_their_handlers() {
     assert_eq!(result["id"], absent, "id 키가 안 읽혔다");
     assert_eq!(result["existed"], false);
 }
+
+#[test]
+fn plugin_clipboard_write_reaches_the_shared_port() {
+    use crate::ports::clipboard::ClipboardSystem;
+    let port = std::sync::Arc::new(crate::adapters::test::mock_clipboard::MockClipboard::default());
+    let mut core = test_core_builder()
+        .with_clipboard(port.clone())
+        .build()
+        .unwrap();
+    let (mut state, mut session) = crate::state::tests::test_state();
+    let mut engine = session.borrow_mut();
+    let caller = CallerContext::Plugin {
+        plugin_id: "com.example.clip".into(),
+    };
+    let request = serde_json::from_value(json!({"jsonrpc":"2.0","id":22,"method":"clipboard.set_text","params":{"text":"test text"}})).unwrap();
+    let reply = super::handle_with_caller(&mut core, &mut state, &mut engine, &request, &caller);
+    assert_eq!(reply.result, Some(json!({"ok":true})), "{:?}", reply.error);
+    assert_eq!(port.read_text().unwrap(), "test text");
+    let mut oversized = request;
+    oversized.id = Some(json!(23));
+    oversized.params = json!({"text":"x".repeat(tasty_ipc::protocol::MAX_REQUEST_LINE_BYTES+1)});
+    let denied = super::handle_with_caller(&mut core, &mut state, &mut engine, &oversized, &caller);
+    assert_eq!(denied.error.unwrap().code, -32602);
+    assert_eq!(port.read_text().unwrap(), "test text");
+}

@@ -17,6 +17,10 @@ pub(crate) fn clipboard_set_text(
     let Some(text) = params.get("text").and_then(|v| v.as_str()) else {
         return JsonRpcResponse::error(rpc_id, -32602, "Missing 'text' parameter (string)");
     };
+    // 플러그인 호출에는 외부 IPC의 한 줄 제한이 없으므로 같은 바이트 예산을 적용한다.
+    if text.len() > tasty_ipc::protocol::MAX_REQUEST_LINE_BYTES {
+        return JsonRpcResponse::error(rpc_id, -32602, "Clipboard text exceeds the IPC byte limit");
+    }
     match core.clipboard_arc().write_text(text) {
         Ok(()) => JsonRpcResponse::success(rpc_id, serde_json::json!({"ok": true})),
         Err(e) => JsonRpcResponse::error(rpc_id, -32000, format!("Failed to write clipboard: {e}")),

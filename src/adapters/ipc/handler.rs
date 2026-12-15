@@ -613,6 +613,7 @@ fn route_engine_handler(
         return Some(resp);
     }
     Some(match request.method.as_str() {
+        "clipboard.set_text" => crate::app::services::clipboard_set_text(core, id, &request.params),
         "system.info" => handle_system_info(window, &engine.read(), id),
         "system.pressure" => pressure::handle_system_pressure(&*core, &engine.as_ref(), id),
         "workspace.list" => workspace::handle_workspace_list(window, &engine.as_ref(), id),

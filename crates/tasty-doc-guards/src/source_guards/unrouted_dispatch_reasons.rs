@@ -35,6 +35,11 @@ use Why::*;
 
 const ROSTER: &[(&str, Why, &str)] = &[
     (
+        "clipboard.set_text",
+        NotWindowOwned,
+        "플러그인과 CLI 모두 AppServices의 공용 클립보드에 쓴다.",
+    ),
+    (
         "surface.file.open",
         RoutedOutsideRequestTarget,
         "journal create_spec가 surface_id를 읽어 conversion 대상을 고정한다. handler의 journal-only 거절 경로에는 키 읽기가 없다.",
