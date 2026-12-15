@@ -489,6 +489,38 @@ fn run_dynamic_client_polling(
     }
 }
 
+/// The caller holds the plugin file writer lock after local OS approval.
+#[cfg(windows)]
+pub fn release_plugin_files(ids: &[String]) -> Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let port = crate::port_file::read_port(None)?;
+    let mut conn = IpcConnection::new(connect_ipc_from(port, None)?)?;
+    let request = crate::request::rpc_request(
+        "plugin.rescan",
+        serde_json::json!({"ids":ids,"retire_for_write":true}),
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let Some(reply) = conn.send_reading_within(&request, remaining)? else {
+            break;
+        };
+        let waiting = reply["restarting"]
+            .as_object()
+            .ok_or_else(|| anyhow::anyhow!("missing file retirement status"))?;
+        if waiting.is_empty() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    anyhow::bail!("plugin files are still in use")
+}
+
 /// Report only replacements scheduled by the host. A file write alone is not a restart.
 pub fn rescan_headless_plugins(
     ids: &[String],

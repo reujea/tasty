@@ -108,13 +108,25 @@ fn upgrade(home: &Path, force: bool, restore: &[String], all: bool, restart: boo
     let mut failed = false;
     {
         let _guard = install_approval::file_lock(home, true)?;
+        #[cfg(windows)]
+        {
+            let targets: Vec<_> = plan
+                .entries
+                .iter()
+                .filter_map(|entry| match entry {
+                    Entry::Write(write) => Some(write.id.clone()),
+                    Entry::Done(_) => None,
+                })
+                .collect();
+            tasty_cli::run::release_plugin_files(&targets)?;
+        }
         for entry in plan.entries {
             let item = match entry {
                 Entry::Done(item) => item,
                 Entry::Write(write) => {
                     let done = file_upgrade::execute(write, config);
                     config = done.config;
-                    if done.changed || done.uncertain {
+                    if cfg!(windows) || done.changed || done.uncertain {
                         ids.push(done.item.id.clone());
                     }
                     done.item
@@ -266,6 +278,8 @@ fn remove(
         PackageFiles::capture(&dir)? == files,
         "plugin changed during removal"
     );
+    #[cfg(windows)]
+    tasty_cli::run::release_plugin_files(&[id.to_owned()])?;
     let before = PluginsConfig::load();
     let mut after = before.clone();
     after.enable(id);
@@ -293,6 +307,9 @@ struct Rescan {
     ids: Vec<String>,
     #[serde(default)]
     restart_running: bool,
+    #[cfg(windows)]
+    #[serde(default)]
+    retire_for_write: bool,
 }
 
 pub(super) fn rescan(
@@ -306,6 +323,8 @@ pub(super) fn rescan(
     let Rescan {
         ids,
         restart_running,
+        #[cfg(windows)]
+        retire_for_write,
     } = serde_json::from_value(params.clone())?;
     ensure!(
         ids.len() <= 256 && ids.iter().all(|id| valid_id(id)),
@@ -317,11 +336,36 @@ pub(super) fn rescan(
         return Ok(restarting);
     }
     let root = tasty_host_plugin::plugin_root().context("plugin directory unavailable")?;
-    let _guard = install_approval::file_lock(root.parent().context("missing home")?, false)?;
+    let home = root.parent().context("missing home")?;
+    #[cfg(windows)]
+    if retire_for_write {
+        ensure!(!restart_running, "cannot restart before file commit");
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .open(home.join("plugin-files.lock"))?;
+        ensure!(
+            matches!(
+                file.try_lock_shared(),
+                Err(std::fs::TryLockError::WouldBlock)
+            ),
+            "no plugin write in progress"
+        );
+        for id in ids {
+            if !manager.prepare_terminal_write(&id) {
+                restarting.insert(id, 0);
+            }
+        }
+        return Ok(restarting);
+    }
+    let _guard = install_approval::file_lock(home, false)?;
     manager.config = PluginsConfig::load();
     manager.refresh_packages();
-    let home = root.parent().context("missing home")?;
     for id in &ids {
+        #[cfg(windows)]
+        if let Some(previous) = manager.finish_terminal_write(id, restart_running) {
+            restarting.insert(id.clone(), previous);
+            continue;
+        }
         if manager.running_installation_changed(home, id) {
             let previous = manager.start_status(id).map_or(0, |s| s.generation);
             if manager.retire_replaced_installation(id, restart_running) {

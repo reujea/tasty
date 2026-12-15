@@ -208,6 +208,8 @@ impl PluginManager {
             plugin_reaper,
             shutdown_batch: None,
             retiring: HashMap::new(),
+            #[cfg(any(windows, test))]
+            terminal_swaps: HashMap::new(),
             reaped_generations: Vec::new(),
             mesh_publications: Default::default(),
             closing_surfaces: Default::default(),
@@ -302,6 +304,37 @@ impl PluginManager {
             restart: retry.is_some() || retirement_restart,
             retry,
         }
+    }
+
+    /// Windows locks executable images and working directories until the child exits.
+    /// Poll from separate requests so the host loop can keep servicing shutdown.
+    #[cfg(any(windows, test))]
+    pub fn prepare_terminal_write(&mut self, id: &str) -> bool {
+        if self.is_running(id) {
+            let generation = self.start_status(id).map_or(0, |s| s.generation);
+            if self.begin_file_swap(id, true).swapping {
+                self.terminal_swaps.insert(id.to_owned(), generation);
+            }
+        }
+        self.poll_file_retirement(id)
+    }
+
+    /// Recheck discovery and user intent before starting a previously live generation.
+    #[cfg(any(windows, test))]
+    pub fn finish_terminal_write(&mut self, id: &str, restart: bool) -> Option<u64> {
+        let generation = self.terminal_swaps.remove(id)?;
+        if !restart
+            || self.is_running(id)
+            || self.config.is_disabled(id)
+            || !self.packages.iter().any(|p| p.manifest.id == id)
+            || self
+                .start_status(id)
+                .is_some_and(|s| s.generation != generation)
+        {
+            return None;
+        }
+        self.start_one_enabled(id);
+        Some(generation)
     }
 
     /// A terminal commit has already replaced the files. Restart only a previously live,

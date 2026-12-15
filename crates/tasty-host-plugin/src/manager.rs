@@ -512,6 +512,8 @@ pub struct PluginManager {
     /// 무응답 재시작 · disable 로 내려가는 중인 plugin. 회수 대기는 스레드가 하고
     /// 메인 스레드는 [`PluginTick::Retire`] 에서 끝난 것만 거둔다(`manager::retire`).
     pub(super) retiring: HashMap<String, retire::Retiring>,
+    #[cfg(any(windows, test))]
+    terminal_swaps: HashMap<String, u64>,
     /// 회수를 마친 프로세스의 응답 바인딩. 그 프로세스가 만든 surface 를 나중에 닫을 때
     /// 소멸 증거로 쓴다. 프로세스 교체 한 번에 한 항목씩만 늘어난다.
     pub(super) reaped_generations: Vec<std::sync::Weak<()>>,

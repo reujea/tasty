@@ -279,3 +279,21 @@ fn wait_retired_blocks_until_the_child_is_gone() {
     );
     assert_eq!(mgr.retiring_count(), 0);
 }
+
+#[test]
+fn terminal_writes_wait_for_exit_and_consume_the_restart_intent_once() {
+    let home = HomeEnvGuard::tasty_home();
+    let mut mgr = installed(&home);
+    assert!(mgr.prepare_terminal_write(ID));
+    assert_eq!(mgr.finish_terminal_write(ID, true), None);
+    mgr.processes
+        .insert(ID.into(), PluginProcess::stub_with_child(ID, slow_child()));
+    assert!(!mgr.prepare_terminal_write(ID));
+    assert!(!mgr.is_running(ID));
+    pump_until_retired(&mut mgr);
+    assert!(mgr.prepare_terminal_write(ID));
+    assert!(mgr.terminal_swaps.contains_key(ID));
+    assert_eq!(mgr.finish_terminal_write(ID, false), None);
+    assert_eq!(mgr.finish_terminal_write(ID, true), None);
+    assert!(!mgr.is_running(ID));
+}
