@@ -268,7 +268,8 @@ mirror 가 서버의 이름을 아직 받지 못했거나 이름을 보내지 �
 
 | 타입 | 역할 |
 |---|---|
-| `BannerDef` | 고유 ID, TTL 여부, 콘텐츠 그리기 함수의 정적 정의. `defs::all_defs()`·`defs::find(&str)`로 조회 |
+| `BannerDecl` | 호스트 배너 3종과 플러그인이 함께 쓰는 범위 종류·TTL·크기 힌트다. 열 때 선언 값으로 초기화한 뒤 인스턴스마다 남은 시간을 관리한다. |
+| `BannerDef` | 호스트의 정적 콘텐츠 두 종류에 쓰는 고유 ID, `BannerDecl`, 그리기 함수다. `defs::all_defs()`·`defs::find(&str)`로 조회 |
 | `BannerState` | id·scope·ttl_ms·remaining_ms·content를 담는 인스턴스. `persistent`·`with_ttl`·`plugin_mesh`로 생성 |
 | `BannerContentSource` | Host의 `content_fn`과 PluginMesh의 egui-mesh 콘텐츠 구분 |
 | `BannerKey` | `Host(id)`·`Plugin(instance_id)`로 정적 배너와 동적 plugin 배너를 같은 큐에서 구분 |

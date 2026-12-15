@@ -291,7 +291,8 @@ pub(super) fn handle_debug_banner_list(
         .map(|def| {
             json!({
                 "id": def.id,
-                "ttl_seconds": def.ttl_seconds,
+                "ttl_seconds": def.decl.ttl_seconds,
+                "scope_kind":def.decl.scope_kind,
             })
         })
         .collect();

@@ -518,6 +518,13 @@ fn markdown_role_waits_for_the_plugin_kind_and_reifies_as_a_mirror_document() {
     assert_eq!(restored[0]["remote"]["file"], "/remote/docs/README.md");
     assert_eq!(restored[0]["display_name"], "README.md");
     assert!(restored[0].get("file").is_none());
+    use crate::app::dispatch::plugin_banner::assert_mirror_banner_owner;
+    assert_mirror_banner_owner(&engine.as_ref(), local, MARKDOWN_PLUGIN_ID);
+    engine
+        .runtime
+        .surface_registry
+        .withdraw_plugin(MARKDOWN_PLUGIN_ID);
+    assert_mirror_banner_owner(&engine.as_ref(), local, MARKDOWN_PLUGIN_ID);
 }
 
 fn terminal_dims(engine: &mut EngineMut<'_>, local: u32) -> (usize, usize) {

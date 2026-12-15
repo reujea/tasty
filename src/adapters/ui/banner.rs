@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
+use tasty_plugin_protocol::{BannerDecl, BannerScopeKind};
 
 use tasty_ui_widgets::{
     AttachSizeSyncBannerClicks, AttachSizeSyncBannerView, ControlSize, IconButton,
@@ -34,7 +35,7 @@ pub struct BannerDef {
     /// 이 규칙의 예외는 해당 정의 위치의 주석에 이유와 함께 개발자의 명확한 지시가 있었다는
     /// 사실과 지시 날짜를 적는다(`docs/principles/feedback-and-recovery.md`의 배너 절).
     /// 정의로 배너를 열 때는 `BannerState::from_def`를 써서 이 값을 그대로 따른다.
-    pub ttl_seconds: Option<u32>,
+    pub decl: BannerDecl,
     /// 셸 내부 콘텐츠 draw 함수.
     pub content_fn: BannerContentFn,
 }
@@ -106,9 +107,13 @@ impl BannerState {
 
     /// 정의의 TTL을 따라 `with_ttl` 또는 `persistent`로 만든다.
     pub fn from_def(def: &BannerDef, scope: BannerScope) -> Self {
-        match def.ttl_seconds {
-            Some(seconds) => Self::with_ttl(def.id, scope, seconds),
-            None => Self::persistent(def.id, scope),
+        Self::from_decl(def.id, scope, def.decl)
+    }
+
+    fn from_decl(id: BannerId, scope: BannerScope, decl: BannerDecl) -> Self {
+        match decl.ttl_seconds {
+            Some(seconds) => Self::with_ttl(id, scope, seconds.get()),
+            None => Self::persistent(id, scope),
         }
     }
 
@@ -138,7 +143,7 @@ impl BannerState {
                 names,
                 retrying,
             },
-            ..Self::persistent(defs::BANNER_ATTACH_SIZE_SYNC, scope)
+            ..Self::from_decl(defs::BANNER_ATTACH_SIZE_SYNC, scope, defs::ATTACH_SIZE_SYNC)
         }
     }
 
@@ -148,22 +153,21 @@ impl BannerState {
         plugin_id: String,
         banner_id: String,
         instance_id: u64,
-        ttl_seconds: Option<u32>,
-        height: f32,
+        decl: BannerDecl,
     ) -> Self {
-        let ttl_ms = ttl_seconds.map(|s| s as f32 * 1000.0);
+        const DEFAULT_HEIGHT: tasty_type_geometry::length::LogicalPx =
+            tasty_type_geometry::length::LogicalPx(64.0);
         Self {
-            id: "",
-            scope,
-            ttl_ms,
-            remaining_ms: ttl_ms.unwrap_or(0.0),
             content: BannerContentSource::PluginMesh {
                 plugin_id,
                 banner_id,
                 instance_id,
-                height,
+                height: decl
+                    .size_hint
+                    .map(|s| s.height.get() as f32)
+                    .unwrap_or(DEFAULT_HEIGHT.value()),
             },
-            origin_generation: None,
+            ..Self::from_decl("", scope, decl)
         }
     }
 
@@ -934,7 +938,7 @@ fn ui_at(parent: &mut egui::Ui, rect: egui::Rect) -> egui::Ui {
 }
 
 pub mod defs {
-    use super::{BannerDef, BannerId};
+    use super::{BannerDecl, BannerDef, BannerId, BannerScopeKind};
     use crate::adapters::ui::icons;
     use crate::i18n::t;
     use crate::theme::Theme;
@@ -985,6 +989,20 @@ pub mod defs {
     /// mirror 터미널 크기 동기화가 자동 재시도 뒤에도 실패했을 때 그 워크스페이스에 표시한다.
     /// 내용은 `BannerContentSource::AttachSizeSync`가 그리므로 정적 정의 목록에는 없다.
     pub const BANNER_ATTACH_SIZE_SYNC: BannerId = "attach-size-sync";
+    pub const ATTACH_SIZE_SYNC: BannerDecl = BannerDecl {
+        scope_kind: BannerScopeKind::Workspace,
+        ttl_seconds: None,
+        size_hint: None,
+    };
+    pub const MOUSE_CAPTURE: BannerDef = BannerDef {
+        id: BANNER_MOUSE_CAPTURE,
+        decl: BannerDecl {
+            scope_kind: BannerScopeKind::Surface,
+            ttl_seconds: None,
+            size_hint: None,
+        },
+        content_fn: content_mouse_capture,
+    };
 
     /// 출력이 있는데도 PromptBoundary를 받지 못하면 안내한다. 자동으로 설치하거나 수정하지 않는다.
     pub const BANNER_SHELL_INTEGRATION_MISSING: BannerId = "shell-integration-missing";
@@ -996,7 +1014,11 @@ pub mod defs {
     /// 셸 통합 안내 정의. 제품 경로는 `BannerState::from_def`로 이 정의를 연다.
     pub const SHELL_INTEGRATION_MISSING: BannerDef = BannerDef {
         id: BANNER_SHELL_INTEGRATION_MISSING,
-        ttl_seconds: Some(SHELL_INTEGRATION_MISSING_TTL_SECONDS),
+        decl: BannerDecl {
+            scope_kind: BannerScopeKind::Surface,
+            ttl_seconds: std::num::NonZeroU32::new(SHELL_INTEGRATION_MISSING_TTL_SECONDS),
+            size_hint: None,
+        },
         content_fn: content_shell_integration_missing,
     };
 
@@ -1034,14 +1056,7 @@ pub mod defs {
         &DEFS
     }
 
-    static DEFS: [BannerDef; 2] = [
-        BannerDef {
-            id: BANNER_MOUSE_CAPTURE,
-            ttl_seconds: None,
-            content_fn: content_mouse_capture,
-        },
-        SHELL_INTEGRATION_MISSING,
-    ];
+    static DEFS: [BannerDef; 2] = [MOUSE_CAPTURE, SHELL_INTEGRATION_MISSING];
 
     pub fn find(id: &str) -> Option<&'static BannerDef> {
         DEFS.iter().find(|d| d.id == id)
@@ -1223,7 +1238,9 @@ mod tests {
             defs::SHELL_INTEGRATION_MISSING_TTL_SECONDS,
         ));
         assert_eq!(
-            defs::find(defs::BANNER_SHELL_INTEGRATION_MISSING).and_then(|d| d.ttl_seconds),
+            defs::find(defs::BANNER_SHELL_INTEGRATION_MISSING)
+                .and_then(|d| d.decl.ttl_seconds)
+                .map(std::num::NonZeroU32::get),
             Some(10)
         );
         mgr.advance(9_900.0, |_, _| false);
@@ -1366,9 +1383,30 @@ mod tests {
             "com.example.p".to_string(),
             "notice".into(),
             instance_id,
-            ttl,
-            64.0,
+            BannerDecl {
+                scope_kind: BannerScopeKind::Surface,
+                ttl_seconds: ttl.and_then(std::num::NonZeroU32::new),
+                size_hint: None,
+            },
         )
+    }
+
+    #[test]
+    fn host_and_plugin_use_the_same_declared_lifetime() {
+        let scope = BannerScope::Surface(42);
+        let def = defs::SHELL_INTEGRATION_MISSING;
+        let host = BannerState::from_def(&def, scope.clone());
+        let mesh = BannerState::plugin_mesh(scope, "plugin".into(), "notice".into(), 1, def.decl);
+        assert_eq!(host.remaining_seconds(), Some(10));
+        assert_eq!(mesh.remaining_seconds(), host.remaining_seconds());
+        assert_eq!(
+            defs::ATTACH_SIZE_SYNC.scope_kind,
+            BannerScopeKind::Workspace
+        );
+        assert_eq!(
+            defs::MOUSE_CAPTURE.decl.scope_kind,
+            BannerScopeKind::Surface
+        );
     }
 
     #[test]

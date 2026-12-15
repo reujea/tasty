@@ -205,8 +205,8 @@ impl App {
         {
             state.banners.push_from(
                 (&intent.origin).into(),
-                crate::adapters::ui::BannerState::persistent(
-                    crate::adapters::ui::banner::defs::BANNER_MOUSE_CAPTURE,
+                crate::adapters::ui::BannerState::from_def(
+                    &crate::adapters::ui::banner::defs::MOUSE_CAPTURE,
                     crate::adapters::ui::BannerScope::Surface(surface),
                 )
                 .with_origin_generation(*foreground_generation),

@@ -5,9 +5,6 @@ use crate::app::App;
 use crate::runtime::engine_access::EngineRef;
 use crate::view::ui::View as _;
 use tasty_plugin_protocol::{BannerCloseReason, BannerTarget};
-use tasty_type_geometry::length::LogicalPx;
-
-const DEFAULT_BANNER_MESH_HEIGHT: LogicalPx = LogicalPx(64.0);
 
 pub(crate) fn declare_banner(
     mgr: &mut crate::plugin::PluginManager,
@@ -105,16 +102,7 @@ impl App {
             .contribute;
         main.state.banners.push_from(
             tasty_model::banner_kind::BannerOrigin::User,
-            BannerState::plugin_mesh(
-                scope(target),
-                plugin,
-                banner_id.to_owned(),
-                iid,
-                decl.ttl_seconds.map(|ttl| ttl.get()),
-                decl.size_hint
-                    .map(|s| s.height.get() as f32)
-                    .unwrap_or(DEFAULT_BANNER_MESH_HEIGHT.value()),
-            ),
+            BannerState::plugin_mesh(scope(target), plugin, banner_id.to_owned(), iid, decl),
         );
         if !main.state.banners.plugin_instances().any(|id| id == iid) {
             mgr.close_banner_instance(iid, BannerCloseReason::HostShutdown);
@@ -206,4 +194,15 @@ impl App {
                 .any(|(iid, b)| iid == instance_id && b.plugin_id == plugin_id)
         })
     }
+}
+
+#[cfg(test)]
+pub(in crate::app) fn assert_mirror_banner_owner(
+    engine: &EngineRef<'_>,
+    surface: u32,
+    plugin: &str,
+) {
+    let target = BannerTarget::Surface(surface);
+    assert_eq!(owner(engine, target, Some(plugin)).as_deref(), Some(plugin));
+    assert_eq!(owner(engine, target, Some("com.example.unrelated")), None);
 }
