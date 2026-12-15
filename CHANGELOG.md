@@ -21,6 +21,8 @@
 
 ### Fixed
 
+- 플러그인이 여러 화면에 같은 배너를 열 때 각 화면의 배너를 독립적으로 갱신하고 닫는다. [배너](docs/design/systems/banner.md)
+
 - 설정의 숫자 칸을 편집하다가 다른 창으로 전환해도 확정 전 입력이 사라지지 않는다. [설정 창 입력](docs/dev-guide/debug-ipc.md)
 
 - 알림 목록에 플러그인과 호스트 출처를 구분하고 이동할 대상이 없으면 Jump를 숨긴다. `notification.list`는 출처가 없는 ID를 null로 반환한다. [알림](docs/features/notifications/index.md)

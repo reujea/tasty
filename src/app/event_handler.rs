@@ -803,7 +803,7 @@ impl App {
         }
     }
 
-    /// banner의 소유 창을 모르므로 모든 MainView에 repaint 예약을 전달한다.
+    /// 창별 배너 목록을 기준으로 무효화된 인스턴스를 소유한 창만 다시 그린다.
     fn mark_invalidated_banners_dirty(&mut self) {
         let invalidated_banners = self
             .plugin_manager
@@ -813,11 +813,14 @@ impl App {
         if invalidated_banners.is_empty() {
             return;
         }
+        let invalidated = invalidated_banners.into_iter().collect();
         for main in self.main_windows_iter_mut() {
-            for &iid in &invalidated_banners {
-                main.state.plugin_mesh_banner_pending_repaint.insert(iid);
+            if main.state.banners.schedule_plugin_repaints(
+                &invalidated,
+                &mut main.state.plugin_mesh_banner_pending_repaint,
+            ) {
+                main.mark_dirty();
             }
-            main.mark_dirty();
         }
     }
 

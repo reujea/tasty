@@ -340,6 +340,23 @@ impl BannerManager {
         })
     }
 
+    /// Return only invalidations for banners this window still owns, including queued ones.
+    pub(crate) fn schedule_plugin_repaints(
+        &self,
+        invalidated: &std::collections::HashSet<u64>,
+        pending: &mut std::collections::HashSet<u64>,
+    ) -> bool {
+        let mut matched = false;
+        for id in self
+            .plugin_instances()
+            .filter(|id| invalidated.contains(id))
+        {
+            pending.insert(id);
+            matched = true;
+        }
+        matched
+    }
+
     pub fn take_plugin_mesh_slots(&mut self) -> Vec<PluginBannerMeshSlot> {
         std::mem::take(&mut self.plugin_mesh_slots)
     }
@@ -1281,6 +1298,22 @@ mod tests {
             a.key(),
             BannerState::persistent("x", BannerScope::Surface(9)).key()
         );
+    }
+
+    #[test]
+    fn only_the_owner_of_a_live_banner_schedules_a_repaint() {
+        let mut a = BannerManager::new();
+        let mut b = BannerManager::new();
+        a.push(plugin_mesh(1, BannerScope::Surface(9), None));
+        b.push(plugin_mesh(2, BannerScope::Surface(10), None));
+        let ids = std::collections::HashSet::from([1, 3]);
+        let mut pending = std::collections::HashSet::new();
+        assert!(!b.schedule_plugin_repaints(&ids, &mut pending));
+        assert!(pending.is_empty());
+        assert!(a.schedule_plugin_repaints(&ids, &mut pending));
+        assert_eq!(pending, std::collections::HashSet::from([1]));
+        a.close_by_instance(1);
+        assert!(!a.schedule_plugin_repaints(&ids, &mut pending));
     }
 
     #[test]

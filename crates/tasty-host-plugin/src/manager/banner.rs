@@ -14,7 +14,7 @@ impl PluginManager {
     /// surface_id는 호스트가 소유권을 확인한 대상이다. 이 크레이트는 surface 소유자를 조회하지 않는다.
     /// debug 전용 트리거는 해당 검사를 우회할 수 있다.
     ///
-    /// 같은 (plugin_id, banner_id) 인스턴스가 이미 열려 있으면 새로 열지 않고 기존
+    /// 같은 surface에 같은 (plugin_id, banner_id) 인스턴스가 이미 열려 있으면 새로 열지 않고 기존
     /// instance_id 를 돌려준다(단일 인스턴스 dedup — host 소유 정책).
     /// plugin 이 실행 중이 아니거나 banner contribute 가 없으면 `None`.
     pub fn open_banner_instance(
@@ -30,7 +30,7 @@ impl PluginManager {
             );
             return None;
         }
-        if let Some(existing) = self.find_open_banner_instance(plugin_id, banner_id) {
+        if let Some(existing) = self.find_open_banner_instance(plugin_id, banner_id, surface_id) {
             return Some(existing);
         }
         let contribute = self.resolve_open_banner_contribute(plugin_id, banner_id)?;
@@ -59,12 +59,18 @@ impl PluginManager {
         Some(instance_id)
     }
 
-    /// 단일 인스턴스 dedup: 같은 (plugin_id, banner_id) 가 이미 열려 있으면 그 id.
-    fn find_open_banner_instance(&self, plugin_id: &str, banner_id: &str) -> Option<u64> {
-        let (existing, _) = self
-            .banner_instances
-            .iter()
-            .find(|(_, inst)| inst.plugin_id == plugin_id && inst.banner_id == banner_id)?;
+    /// 배너는 같은 플러그인의 같은 선언과 같은 대상에서만 재사용한다.
+    fn find_open_banner_instance(
+        &self,
+        plugin_id: &str,
+        banner_id: &str,
+        surface_id: u32,
+    ) -> Option<u64> {
+        let (existing, _) = self.banner_instances.iter().find(|(_, inst)| {
+            inst.surface_id == surface_id
+                && inst.plugin_id == plugin_id
+                && inst.banner_id == banner_id
+        })?;
         tracing::debug!(
             "banner.open: '{plugin_id}/{banner_id}' already open (instance {existing}); dedup"
         );
@@ -131,5 +137,52 @@ impl PluginManager {
     /// 현재 활성 banner 인스턴스 목록. host 합성기 / debug IPC 가 사용.
     pub fn banner_instances(&self) -> impl Iterator<Item = (u64, &BannerInstance)> {
         self.banner_instances.iter().map(|(k, v)| (*k, v))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_same_declaration_has_an_independent_instance_per_surface() {
+        let mut manager = PluginManager::new(std::sync::Arc::new(
+            tasty_terminal::waker_factory::NoopWakerFactory,
+        ));
+        for (id, surface_id) in [(1, 10), (2, 20)] {
+            manager.banner_instances.insert(
+                id,
+                BannerInstance {
+                    plugin_id: "sample".into(),
+                    banner_id: "notice".into(),
+                    surface_id,
+                    contribute: serde_json::from_value(
+                        json!({"id":"notice","trigger":{"kind":"ipc"}}),
+                    )
+                    .unwrap(),
+                },
+            );
+        }
+        assert_eq!(
+            manager.find_open_banner_instance("sample", "notice", 10),
+            Some(1)
+        );
+        assert_eq!(
+            manager.find_open_banner_instance("sample", "notice", 20),
+            Some(2)
+        );
+        assert_eq!(
+            manager.find_open_banner_instance("sample", "notice", 30),
+            None
+        );
+        manager.close_banner_instance(1, tasty_plugin_protocol::BannerCloseReason::PluginRequest);
+        assert_eq!(
+            manager.find_open_banner_instance("sample", "notice", 10),
+            None
+        );
+        assert_eq!(
+            manager.find_open_banner_instance("sample", "notice", 20),
+            Some(2)
+        );
     }
 }
