@@ -383,3 +383,73 @@ fn banner_rejects_invalid_dimensions_or_window_scope_and_failed_sends() {
     );
     assert_eq!(mgr.banner_instances().count(), 0);
 }
+
+#[test]
+fn only_the_live_input_callback_or_host_command_can_open_a_banner() {
+    use tasty_plugin_protocol::{PluginResponse, RawInputEventWire, SurfaceSetContextParams};
+    let (mut mgr, tap) = manager();
+    let mut context = SurfaceSetContextParams {
+        surface_id: 3,
+        ..Default::default()
+    };
+    context
+        .raw_input
+        .events
+        .push(RawInputEventWire::PointerMoved { x: 2.0, y: 1.0 });
+    mgr.send_surface_set_context(PLUGIN, &context);
+    let motion = tap.try_recv().unwrap().id;
+    assert!(!mgr.has_banner_input(PLUGIN, Some(motion)));
+    context.raw_input.events.push(RawInputEventWire::Key {
+        key: "Enter".into(),
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    });
+    mgr.send_surface_set_context(PLUGIN, &context);
+    let id = tap.try_recv().unwrap().id;
+    assert!(mgr.has_banner_input(PLUGIN, Some(id)));
+    assert!(!mgr.has_banner_input("other", Some(id)));
+    assert!(!mgr.has_banner_input(PLUGIN, None));
+    mgr.handle_plugin_response(
+        PLUGIN,
+        PluginResponse {
+            id,
+            result: Some(json!({})),
+            error: None,
+            error_code: None,
+        },
+    );
+    assert!(!mgr.has_banner_input(PLUGIN, Some(id)));
+    mgr.send_command_invoke(PLUGIN, 3, "show");
+    let command = tap.try_recv().unwrap().id;
+    assert!(mgr.has_banner_input(PLUGIN, Some(command)));
+    mgr.forget_plugin_runtime(PLUGIN, "restart");
+    assert!(!mgr.has_banner_input(PLUGIN, Some(command)));
+}
+
+#[test]
+fn banner_click_requires_a_matching_press_and_cannot_be_reused() {
+    use tasty_plugin_protocol::{PointerButtonWire, RawInputEventWire, SurfaceSetContextParams};
+    let (mgr, tap) = manager();
+    let input = |surface_id, pressed| {
+        let mut ctx = SurfaceSetContextParams {
+            surface_id,
+            ..Default::default()
+        };
+        ctx.raw_input.events.push(RawInputEventWire::PointerButton {
+            x: 1.,
+            y: 1.,
+            button: PointerButtonWire::Primary,
+            pressed,
+            modifiers: Default::default(),
+        });
+        mgr.send_surface_set_context(PLUGIN, &ctx);
+        mgr.has_banner_input(PLUGIN, Some(tap.try_recv().unwrap().id))
+    };
+    assert!(!input(1, false));
+    assert!(input(1, true));
+    assert!(!input(2, false));
+    assert!(input(2, true));
+    assert!(input(2, false));
+    assert!(!input(2, false));
+}

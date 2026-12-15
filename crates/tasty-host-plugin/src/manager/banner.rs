@@ -7,7 +7,81 @@ use crate::protocol;
 
 use super::{BannerInstance, PendingRequestKind, PluginManager};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum InputOwner {
+    Surface(u32),
+    Popup(u64),
+    Banner(u64),
+}
+
+#[derive(Default)]
+pub(super) struct BannerInputs {
+    // Keep only outstanding input callbacks. A plugin which does not answer
+    // must not retain an unbounded number of old interactions.
+    pressed: std::collections::HashMap<String, [Option<InputOwner>; 3]>,
+    active: std::collections::HashMap<String, std::collections::VecDeque<u64>>,
+}
+
 impl PluginManager {
+    // Widget clicks can complete in a later frame than their initial press.
+    // Only a release on the same input owner completes that interaction.
+    pub(super) fn note_mesh_input(
+        &self,
+        plugin: &str,
+        id: u64,
+        owner: InputOwner,
+        raw: &tasty_plugin_protocol::RawInputWire,
+    ) {
+        use tasty_plugin_protocol::{PointerButtonWire as Button, RawInputEventWire as Event};
+        let mut activated = raw.is_user_activation();
+        for event in &raw.events {
+            if let Event::PointerButton {
+                button, pressed, ..
+            } = event
+            {
+                let index = match button {
+                    Button::Primary => 0,
+                    Button::Secondary => 1,
+                    Button::Middle => 2,
+                };
+                let mut inputs = self.banner_inputs.borrow_mut();
+                if *pressed {
+                    inputs.pressed.entry(plugin.to_owned()).or_default()[index] = Some(owner);
+                } else if let Some(buttons) = inputs.pressed.get_mut(plugin) {
+                    activated |= buttons[index].take() == Some(owner);
+                }
+            }
+        }
+        if activated {
+            self.note_banner_input(plugin, id);
+        }
+    }
+
+    pub(super) fn note_banner_input(&self, plugin: &str, id: u64) {
+        let mut inputs = self.banner_inputs.borrow_mut();
+        let active = inputs.active.entry(plugin.to_owned()).or_default();
+        if active.len() >= 128 {
+            active.pop_front();
+        }
+        active.push_back(id);
+    }
+
+    pub(super) fn finish_banner_input(&mut self, plugin: &str, id: u64) {
+        if let Some(active) = self.banner_inputs.get_mut().active.get_mut(plugin) {
+            active.retain(|request| *request != id);
+        }
+    }
+
+    pub fn has_banner_input(&self, plugin: &str, request: Option<u64>) -> bool {
+        request.is_some_and(|id| {
+            self.banner_inputs
+                .borrow()
+                .active
+                .get(plugin)
+                .is_some_and(|active| active.contains(&id))
+        })
+    }
+
     pub fn declare_banner(
         &mut self,
         plugin_id: &str,
@@ -24,6 +98,8 @@ impl PluginManager {
     }
 
     pub(super) fn forget_banners(&mut self, plugin_id: &str) {
+        self.banner_inputs.get_mut().active.remove(plugin_id);
+        self.banner_inputs.get_mut().pressed.remove(plugin_id);
         self.banner_decls.retain(|(owner, _), _| owner != plugin_id);
         self.banner_instances.retain(|id, inst| {
             if inst.plugin_id != plugin_id {

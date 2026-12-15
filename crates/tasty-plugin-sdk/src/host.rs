@@ -463,6 +463,7 @@ pub(crate) fn deliver_ipc_result(
 
 #[path = "host_popup.rs"]
 mod popup;
+pub(crate) use popup::with_request;
 
 #[cfg(test)]
 mod tests {

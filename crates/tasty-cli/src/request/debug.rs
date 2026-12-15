@@ -311,9 +311,13 @@ pub(super) fn banner_debug_command_to_method_params(
             serde_json::json!({ "instance_id": instance_id }),
         ),
         BannerDebugCommands::List => ("debug.banner.list", serde_json::json!({})),
-        BannerDebugCommands::Show { banner_id, scope } => (
+        BannerDebugCommands::Show {
+            banner_id,
+            scope,
+            origin,
+        } => (
             "debug.banner.show",
-            serde_json::json!({ "banner_id": banner_id, "scope": scope }),
+            serde_json::json!({ "banner_id": banner_id, "scope": scope, "origin":origin }),
         ),
         BannerDebugCommands::Close { banner_id } => (
             "debug.banner.close",

@@ -143,6 +143,19 @@ pub struct RawInputWire {
     pub events: Vec<RawInputEventWire>,
 }
 
+impl RawInputWire {
+    /// A press starts an interaction. Hover, wheel and standalone releases do not.
+    pub fn is_user_activation(&self) -> bool {
+        self.events.iter().any(|ev| {
+            matches!(
+                ev,
+                RawInputEventWire::PointerButton { pressed: true, .. }
+                    | RawInputEventWire::Key { pressed: true, .. }
+            )
+        })
+    }
+}
+
 /// egui `Modifiers` 미러.
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct ModifiersWire {
@@ -838,6 +851,9 @@ pub struct BannerDeclareParams {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct BannerShowParams {
+    /// Host request currently being handled by the plugin worker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_request_id: Option<u64>,
     pub banner_id: String,
     pub target: BannerTarget,
 }

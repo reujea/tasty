@@ -109,6 +109,17 @@ impl MirrorAttempts {
             }
         }
     }
+    pub(crate) fn mark_user_connect(&mut self, row: u32) {
+        for target in self
+            .endpoints
+            .values_mut()
+            .chain(self.connections.values_mut())
+        {
+            if target.row == Some(row) {
+                target.user_connect = true;
+            }
+        }
+    }
     /// 행의 진행 중 시도. 활성 endpoint 해석과 연결 대기만 본다.
     pub(crate) fn row_attempts(&self, row: u32) -> impl Iterator<Item = &PendingMirrorInstall> {
         self.endpoints
@@ -141,6 +152,7 @@ mod tests {
             resync: false,
             run: None,
             user: false,
+            user_connect: false,
             explicit: false,
             profile: None,
             remote_workspace: None,

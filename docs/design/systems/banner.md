@@ -238,15 +238,15 @@ mirror 가 서버의 이름을 아직 받지 못했거나 이름을 보내지 �
 
 ## 발화 정책 (불가침)
 
-배너는 사용자 직접 조작에 대한 안내로 표시한다. release의 IPC·CLI·플러그인·시스템 작업만으로는 표시하지 않는다. 에이전트 행동이 사용자 상태를 바꾸지 않는다는 [포커스 정책](../policies/focus.md)을 따른다. 토스트에 허용된 원격 연결 상태 알림은 배너의 예외가 아니다.
+배너 관리자는 작업을 시작한 출처를 검사하고 사용자가 시작한 작업에만 배너를 표시한다. 뒤늦게 도착한 결과에도 처음 기록한 출처를 쓴다. 플러그인에는 호스트가 전달한 입력 또는 명령 요청이 아직 처리 중이어야 한다. release의 IPC·CLI·플러그인·시스템 작업만으로는 표시하지 않는다. 에이전트 행동이 사용자 상태를 바꾸지 않는다는 [포커스 정책](../policies/focus.md)을 따른다. 토스트에 허용된 원격 연결 상태 알림은 배너의 예외가 아니다.
 
 ## 호스트 배너 목록
 
 | id | 범위 | 언제 | 내용 |
 |---|---|---|---|
 | `mouse-capture` | Surface | 마우스를 캡처한 TUI에서 사용자가 드래그 선택을 시도했을 때 | 정적 `content_fn` + 더보기(⋯)·닫기. 프로그램 이름을 몰라도 ⋯ 메뉴가 있어 TTL 없이 동작이나 ×까지 남는다 |
-| `shell-integration-missing` | Surface | 사용자가 본 로컬 셸 surface가 출력은 있는데 PromptBoundary를 받지 못할 때. 로컬 PTY가 없는 원격 attach mirror에는 띄우지 않는다 | 정적 `content_fn` + 카운트다운·닫기. 동작이 없어 TTL 10초 뒤 닫힌다. TTL은 디자인 고정값이며 설정으로 노출하지 않는다 |
-| `attach-size-sync` | Workspace | 활성 워크스페이스가 mirror 이고 그 터미널 크기 동기화가 자동 재시도 뒤에도 실패했을 때 | `BannerContentSource::AttachSizeSync`(탭 이름·다시 시도 중 여부)를 `tasty_ui_widgets::attach_size_sync_banner_content`로 그린다. 다시 시도·닫기 버튼이 내용 안에 있어 모서리 닫기 슬롯을 쓰지 않으며, 좁으면 다시 시도만 아래 줄로 내린다. 버튼은 App 이 그 세션에 적용하고 × 는 실패 목록을 비운다. 상세는 [attach 동작](../../dev-guide/attach-behavior.md#크기-요청의-응답과-재시도) |
+| `shell-integration-missing` | Surface | 사용자가 직접 연 로컬 셸 surface가 출력은 있는데 PromptBoundary를 받지 못할 때. 로컬 PTY가 없는 원격 attach mirror에는 띄우지 않는다 | 정적 `content_fn` + 카운트다운·닫기. 동작이 없어 TTL 10초 뒤 닫힌다. TTL은 디자인 고정값이며 설정으로 노출하지 않는다 |
+| `attach-size-sync` | Workspace | 사용자가 연결한 활성 mirror에서 크기 변경이 자동 재시도 뒤에도 실패했을 때. 같은 세션의 재연결은 처음 연결한 출처를 유지한다 | `BannerContentSource::AttachSizeSync`(탭 이름·다시 시도 중 여부)를 `tasty_ui_widgets::attach_size_sync_banner_content`로 그린다. 다시 시도·닫기 버튼이 내용 안에 있어 모서리 닫기 슬롯을 쓰지 않으며, 좁으면 다시 시도만 아래 줄로 내린다. 버튼은 App 이 그 세션에 적용하고 × 는 실패 목록을 비운다. 상세는 [attach 동작](../../dev-guide/attach-behavior.md#크기-요청의-응답과-재시도) |
 
 ## IPC / debug
 
@@ -257,7 +257,7 @@ mirror 가 서버의 이름을 아직 받지 못했거나 이름을 보내지 �
     셸 rect 의 출처는 hover 판정이 쓰는 것과 같은 `card_rects` 라 **직전 프레임 실측**이고,
     그래서 뜬 직후 첫 프레임에는 없다 — 배너는 popup 과 달리 자기 좌표를 모델에 들고
     있지 않고 컨테이너가 매 프레임 배치한다.
-  - `debug.banner.show` (`show --banner-id <id> --scope <token>`) — 배너 발생. `outcome`(`Shown`/`Queued`/`ResetCountdown`/`Ignored`) 반환.
+  - `debug.banner.show` (`show --banner-id <id> --scope <token> [--origin user|agent|system]`) — 배너 발생. `outcome`(`Shown`/`Refused`/`Queued`/`ResetCountdown`/`Ignored`) 반환.
   - `debug.banner.close` (`close --banner-id <id>`) — id 로 닫기(표시 중이면 큐 head 승격).
   - `debug.banner.set_countdown` (`set-countdown --scope <token> --seconds <n>`) — 표시 중 TTL 배너 남은 시간 강제 설정.
   - `scope` 토큰: `view` / `workspace:<id>` / `pane:<id>` / `tab:<id>` / `surface:<id>` ([`BannerScope::from_token`]). 반환은 별도 구조 없이 "호출 함수 정보 + 인자값" 수준.

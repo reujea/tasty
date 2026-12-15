@@ -761,13 +761,7 @@ fn take_edit_requests(
 /// 버튼·키 누름이 전달될 때 사용자 활성화로 기록한다.
 /// 포인터 이동·휠·떼기는 포함하지 않는다.
 fn is_user_activation(raw: &RawInputWire) -> bool {
-    raw.events.iter().any(|ev| {
-        matches!(
-            ev,
-            RawInputEventWire::PointerButton { pressed: true, .. }
-                | RawInputEventWire::Key { pressed: true, .. }
-        )
-    })
+    raw.is_user_activation()
 }
 
 /// 키 주인 plugin 팝업이 받은 Esc 의 처리. 렌더가 선언 `escape` 와 표시 상태로 정하는 유일한 자리다. 펼친 팝업은

@@ -385,7 +385,14 @@ pub(super) fn handle_debug_banner_show(
         return JsonRpcResponse::error(id, -32602, format!("invalid scope '{scope_token}'"));
     };
     let banner = crate::adapters::ui::BannerState::from_def(def, scope);
-    let outcome = state.banners.push(banner);
+    use tasty_model::banner_kind::BannerOrigin;
+    let origin = match params.get("origin").map(serde_json::Value::as_str) {
+        None | Some(Some("user")) => BannerOrigin::User,
+        Some(Some("agent")) => BannerOrigin::Agent,
+        Some(Some("system")) => BannerOrigin::System,
+        _ => return JsonRpcResponse::invalid_params(id, "origin must be user, agent or system"),
+    };
+    let outcome = state.banners.push_from(origin, banner);
     JsonRpcResponse::success(id, json!({ "outcome": format!("{outcome:?}") }))
 }
 

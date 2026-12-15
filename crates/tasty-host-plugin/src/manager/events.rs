@@ -259,8 +259,16 @@ impl PluginManager {
             json!(params),
             self.next_request_id.fetch_add(1, Ordering::Relaxed),
         );
+        let id = req.id;
         if let Err(e) = proc.try_send_request(req) {
             tracing::warn!("plugin '{plugin_id}' surface.set_context send failed: {e}");
+        } else {
+            self.note_mesh_input(
+                plugin_id,
+                id,
+                super::banner::InputOwner::Surface(params.surface_id),
+                &params.raw_input,
+            );
         }
     }
 
@@ -372,8 +380,16 @@ impl PluginManager {
             json!(params),
             self.next_request_id.fetch_add(1, Ordering::Relaxed),
         );
+        let id = req.id;
         if let Err(e) = proc.try_send_request(req) {
             tracing::warn!("plugin '{plugin_id}' popup.set_context send failed: {e}");
+        } else {
+            self.note_mesh_input(
+                plugin_id,
+                id,
+                super::banner::InputOwner::Popup(params.instance_id),
+                &params.raw_input,
+            );
         }
     }
 
@@ -391,8 +407,16 @@ impl PluginManager {
             json!(params),
             self.next_request_id.fetch_add(1, Ordering::Relaxed),
         );
+        let id = req.id;
         if let Err(e) = proc.try_send_request(req) {
             tracing::warn!("plugin '{plugin_id}' banner.set_context send failed: {e}");
+        } else {
+            self.note_mesh_input(
+                plugin_id,
+                id,
+                super::banner::InputOwner::Banner(params.instance_id),
+                &params.raw_input,
+            );
         }
     }
 
@@ -415,6 +439,16 @@ impl PluginManager {
         match proc.try_send_request(req) {
             // 응답 전 발행에 hop 하한을 적용할 수 있도록 보낸 dispatch를 기록한다.
             Ok(()) => {
+                if d.envelope.key == "command.invoked"
+                    && matches!(
+                        d.envelope.meta.origin,
+                        tasty_plugin_protocol::EventOrigin::Host
+                    )
+                    && d.envelope.payload.get("plugin_id").and_then(|v| v.as_str())
+                        == Some(d.plugin_id.as_str())
+                {
+                    self.note_banner_input(&d.plugin_id, request_id);
+                }
                 self.event_bus
                     .note_dispatch_sent(&d.plugin_id, request_id, d.envelope.meta.hop);
                 HostEventDelivery::Queued

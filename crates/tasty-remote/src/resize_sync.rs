@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
+use tasty_model::banner_kind::BannerOrigin;
 
 /// 요청을 보낸 뒤 응답을 기다리는 시간. 지나면 실패한 시도로 본다.
 pub const RESIZE_ACK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -24,6 +25,7 @@ enum Attempt {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Pending {
+    origin: BannerOrigin,
     started: Instant,
     target: (usize, usize),
     deadline: Instant,
@@ -44,6 +46,7 @@ impl Pending {
 /// 마감이 지나 다시 보내야 하는 요청. 호출자가 전송한 뒤 [`ResizeSync::note_resent`]로 알린다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Resend {
+    pub origin: BannerOrigin,
     pub started: Instant,
     pub surface_id: u32,
     pub cols: usize,
@@ -94,27 +97,52 @@ impl ResizeSync {
 
     /// 크기 변경으로 요청을 큐에 넣었다. 같은 surface의 이전 대기는 이 요청으로 바뀐다.
     pub fn note_sent(&mut self, surface_id: u32, cols: usize, rows: usize, now: Instant) {
+        self.note_sent_from(surface_id, cols, rows, now, BannerOrigin::User);
+    }
+
+    pub fn note_sent_from(
+        &mut self,
+        surface_id: u32,
+        cols: usize,
+        rows: usize,
+        now: Instant,
+        origin: BannerOrigin,
+    ) {
         self.last_forwarded.insert(surface_id, (cols, rows));
-        self.wait(surface_id, (cols, rows), Attempt::First, now);
+        self.wait(surface_id, (cols, rows), Attempt::First, now, origin);
     }
 
     /// 마감으로 다시 보낸 요청을 큐에 넣었다.
     pub fn note_resent(&mut self, resend: Resend, now: Instant) {
         let target = (resend.cols, resend.rows);
         self.last_forwarded.insert(resend.surface_id, target);
-        self.wait(resend.surface_id, target, Attempt::AutoRetry, now);
+        self.wait(
+            resend.surface_id,
+            target,
+            Attempt::AutoRetry,
+            now,
+            resend.origin,
+        );
         if let Some(pending) = self.pending.get_mut(&resend.surface_id) {
             pending.started = resend.started;
         }
     }
 
-    fn wait(&mut self, surface_id: u32, target: (usize, usize), attempt: Attempt, now: Instant) {
+    fn wait(
+        &mut self,
+        surface_id: u32,
+        target: (usize, usize),
+        attempt: Attempt,
+        now: Instant,
+        origin: BannerOrigin,
+    ) {
         if !self.acks {
             return;
         }
         self.pending.insert(
             surface_id,
             Pending {
+                origin,
                 started: now,
                 target,
                 deadline: now + RESIZE_ACK_TIMEOUT,
@@ -151,8 +179,17 @@ impl ResizeSync {
             p.rejected = true;
         } else {
             let target = p.target;
+            let origin = p.origin;
             self.pending.remove(&surface_id);
-            self.failed.insert(surface_id, target);
+            self.record_failure(surface_id, target, origin);
+        }
+    }
+
+    fn record_failure(&mut self, id: u32, target: (usize, usize), origin: BannerOrigin) {
+        if origin == BannerOrigin::User {
+            self.failed.insert(id, target);
+        } else {
+            tracing::debug!(?origin, id, "resize failure banner requires a user action");
         }
     }
 
@@ -173,12 +210,13 @@ impl ResizeSync {
                 self.last_forwarded.remove(&surface_id);
                 resend.push(Resend {
                     started: p.started,
+                    origin: p.origin,
                     surface_id,
                     cols: p.target.0,
                     rows: p.target.1,
                 });
             } else {
-                self.failed.insert(surface_id, p.target);
+                self.record_failure(surface_id, p.target, p.origin);
             }
         }
         resend.sort_by_key(|r| r.surface_id);
@@ -237,8 +275,15 @@ impl ResizeSync {
             .into_iter()
             .map(|(surface_id, (cols, rows))| {
                 self.last_forwarded.insert(surface_id, (cols, rows));
-                self.wait(surface_id, (cols, rows), Attempt::Manual, now);
+                self.wait(
+                    surface_id,
+                    (cols, rows),
+                    Attempt::Manual,
+                    now,
+                    BannerOrigin::User,
+                );
                 Resend {
+                    origin: BannerOrigin::User,
                     started: now,
                     surface_id,
                     cols,

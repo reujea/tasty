@@ -213,6 +213,7 @@ impl AppServices {
     pub(crate) fn resize_terminals(
         engine: &mut EngineMut<'_>,
         targets: Vec<crate::app::frame_effect::LayoutTarget>,
+        origin: tasty_model::banner_kind::BannerOrigin,
     ) {
         use crate::runtime::terminal_store::LayoutSizeOutcome;
         for target in targets {
@@ -234,7 +235,7 @@ impl AppServices {
                     engine
                         .remote
                         .pending_resize_forward
-                        .insert(sid, (target.cols, target.rows));
+                        .insert(sid, (target.cols, target.rows, origin));
                 }
                 LayoutSizeOutcome::MirrorSettled => {
                     engine.remote.pending_resize_forward.remove(&sid);

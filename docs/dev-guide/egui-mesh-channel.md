@@ -897,8 +897,10 @@ TTL 만료·close X 는 `BannerManager` 가 감지해 `closed_plugin_banners` �
 `ttl_seconds`와 `size_hint`는 생략할 수 있다. 값이 있으면 초와 높이는 모두 양의 정수다. `banner.open`은 아래처럼 선언과 같은 종류의 노드 ID를 받는다.
 
 ```json
-{"banner_id":"notice","target":{"kind":"tab","id":514}}
+{"banner_id":"notice","origin_request_id":42,"target":{"kind":"tab","id":514}}
 ```
+
+`origin_request_id`는 호스트가 해당 플러그인에 보낸 사용자 입력 또는 명령 요청의 ID다. 호스트는 응답을 기다리는 최근 128건까지 인정하며 응답이 끝나면 즉시 제외한다. SDK는 콜백 안에서 이 값을 채운다.
 
 종류는 `workspace`, `pane`, `tab`, `surface`다. 창 범위, 사라진 대상, 한 창으로 확정할 수 없는 대상은 거절한다. 화면을 직접 지정하면 현재 화면 인스턴스의 소유 플러그인도 확인한다. 플러그인·선언 ID·창·대상이 모두 같으면 이미 발급한 인스턴스 ID를 돌려준다. 다른 탭을 선택해도 유지하며 대상이 소유 창에서 사라지면 `banner.closed`에 `scope_gone`을 실어 보낸다.
 

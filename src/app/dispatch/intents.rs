@@ -203,7 +203,8 @@ impl App {
         if view.is_some_and(|view| view.state.matches_identity(origin))
             && let Some(surface) = target.take_mouse_capture_hint(engine, *foreground_generation)
         {
-            state.banners.push(
+            state.banners.push_from(
+                (&intent.origin).into(),
                 crate::adapters::ui::BannerState::persistent(
                     crate::adapters::ui::banner::defs::BANNER_MOUSE_CAPTURE,
                     crate::adapters::ui::BannerScope::Surface(surface),

@@ -4356,6 +4356,9 @@ about = "Fire a banner by id into a scope"
 [cli.help._root.debug.banner.show.arg.banner_id]
 help = "Banner id (e.g. \"mouse-capture\")"
 
+[cli.help._root.debug.banner.show.arg.origin]
+help = "Origin of the operation that triggered the banner"
+
 [cli.help._root.debug.banner.show.arg.scope]
 help = "Target scope token: view | workspace:<id> | pane:<id> | tab:<id> | surface:<id>"
 

@@ -21,12 +21,18 @@ impl App {
     /// 로컬 구조 변경 큐를 원격으로 보내며 결과는 회신과 delta로 적용한다.
     /// resize 요청만 전송한다. 로컬 mirror grid는 서버의 Resize 회신으로 갱신한다.
     pub(crate) fn dispatch_pending_resize_forwards(&mut self) {
-        for (local_sid, cols, rows) in self.take_resize_forwards() {
-            self.forward_one_resize(local_sid, cols, rows);
+        for (local_sid, cols, rows, origin) in self.take_resize_forwards() {
+            self.forward_one_resize(local_sid, cols, rows, origin);
         }
     }
 
-    fn forward_one_resize(&mut self, local_sid: u32, cols: usize, rows: usize) {
+    fn forward_one_resize(
+        &mut self,
+        local_sid: u32,
+        cols: usize,
+        rows: usize,
+        origin: tasty_model::banner_kind::BannerOrigin,
+    ) {
         let Some((sess, remote_sid)) =
             find_mirror_session_and_remote_id(&mut self.remote.sessions, local_sid, "resize")
         else {
@@ -48,7 +54,7 @@ impl App {
         let now = std::time::Instant::now();
         sess.state
             .resize_sync
-            .note_sent(remote_sid, cols, rows, now);
+            .note_sent_from(remote_sid, cols, rows, now, origin);
     }
 
     /// 목록 요청을 원격으로 보낸다. 세션이 없으면 폐기하며 소비자는 자체 timeout으로 실패 처리한다.

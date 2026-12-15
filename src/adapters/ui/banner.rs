@@ -16,7 +16,7 @@ use crate::theme::Theme;
 
 use super::layout_context::LayoutContext;
 
-pub use tasty_model::banner_kind::{BannerId, BannerScope};
+pub use tasty_model::banner_kind::{BannerId, BannerOrigin, BannerScope};
 
 /// 매니저가 그린 카드 안에 배너 내용을 배치한다. 내용별 아이콘·색은 이 함수가 정한다.
 pub type BannerContentFn = fn(&mut egui::Ui, &Theme);
@@ -192,6 +192,7 @@ impl BannerState {
 /// 배너 추가 결과.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BannerPushOutcome {
+    Refused,
     /// 빈 스코프라 즉시 표시됨.
     Shown,
     /// 표시 중인 배너가 있어 큐에 대기됨.
@@ -259,7 +260,20 @@ impl BannerManager {
 
     /// 같은 범위의 중복은 무시하되 표시 중 TTL 배너는 시간을 초기화한다.
     /// 빈 범위는 바로 표시하고 그 외에는 최대 5개까지 대기한다.
+    #[cfg(test)]
     pub fn push(&mut self, banner: BannerState) -> BannerPushOutcome {
+        self.push_from(BannerOrigin::User, banner)
+    }
+
+    pub(crate) fn push_from(
+        &mut self,
+        origin: BannerOrigin,
+        banner: BannerState,
+    ) -> BannerPushOutcome {
+        if origin != BannerOrigin::User {
+            tracing::debug!(?origin,scope=?banner.scope,"banner requires a user action");
+            return BannerPushOutcome::Refused;
+        }
         let lane = self.scopes.entry(banner.scope.clone()).or_default();
 
         if let Some(shown) = lane.shown.as_mut()
@@ -397,12 +411,13 @@ impl BannerManager {
     }
 
     /// 크기 동기화 실패 배너를 `desired` 하나로 맞춘다. 규칙은 `sync_single`과 같다.
-    pub fn sync_attach_size_sync(&mut self, desired: Option<BannerState>) {
-        self.sync_single(defs::BANNER_ATTACH_SIZE_SYNC, desired);
+    pub fn sync_attach_size_sync(&mut self, desired: Option<BannerState>, origin: BannerOrigin) {
+        self.sync_single(defs::BANNER_ATTACH_SIZE_SYNC, desired, origin);
     }
 
     /// 종류 `id`의 배너를 `desired` 하나로 맞춘다. 같으면 그대로 두고, 다르면 모두 닫고 새로 넣는다.
-    fn sync_single(&mut self, id: BannerId, desired: Option<BannerState>) {
+    fn sync_single(&mut self, id: BannerId, desired: Option<BannerState>, origin: BannerOrigin) {
+        let desired = desired.filter(|_| origin == BannerOrigin::User);
         let current: Vec<&BannerState> = self
             .scopes
             .values()
@@ -416,7 +431,7 @@ impl BannerManager {
         }
         while self.close_by_id(id) {}
         if let Some(banner) = desired {
-            self.push(banner);
+            self.push_from(origin, banner);
         }
     }
 
@@ -1058,6 +1073,36 @@ mod tests {
 
         assert_eq!(mgr.card_rect(&BannerScope::Workspace(0), &key), None);
         assert_eq!(mgr.card_rect(&scope, &BannerKey::Plugin(1)), None);
+    }
+
+    #[test]
+    fn non_user_origins_cannot_show_queue_or_refresh_a_banner() {
+        let mut mgr = BannerManager::new();
+        for origin in [BannerOrigin::Agent, BannerOrigin::System] {
+            assert_eq!(
+                mgr.push_from(origin, BannerState::persistent("no", BannerScope::View)),
+                BannerPushOutcome::Refused
+            );
+            assert!(!mgr.has_any());
+        }
+        mgr.push_from(
+            BannerOrigin::User,
+            BannerState::with_ttl("yes", BannerScope::View, 5),
+        );
+        mgr.advance(2000.0, |_, _| false);
+        mgr.push_from(
+            BannerOrigin::Agent,
+            BannerState::with_ttl("yes", BannerScope::View, 5),
+        );
+        mgr.push_from(
+            BannerOrigin::System,
+            BannerState::persistent("no", BannerScope::View),
+        );
+        assert_eq!(mgr.total_queued(), 0);
+        assert_eq!(
+            mgr.shown_banners().next().unwrap().remaining_seconds(),
+            Some(3)
+        );
     }
 
     #[test]

@@ -22,6 +22,7 @@ fn mirror(
         resync: false,
         run: None,
         user: false,
+        user_connect: false,
         explicit: false,
         manual: None,
         profile: None,

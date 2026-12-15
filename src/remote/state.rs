@@ -118,7 +118,8 @@ pub(crate) struct RemoteState {
     /// 원격 실행 요청과 사용자 선택 보정 태그. anchor는 로컬 ID이며 전송 직전에 원격 ID로 바꾼다.
     /// 로컬 mirror ID별 최신 resize 목표. 로컬에 먼저 적용하지 않고 서버 echo를 기다린다.
     #[cfg(feature = "gui")]
-    pub(crate) pending_resize_forward: std::collections::HashMap<u32, (usize, usize)>,
+    pub(crate) pending_resize_forward:
+        std::collections::HashMap<u32, (usize, usize, tasty_model::banner_kind::BannerOrigin)>,
     /// mirror에서 실제 attention을 지웠을 때의 로컬 ID를 모아 서버에 해제를 요청한다.
     pub(crate) pending_attention_clear_forward: std::collections::HashSet<u32>,
     /// 원격 디렉터리 조회 요청만 담는다. 응답은 MirrorEvent로 따로 들어온다.

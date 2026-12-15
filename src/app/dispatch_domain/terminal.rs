@@ -259,7 +259,7 @@ impl App {
     ) {
         let Some(DispatchCtx {
             state,
-            engine: _,
+            engine,
             view: dirty_main,
             ..
         }) = engines_mut!(self).resolve(source.engine())
@@ -269,9 +269,15 @@ impl App {
         if !state.take_first_shell_integration_hint(surface_id) {
             return;
         }
-        state
-            .banners
-            .push(shell_integration_hint_banner(surface_id));
+        state.banners.push_from(
+            engine
+                .live
+                .shell_origins
+                .get(&surface_id)
+                .copied()
+                .unwrap_or_default(),
+            shell_integration_hint_banner(surface_id),
+        );
         if let Some(base) = dirty_main {
             base.state.dirty = true;
         }

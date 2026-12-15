@@ -9,6 +9,23 @@ use tasty_plugin_protocol::{
 use super::HostHandle;
 use crate::error::PluginError;
 
+thread_local! {
+    static REQUEST: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+// Only the worker handling a host callback inherits its request. HostHandle
+// clones used by timers or other threads have no ambient interaction.
+pub(crate) fn with_request<T>(id: u64, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<u64>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            REQUEST.set(self.0);
+        }
+    }
+    let _restore = Restore(REQUEST.replace(Some(id)));
+    f()
+}
+
 impl HostHandle {
     /// Register a process-local mesh banner, normally in on_start.
     pub fn declare_banner(
@@ -24,12 +41,14 @@ impl HostHandle {
             .map(|_| ())
     }
 
+    /// Call inside a user input or command callback. The host validates its origin.
     pub fn show_banner(
         &self,
         banner_id: impl Into<String>,
         target: crate::BannerTarget,
     ) -> Result<u64, PluginError> {
         let params = serde_json::to_value(tasty_plugin_protocol::BannerShowParams {
+            origin_request_id: REQUEST.get(),
             banner_id: banner_id.into(),
             target,
         })?;
@@ -156,16 +175,16 @@ mod tests {
         assert_eq!(params["decl"]["ttl_seconds"], 7);
         let (handle, seen) = handle_answering(Ok(json!({"instance_id":45})));
         assert_eq!(
-            handle
-                .show_banner("notice", crate::BannerTarget::Tab(77))
-                .unwrap(),
+            with_request(42, || handle
+                .show_banner("notice", crate::BannerTarget::Tab(77)))
+            .unwrap(),
             45
         );
         assert_eq!(
             seen.recv().unwrap(),
             (
                 "banner.open".into(),
-                json!({"banner_id":"notice","target":{"kind":"tab","id":77}})
+                json!({"origin_request_id":42,"banner_id":"notice","target":{"kind":"tab","id":77}})
             )
         );
         let (handle, seen) = handle_answering(Ok(json!({})));
@@ -174,6 +193,17 @@ mod tests {
             seen.recv().unwrap(),
             ("banner.close".into(), json!({"instance_id":45}))
         );
+    }
+
+    #[test]
+    fn request_context_does_not_leak_to_a_timer_or_the_next_callback() {
+        with_request(12, || {
+            assert_eq!(REQUEST.get(), Some(12));
+            assert_eq!(std::thread::spawn(|| REQUEST.get()).join().unwrap(), None);
+            with_request(13, || assert_eq!(REQUEST.get(), Some(13)));
+            assert_eq!(REQUEST.get(), Some(12));
+        });
+        assert_eq!(REQUEST.get(), None);
     }
 
     #[test]

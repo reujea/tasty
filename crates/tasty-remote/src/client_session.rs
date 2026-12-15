@@ -448,6 +448,7 @@ pub struct ClientSessionState {
     pub next_delta_focus: Option<PendingOpFocus>,
     /// 원격 surface별 크기 요청의 중복 전송 방지·응답 대기·실패 목록. 재연결 때 비운다.
     pub resize_sync: crate::resize_sync::ResizeSync,
+    pub resize_origin: tasty_model::banner_kind::BannerOrigin,
     /// 회신을 기다리는 markdown 원문 요청과 그 마감. 재연결 때 비운다.
     pub markdown_requests: crate::markdown_requests::MarkdownRequests,
     /// 이 연결의 loopback 엔드포인트(`127.0.0.1:<로컬 포트>`). 호스트 표시에는 쓰지 않는다([`Self::host_text`]).

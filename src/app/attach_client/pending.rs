@@ -27,6 +27,8 @@ pub(crate) struct PendingMirrorInstall {
     pub run: Option<crate::request_runs::RunGuard>,
     /// 사용자가 원격 연결 팝업에서 시작했다. 실패하면 시작한 창에 토스트를 띄운다.
     pub user: bool,
+    /// 저장된 행의 연결 버튼을 직접 누른 경우. IPC도 explicit일 수 있다.
+    pub user_connect: bool,
     /// 저장 행의 연결 경로(`connect_saved_row`)에 사용자가 직접 요청한 연결로 들어와 시작했거나 그런
     /// 연결이 이 시도에 합류했다. 연결 버튼·행 메뉴의 연결(`SavedRowAction::Connect`), `remote.connect`,
     /// 원격 팝업이 형상이 남은 행을 그 행의 재연결로 넘길 때 true다. 원격 팝업이 연 연결을 직접 설치하는
@@ -186,6 +188,7 @@ impl App {
             reconnect: old,
             run: None,
             user: false,
+            user_connect: false,
             explicit: false,
             manual: None,
             resolve_attempt: None,

@@ -91,24 +91,7 @@ impl App {
             .remote
             .sessions
             .iter()
-            .filter_map(|sess| {
-                let state = &sess.state;
-                let surfaces: Vec<u32> = state
-                    .resize_sync
-                    .banner_surfaces()
-                    .into_iter()
-                    .filter_map(|remote| state.remote_to_local.get(&remote).copied())
-                    .collect();
-                (!surfaces.is_empty()).then(|| {
-                    (
-                        state.local_workspace,
-                        SizeSyncFailure {
-                            surfaces,
-                            retrying: state.resize_sync.retrying(),
-                        },
-                    )
-                })
-            })
+            .filter_map(|sess| size_failure(&sess.state))
             .collect();
         for (_, main, _) in self.engines_mut().window_pairs() {
             if main.state.attach_size_syncs.replace(failures.clone()) {
@@ -138,4 +121,25 @@ fn send_resize(sess: &mut AttachClientSession, resend: Resend) -> bool {
             false
         }
     }
+}
+
+pub(super) fn size_failure(
+    state: &tasty_remote::client_session::ClientSessionState,
+) -> Option<(u32, SizeSyncFailure)> {
+    let surfaces: Vec<u32> = state
+        .resize_sync
+        .banner_surfaces()
+        .into_iter()
+        .filter_map(|remote| state.remote_to_local.get(&remote).copied())
+        .collect();
+    (!surfaces.is_empty()).then(|| {
+        (
+            state.local_workspace,
+            SizeSyncFailure {
+                origin: state.resize_origin,
+                surfaces,
+                retrying: state.resize_sync.retrying(),
+            },
+        )
+    })
 }

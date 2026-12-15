@@ -21,6 +21,8 @@
 
 ### Changed
 
+- (BREAK) 사용자 입력이나 명령에 응답하는 플러그인만 배너를 열 수 있다. SDK는 해당 콜백에서 `origin_request_id`를 자동으로 보낸다. IPC로 연 셸과 자동으로 복원한 원격 연결에는 안내 배너가 뜨지 않는다.
+
 - (BREAK) 플러그인 배너를 프로세스 시작 시 `banner.declare`로 등록한다. 기존 매니페스트 선언은 무시한다. 열 때 [대상 종류와 ID](docs/dev-guide/egui-mesh-channel.md#개방-정책--scope-소유권-d1)를 보낸다. 디버그 명령은 `debug banner open`과 `debug banner close-instance`로 옮겼다. 작업 공간과 탭 범위에는 순번 대신 ID를 쓴다.
 
 ### Removed

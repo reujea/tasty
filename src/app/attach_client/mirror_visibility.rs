@@ -48,18 +48,20 @@ impl App {
 
     /// 보낼 resize 요청을 큐에서 꺼낸다. 큐에 넣은 뒤 같은 프레임에서 숨겨진 mirror와
     /// grid가 이미 목표인 항목은 버린다. 다시 보이면 레이아웃 스윕이 큐에 다시 넣는다.
-    pub(super) fn take_resize_forwards(&mut self) -> Vec<(u32, usize, usize)> {
+    pub(super) fn take_resize_forwards(
+        &mut self,
+    ) -> Vec<(u32, usize, usize, tasty_model::banner_kind::BannerOrigin)> {
         let drawn = self.drawn_mirror_surfaces();
         let mut pending = Vec::new();
         for engine in self.engines_mut().windows_and_pending() {
-            for (sid, (cols, rows)) in engine.remote.pending_resize_forward.drain() {
+            for (sid, (cols, rows, origin)) in engine.remote.pending_resize_forward.drain() {
                 let settled = engine
                     .runtime
                     .terminals
                     .get(sid)
                     .is_some_and(|t| t.dimensions() == (cols, rows));
                 if drawn.contains(&sid) && !settled {
-                    pending.push((sid, cols, rows));
+                    pending.push((sid, cols, rows, origin));
                 }
             }
         }

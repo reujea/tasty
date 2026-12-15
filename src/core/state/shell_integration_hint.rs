@@ -97,6 +97,7 @@ impl EngineMut<'_> {
     }
 
     pub(crate) fn forget_shell_integration_hint(&mut self, surface_id: u32) {
+        self.live.shell_origins.remove(&surface_id);
         self.live
             .shell_integration_first_output_at
             .remove(&surface_id);

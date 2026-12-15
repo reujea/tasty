@@ -34,6 +34,7 @@ fn no_reply_resends_once_then_fails() {
     assert_eq!(
         resend,
         vec![Resend {
+            origin: BannerOrigin::User,
             started: t0,
             surface_id: S,
             cols: 80,
@@ -102,6 +103,7 @@ fn the_banner_retry_resends_and_fails_again_without_an_automatic_retry() {
     assert_eq!(
         retry,
         vec![Resend {
+            origin: BannerOrigin::User,
             started: t2,
             surface_id: S,
             cols: 80,
@@ -377,4 +379,24 @@ fn a_dismissed_manual_retry_still_skips_the_target_check() {
     sync.abandon_due(due, |_| false, |_, target| target != (80, 24));
     assert!(sync.take_due(due).is_empty());
     assert_eq!(failed(&sync), vec![S], "실패 배너가 돌아온다");
+}
+
+#[test]
+fn automatic_retry_preserves_resize_origin_per_surface() {
+    let (mut sync, t0) = acked();
+    for (id, origin) in [
+        (1, BannerOrigin::User),
+        (2, BannerOrigin::Agent),
+        (3, BannerOrigin::System),
+    ] {
+        sync.note_sent_from(id, 80, 24, t0, origin);
+    }
+    let due = sync.take_due(t0 + RESIZE_ACK_TIMEOUT);
+    assert_eq!(due.len(), 3);
+    for r in due {
+        sync.note_resent(r, t0 + RESIZE_ACK_TIMEOUT);
+    }
+    sync.on_rejected(2, 80, 24);
+    sync.take_due(t0 + RESIZE_ACK_TIMEOUT * 2);
+    assert_eq!(sync.banner_surfaces(), [1]);
 }

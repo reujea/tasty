@@ -187,6 +187,7 @@ impl PluginManager {
             failed_popup_opens: Vec::new(),
             popup_keys: Default::default(),
             popup_decls: HashMap::new(),
+            banner_inputs: Default::default(),
             banner_decls: HashMap::new(),
             banner_instances: HashMap::new(),
             next_banner_instance_id: 1,

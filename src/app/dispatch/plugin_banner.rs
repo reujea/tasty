@@ -44,10 +44,25 @@ fn owner(engine: &EngineRef<'_>, target: BannerTarget, caller: Option<&str>) -> 
 impl App {
     pub(crate) fn open_plugin_banner(
         &mut self,
-        caller: Option<&str>,
+        caller: Option<(&str, Option<u64>)>,
         banner_id: &str,
         target: BannerTarget,
     ) -> Result<u64, String> {
+        let caller = match caller {
+            Some((plugin, request))
+                if self
+                    .plugin_manager
+                    .as_ref()
+                    .is_some_and(|m| m.has_banner_input(plugin, request)) =>
+            {
+                Some(plugin)
+            }
+            None if cfg!(debug_assertions) => None,
+            _ => {
+                tracing::debug!(?caller, "banner requires a user action");
+                return Err("banner.open: a user input or command callback is required".to_owned());
+            }
+        };
         let (wid, plugin) = {
             let mut matches = self.engines().windows().filter_map(|(wid, engine)| {
                 self.view.views.get(&wid)?.as_main()?;
@@ -88,16 +103,19 @@ impl App {
             .ok_or("banner.open: instance missing")?
             .1
             .contribute;
-        main.state.banners.push(BannerState::plugin_mesh(
-            scope(target),
-            plugin,
-            banner_id.to_owned(),
-            iid,
-            decl.ttl_seconds.map(|ttl| ttl.get()),
-            decl.size_hint
-                .map(|s| s.height.get() as f32)
-                .unwrap_or(DEFAULT_BANNER_MESH_HEIGHT.value()),
-        ));
+        main.state.banners.push_from(
+            tasty_model::banner_kind::BannerOrigin::User,
+            BannerState::plugin_mesh(
+                scope(target),
+                plugin,
+                banner_id.to_owned(),
+                iid,
+                decl.ttl_seconds.map(|ttl| ttl.get()),
+                decl.size_hint
+                    .map(|s| s.height.get() as f32)
+                    .unwrap_or(DEFAULT_BANNER_MESH_HEIGHT.value()),
+            ),
+        );
         if !main.state.banners.plugin_instances().any(|id| id == iid) {
             mgr.close_banner_instance(iid, BannerCloseReason::HostShutdown);
             return Err("banner.open: target queue is full".into());

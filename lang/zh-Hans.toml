@@ -4416,6 +4416,9 @@ about = "按 ID 在指定范围内显示横幅"
 [cli.help._root.debug.banner.show.arg.banner_id]
 help = "横幅 ID（例如 \"mouse-capture\"）"
 
+[cli.help._root.debug.banner.show.arg.origin]
+help = "触发横幅的操作来源"
+
 [cli.help._root.debug.banner.show.arg.scope]
 help = "目标范围令牌：view | workspace:<id> | pane:<id> | tab:<id> | surface:<id>"
 

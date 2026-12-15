@@ -5,10 +5,6 @@
 /// System은 도메인 요청에 사용하고 UI 조작을 자동으로 만드는 용도로 쓰지 않는다.
 #[derive(Debug, Clone)]
 pub enum IntentOrigin {
-    #[cfg_attr(
-        all(not(feature = "gui"), not(test)),
-        expect(dead_code, reason = "only the gui raises a user intent")
-    )]
     User {
         #[allow(dead_code)]
         source: UserSource,
@@ -21,10 +17,6 @@ pub enum IntentOrigin {
 }
 
 /// 사용자 요청 출처를 Debug 출력에 남기기 위한 값.
-#[cfg_attr(
-    not(feature = "gui"),
-    expect(dead_code, reason = "only the gui raises a user intent")
-)]
 #[derive(Debug, Clone)]
 pub enum UserSource {
     Shortcut(#[allow(dead_code)] &'static str),
@@ -41,6 +33,16 @@ pub enum AgentSource {
     Cli,
     /// 원격 client가 forward한 구조 요청. 원격 쪽 사용자 조작이어도 이 호스트에서는 에이전트 요청이다.
     Remote,
+}
+
+impl From<&IntentOrigin> for tasty_model::banner_kind::BannerOrigin {
+    fn from(origin: &IntentOrigin) -> Self {
+        match origin {
+            IntentOrigin::User { .. } => Self::User,
+            IntentOrigin::Agent { .. } => Self::Agent,
+            IntentOrigin::System => Self::System,
+        }
+    }
 }
 
 impl IntentOrigin {

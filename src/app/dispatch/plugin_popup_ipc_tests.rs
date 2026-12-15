@@ -415,6 +415,11 @@ mod app_level {
             }
             ran = true;
             let window = crate::app::auto_attach::test_rig::restore_hidden_window(&mut app, active);
+            app.plugin_manager
+                .as_mut()
+                .unwrap()
+                .send_command_invoke(PLUGIN, 1, "show");
+            let origin = stub.next_request().unwrap().id;
             let mut ids = Vec::new();
             for (kind, id) in [("workspace", 1), ("pane", 10), ("tab", 102)] {
                 let decl = json!({"banner_id":kind,"decl":{"scope_kind":kind}});
@@ -422,7 +427,10 @@ mod app_level {
                     call(&mut app, &stub, 1, "banner.declare", decl)["result"],
                     json!({})
                 );
-                let open = json!({"banner_id":kind,"target":{"kind":kind,"id":id}});
+                let mut open = json!({"banner_id":kind,"target":{"kind":kind,"id":id}});
+                let denied = call(&mut app, &stub, 5, "banner.open", open.clone());
+                assert!(denied["error"].as_str().unwrap().contains("user input"));
+                open["origin_request_id"] = json!(origin);
                 let reply = call(&mut app, &stub, 2, "banner.open", open.clone());
                 let iid = reply["result"]["instance_id"].as_u64().expect("instance");
                 assert_eq!(
@@ -442,7 +450,7 @@ mod app_level {
                         &stub,
                         4,
                         "banner.open",
-                        json!({"banner_id":"tab","target":target})
+                        json!({"banner_id":"tab","target":target,"origin_request_id":origin})
                     )["error"]
                         .is_string()
                 );

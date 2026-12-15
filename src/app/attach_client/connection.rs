@@ -250,6 +250,13 @@ impl App {
                     agent_requests: Default::default(),
                     next_delta_focus: None,
                     resize_sync: ResizeSync::for_connection(resize_acks),
+                    resize_origin: if target.user || target.user_connect {
+                        tasty_model::banner_kind::BannerOrigin::User
+                    } else if target.row.is_some() && !target.explicit {
+                        tasty_model::banner_kind::BannerOrigin::System
+                    } else {
+                        tasty_model::banner_kind::BannerOrigin::Agent
+                    },
                     markdown_requests: Default::default(),
                     remote_label: format!("127.0.0.1:{port}"),
                     notification_sounds: 0,

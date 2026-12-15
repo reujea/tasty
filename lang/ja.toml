@@ -4268,6 +4268,9 @@ about = "IDで指定範囲にバナーを表示"
 [cli.help._root.debug.banner.show.arg.banner_id]
 help = "バナーID（例：\"mouse-capture\"）"
 
+[cli.help._root.debug.banner.show.arg.origin]
+help = "バナーを表示する操作の起点"
+
 [cli.help._root.debug.banner.show.arg.scope]
 help = "対象範囲トークン：view | workspace:<id> | pane:<id> | tab:<id> | surface:<id>"
 

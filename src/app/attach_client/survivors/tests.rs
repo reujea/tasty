@@ -1027,3 +1027,50 @@ fn a_workflow_graph_placeholder_restores_its_target_and_the_old_names_do_not() {
             .is_none()
     );
 }
+
+#[test]
+fn resize_failure_after_reconnect_uses_the_original_attach_origin() {
+    use crate::adapters::ui::{BannerManager, attach_size_sync::AttachSizeSyncs};
+    use crate::app::attach_client::{resize_sync::size_failure, tests::test_session};
+    use tasty_model::banner_kind::BannerOrigin;
+    use tasty_remote::resize_sync::RESIZE_ACK_TIMEOUT;
+    let (_, mut session) = crate::state::tests::test_state();
+    let mut engine = session.borrow_mut();
+    supply_ids(&engine);
+    let ids = test_ids();
+    let (tx, _rx) = tasty_remote::connection::channel();
+    let tree = vec![serde_json::json!({"remote_id":10,"role":"terminal","cols":100,"rows":30})];
+    let mapping = merge_through_unplaced(&HashMap::new(), &tree, &ids, &tx, &mut engine).unwrap();
+    let mut client = test_session(7, mapping.remote_to_local);
+    let state = &mut client.state;
+    for origin in [
+        BannerOrigin::User,
+        BannerOrigin::Agent,
+        BannerOrigin::System,
+    ] {
+        state.resize_origin = origin;
+        reconnect_through_unplaced(
+            &mut state.remote_to_local,
+            &mut state.resize_sync,
+            true,
+            &tree,
+            &ids,
+            &tx,
+            &mut engine,
+        )
+        .unwrap();
+        let now = std::time::Instant::now();
+        let sync = &mut state.resize_sync;
+        sync.note_sent_from(10, 120, 40, now, BannerOrigin::User);
+        let [retry] = sync.take_due(now + RESIZE_ACK_TIMEOUT)[..] else {
+            panic!("one retry")
+        };
+        sync.note_resent(retry, now + RESIZE_ACK_TIMEOUT);
+        assert!(sync.take_due(now + RESIZE_ACK_TIMEOUT * 2).is_empty());
+        let mut ui = AttachSizeSyncs::default();
+        ui.replace(HashMap::from([size_failure(state).unwrap()]));
+        let mut banners = BannerManager::new();
+        ui.sync_banner(&mut banners, Some(7), |_| Some("terminal".to_owned()));
+        assert_eq!(banners.has_any(), origin == BannerOrigin::User);
+    }
+}

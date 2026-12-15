@@ -109,7 +109,7 @@ impl FrameEffect {
         origin: &IntentOrigin,
     ) {
         match self {
-            Self::Geometry(effect) => effect.apply(engine),
+            Self::Geometry(effect) => effect.apply(engine, origin),
             Self::Inputs(effect) => effect.apply(engine, plugins),
             Self::Draw(effect) => effect.apply(engine, plugins, origin),
         }
@@ -117,7 +117,7 @@ impl FrameEffect {
 }
 
 impl GeometryEffect {
-    fn apply(&self, engine: &mut EngineMut<'_>) {
+    fn apply(&self, engine: &mut EngineMut<'_>, origin: &IntentOrigin) {
         match self {
             Self::DefaultGrid { cols, rows } => {
                 engine.runtime.default_cols = *cols;
@@ -129,7 +129,7 @@ impl GeometryEffect {
                     .filter(|(binding, _)| binding.current(&engine.as_ref()))
                     .map(|(_, target)| *target)
                     .collect();
-                crate::app::services::AppServices::resize_terminals(engine, targets);
+                crate::app::services::AppServices::resize_terminals(engine, targets, origin.into());
             }
         }
     }

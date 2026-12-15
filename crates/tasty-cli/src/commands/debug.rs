@@ -517,6 +517,9 @@ pub enum BannerDebugCommands {
         /// Banner id (e.g. "mouse-capture")
         #[arg(long)]
         banner_id: String,
+        /// Origin of the operation that triggered the banner
+        #[arg(long,default_value="user",value_parser=["user","agent","system"])]
+        origin: String,
         /// Target scope token: view | workspace:<id> | pane:<id> | tab:<id> | surface:<id>
         #[arg(long)]
         scope: String,

@@ -464,6 +464,7 @@ pub struct PluginManager {
     /// plugin이 실행 중에 `popup.declare`로 등록한 팝업 선언. 키는 (plugin id, popup id).
     /// 프로세스가 끝나면 지운다.
     pub(super) popup_decls: HashMap<(String, String), tasty_plugin_protocol::popup_decl::PopupDecl>,
+    banner_inputs: std::cell::RefCell<banner::BannerInputs>,
     pub(super) banner_decls: HashMap<(String, String), tasty_plugin_protocol::BannerDecl>,
     /// 현재 열려 있는 banner 인스턴스(A3). host가 발급한 `instance_id`를 키로 사용.
     pub(super) banner_instances: HashMap<u64, BannerInstance>,

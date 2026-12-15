@@ -9,6 +9,7 @@ use super::banner::{BannerManager, BannerScope, BannerState};
 /// 한 mirror 워크스페이스의 실패 상태.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SizeSyncFailure {
+    pub(crate) origin: tasty_model::banner_kind::BannerOrigin,
     /// 실패했거나 다시 시도 중인 로컬 surface. 원격 ID 순이다.
     pub(crate) surfaces: Vec<u32>,
     /// 배너의 다시 시도 응답을 기다리는 중인지.
@@ -51,7 +52,11 @@ impl AttachSizeSyncs {
                 failure.retrying,
             ))
         });
-        banners.sync_attach_size_sync(desired);
+        let origin = active
+            .and_then(|id| self.by_workspace.get(&id))
+            .map(|f| f.origin)
+            .unwrap_or_default();
+        banners.sync_attach_size_sync(desired, origin);
     }
 }
 
@@ -61,7 +66,14 @@ mod tests {
 
     fn syncs(surfaces: Vec<u32>, retrying: bool) -> AttachSizeSyncs {
         let mut s = AttachSizeSyncs::default();
-        assert!(s.replace(HashMap::from([(7, SizeSyncFailure { surfaces, retrying })])));
+        assert!(s.replace(HashMap::from([(
+            7,
+            SizeSyncFailure {
+                origin: tasty_model::banner_kind::BannerOrigin::User,
+                surfaces,
+                retrying
+            }
+        )])));
         s
     }
 
@@ -71,6 +83,22 @@ mod tests {
 
     fn shown(banners: &BannerManager) -> Vec<BannerState> {
         banners.shown_banners().cloned().collect()
+    }
+
+    #[test]
+    fn only_a_user_attach_shows_failure_even_when_retrying() {
+        let mut s = syncs(vec![3], true);
+        let mut banners = BannerManager::new();
+        s.sync_banner(&mut banners, Some(7), name);
+        assert_eq!(shown(&banners).len(), 1);
+        for origin in [
+            tasty_model::banner_kind::BannerOrigin::System,
+            tasty_model::banner_kind::BannerOrigin::Agent,
+        ] {
+            s.by_workspace.get_mut(&7).unwrap().origin = origin;
+            s.sync_banner(&mut banners, Some(7), name);
+            assert!(shown(&banners).is_empty());
+        }
     }
 
     #[test]
@@ -102,6 +130,7 @@ mod tests {
         assert!(!s.replace(HashMap::from([(
             7,
             SizeSyncFailure {
+                origin: tasty_model::banner_kind::BannerOrigin::User,
                 surfaces: vec![3],
                 retrying: false
             }
@@ -109,6 +138,7 @@ mod tests {
         assert!(s.replace(HashMap::from([(
             7,
             SizeSyncFailure {
+                origin: tasty_model::banner_kind::BannerOrigin::User,
                 surfaces: vec![3],
                 retrying: true
             }

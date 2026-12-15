@@ -341,7 +341,11 @@ impl App {
             serde_json::from_value::<tasty_plugin_protocol::BannerShowParams>(call.params.clone())
                 .map_err(|e| format!("banner.open: {e}"))
                 .and_then(|p| {
-                    self.open_plugin_banner(Some(&call.plugin_id), &p.banner_id, p.target)
+                    self.open_plugin_banner(
+                        Some((&call.plugin_id, p.origin_request_id)),
+                        &p.banner_id,
+                        p.target,
+                    )
                 });
         if let Some(mgr) = self.plugin_manager.as_mut() {
             match result {

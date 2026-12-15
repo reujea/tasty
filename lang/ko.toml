@@ -4268,6 +4268,9 @@ about = "ID로 지정 범위에 배너 표시"
 [cli.help._root.debug.banner.show.arg.banner_id]
 help = "배너 ID(예: \"mouse-capture\")"
 
+[cli.help._root.debug.banner.show.arg.origin]
+help = "배너를 띄우는 작업의 출처"
+
 [cli.help._root.debug.banner.show.arg.scope]
 help = "대상 범위 토큰: view | workspace:<id> | pane:<id> | tab:<id> | surface:<id>"
 

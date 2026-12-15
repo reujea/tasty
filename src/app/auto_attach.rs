@@ -298,6 +298,14 @@ impl App {
     /// 시도하더라도 자동 연결이라 false다.
     pub(crate) fn connect_saved_row(&mut self, row: u32, explicit: bool) {
         self.connect_saved_row_with_run(row, explicit, None);
+        if explicit {
+            self.state.mirror_attempts.mark_user_connect(row);
+            if let Some(sess) = self.remote.sessions.iter_mut().find(|s| {
+                s.state.saved_row == Some(row) && s.state.phase == SessionState::Reconnecting
+            }) {
+                sess.state.resize_origin = tasty_model::banner_kind::BannerOrigin::User;
+            }
+        }
     }
 
     /// `run`이 있으면 이 연결의 결과를 그 run에 남긴다(`remote.attach`가 기존 행에 합류할 때).

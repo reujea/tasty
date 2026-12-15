@@ -36,6 +36,9 @@ impl PluginManager {
         // 큐 포화와 연결 종료를 구분할 수 있도록 RequestSendError도 기록한다.
         match proc.try_send_request(req) {
             Ok(()) => {
+                if method == protocol::METHOD_COMMAND_INVOKE {
+                    self.note_banner_input(plugin_id, id);
+                }
                 self.pending_requests
                     .insert(id, PendingRequest::now(plugin_id, kind));
                 super::RemotePublication::Sent(proc.reply_binding())

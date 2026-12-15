@@ -112,6 +112,7 @@ impl PluginManager {
     }
 
     pub(super) fn handle_plugin_response(&mut self, plugin_id: &str, resp: PluginResponse) {
+        self.finish_banner_input(plugin_id, resp.id);
         if self.pending_requests.get(&resp.id).is_some_and(|pending| {
             matches!(pending.kind, PendingRequestKind::SurfaceRetire { .. })
                 && pending.to != plugin_id

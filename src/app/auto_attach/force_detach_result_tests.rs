@@ -291,6 +291,7 @@ pub(super) fn first_connect_target(app: &App, explicit: bool) -> PendingMirrorIn
         resync: false,
         run: None,
         user: false,
+        user_connect: false,
         explicit,
         manual: None,
         profile: Some("rv".to_string()),
@@ -438,6 +439,7 @@ fn an_explicit_connect_joining_an_automatic_reconnect_keeps_it() {
         registered_attempt(&app).explicit,
         "the joined attempt is explicit"
     );
+    assert!(registered_attempt(&app).user_connect);
     force_detach_the_other_row(&mut app);
     app.maybe_trigger_reconnect(Some(ROW), None);
     assert!(
@@ -477,6 +479,7 @@ fn a_remote_connect_joining_an_automatic_reconnect_keeps_it() {
         registered_attempt(&app).explicit,
         "the joined attempt is explicit"
     );
+    assert!(!registered_attempt(&app).user_connect);
     force_detach_the_other_row(&mut app);
     app.maybe_trigger_reconnect(Some(ROW), None);
     assert!(

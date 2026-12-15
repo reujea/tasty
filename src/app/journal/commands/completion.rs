@@ -441,6 +441,7 @@ impl JournalApplication {
             && !completed.idempotent_replay
             && let Some(created) = pending.created
         {
+            record_shell_origin(sessions, &created, &pending.reply);
             #[cfg(feature = "gui")]
             if let Reply::Intent {
                 view: Some(view),
@@ -561,4 +562,28 @@ fn tag_plugin_session(
         surface,
         generation,
     })
+}
+
+fn record_shell_origin(
+    sessions: &mut [&mut EngineSession],
+    created: &create::Completed,
+    reply: &Reply,
+) {
+    if let Some(session) = sessions
+        .iter_mut()
+        .find(|session| session.id == created.engine)
+        && session
+            .runtime
+            .terminals
+            .generation(created.surface)
+            .is_some()
+    {
+        use tasty_model::banner_kind::BannerOrigin;
+        let origin = match reply {
+            Reply::Intent { origin, .. } => BannerOrigin::from(origin),
+            Reply::Ipc(_) | Reply::Plugin { .. } | Reply::Remote(_) => BannerOrigin::Agent,
+            _ => BannerOrigin::System,
+        };
+        session.live.shell_origins.insert(created.surface, origin);
+    }
 }
