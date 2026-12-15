@@ -21,6 +21,8 @@
 
 ### Changed
 
+- (BREAK) 스크립트 상태 조회와 허용 명령을 `tasty surface script-gate`와 `tasty surface script-gate-allow`로 변경했다. IPC는 `surface.script_gate`, `surface.script_gate_allow`를 쓴다. 기존 인자와 응답 형식은 유지한다.
+
 - 프리셋 편집기는 등록된 플러그인의 필드만 표시한다. 플러그인이 꺼져도 저장한 화면 종류와 매개변수는 유지한다.
 
 - 디버그 배너 목록에서 호스트와 플러그인 배너가 모두 인스턴스 ID를 표시한다. `tasty debug banner close-instance`로 대기 중인 항목도 개별적으로 닫을 수 있다.

@@ -336,11 +336,11 @@ pub fn command_to_request(command: &Commands) -> JsonRpcRequest {
                 "surface.locate",
                 serde_json::json!({ "surface_id": surface }),
             ),
-            SurfaceCommands::HtmlScript { surface } => (
-                "surface.html_script",
+            SurfaceCommands::ScriptGate { surface } => (
+                "surface.script_gate",
                 serde_json::json!({ "surface_id": surface }),
             ),
-            SurfaceCommands::HtmlScriptAllow {
+            SurfaceCommands::ScriptGateAllow {
                 surface,
                 url,
                 fingerprint,
@@ -352,7 +352,7 @@ pub fn command_to_request(command: &Commands) -> JsonRpcRequest {
                 if let Some(fingerprint) = fingerprint {
                     params["fingerprint"] = serde_json::json!(fingerprint);
                 }
-                ("surface.html_script_allow", params)
+                ("surface.script_gate_allow", params)
             }
             SurfaceCommands::HtmlRemoteAllow {
                 surface,

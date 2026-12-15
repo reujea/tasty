@@ -170,7 +170,7 @@ fn assert_child_side(locale: &str) {
     assert_eq!(entries.len(), 1);
     let mut cmd = tasty_cli::dynamic::build_augmented_cli(&entries);
     let surface = cmd.find_subcommand_mut("surface").unwrap();
-    for name in ["html-script-allow", "html-remote-allow"] {
+    for name in ["script-gate-allow", "html-remote-allow"] {
         let help = surface
             .find_subcommand_mut(name)
             .unwrap()
@@ -242,7 +242,7 @@ fn assert_english_matches_clap() {
     for path in [
         &["new"][..],
         &["surface", "completion"],
-        &["surface", "html-script-allow"],
+        &["surface", "script-gate-allow"],
         &["surface", "html-remote-allow"],
         &["read", "since-mark"],
     ] {

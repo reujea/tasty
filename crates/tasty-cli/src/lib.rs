@@ -863,9 +863,9 @@ mod workspace_category_tests {
     }
 
     #[test]
-    fn surface_html_script_maps_to_ipc() {
-        let r = req(&["tasty", "surface", "html-script", "--surface", "42"]);
-        assert_eq!(r.method, "surface.html_script");
+    fn surface_script_gate_maps_to_ipc() {
+        let r = req(&["tasty", "surface", "script-gate", "--surface", "42"]);
+        assert_eq!(r.method, "surface.script_gate");
         assert_eq!(r.params["surface_id"], 42);
     }
 
@@ -892,14 +892,14 @@ mod workspace_category_tests {
     }
 
     #[test]
-    fn surface_html_script_allow_maps_to_ipc() {
-        let r = req(&["tasty", "surface", "html-script-allow", "--surface", "42"]);
-        assert_eq!(r.method, "surface.html_script_allow");
+    fn surface_script_gate_allow_maps_to_ipc() {
+        let r = req(&["tasty", "surface", "script-gate-allow", "--surface", "42"]);
+        assert_eq!(r.method, "surface.script_gate_allow");
         assert_eq!(r.params, serde_json::json!({ "surface_id": 42 }));
         let r = req(&[
             "tasty",
             "surface",
-            "html-script-allow",
+            "script-gate-allow",
             "--surface",
             "42",
             "--url",

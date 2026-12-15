@@ -2,7 +2,7 @@
 
 ## 원칙과 현재 동작
 
-[주체별 원칙](../../principles/control-and-data.md)에 따라 포커스와 무관한 문서 실행 제어와 사용자 입력 재현은 구분한다. 스크립트 허용은 포커스와 무관한 문서 실행 제어이므로 release에서 사용자(배너)와 에이전트(`surface.html_script_allow`) 모두 할 수 있다. 원본 스캔은 [응답성 원칙](../../principles/performance-and-settings.md)에 따라 UI 스레드 밖에서 한다(아래 [스캔](#스캔)). Windows·macOS의 결정 보류는 Tasty 실 기기에서 측정하지 않았다. native 생성자·gate의 ARM 교차 컴파일과 전체 GUI 앱 빌드는 검증 범위가 다르다(아래 [OS별 적용](#os별-적용)).
+[주체별 원칙](../../principles/control-and-data.md)에 따라 포커스와 무관한 문서 실행 제어와 사용자 입력 재현은 구분한다. 스크립트 허용은 포커스와 무관한 문서 실행 제어이므로 release에서 사용자(배너)와 에이전트(`surface.script_gate_allow`) 모두 할 수 있다. 원본 스캔은 [응답성 원칙](../../principles/performance-and-settings.md)에 따라 UI 스레드 밖에서 한다(아래 [스캔](#스캔)). Windows·macOS의 결정 보류는 Tasty 실 기기에서 측정하지 않았다. native 생성자·gate의 ARM 교차 컴파일과 전체 GUI 앱 빌드는 검증 범위가 다르다(아래 [OS별 적용](#os별-적용)).
 
 - **Status**: Implemented (bundled plugin)
 - **주체**: 로컬 사용자 (GUI surface) · AI Agent (`tasty html` CLI)
@@ -41,10 +41,10 @@ HTML / 웹 콘텐츠를 보는 **`html` surface 종류**를 제공한다. `rende
   - 로드 실패: backend가 main frame 로드 실패를 알리면(WebKitGTK `load-failed`·web process 종료, WKWebView `didFail`·`didFailProvisional`·web content process 종료, WebView2 `NavigationCompleted` 실패·렌더러/브라우저 프로세스 종료) `HtmlScriptState::on_load_failed`가 실패 표지를 세운다. 표지가 있는 동안 배너 단계는 `hidden`이고 탭 표지는 없다. 재로드 중 배너도 페이드 없이 바로 내린다. 둘 다 이전 문서를 가리키고 허용할 문서가 없기 때문이다. 다음 main frame commit이 표지를 지우고 배너·표지를 새 문서로 다시 정한다. commit 전의 재로드 시작만으로는 지우지 않는다.
     - chrome의 Failed와 이 실패 표지는 같은 로드의 실패에만 선다. 앞 로드의 실패로 판정한 신호는 둘 다 바꾸지 않는다. 앞 로드의 늦은 성공도 새 로드의 Loading을 Done으로 바꾸지 않는다(로드 세대 판정, [OS별 적용](#os별-적용)). web process 종료는 세대와 관계없이 둘 다 세운다. 화면 문서를 잃었기 때문이다. Linux는 요청과 WebKitGTK 신호 순서로 로드 세대를 구분한다.
   - 탭 표지: `HtmlScriptState::marker`가 표지를 정한다. 차단된 배너를 닫았으면 lock(`Blocked`), 현재 문서를 허용했으면 scriptFile(`Allowed`)이고 sandbox가 꺼져 있으면 없다. 탭 바는 이동 글리프 왼쪽에 `html_script_marker_hit` 칸과 `tab_status_gap`을 잡아 표지를 그린다. 탭에 html surface가 여럿이면 `Blocked`를 먼저 보인다. lock 클릭은 배너만 다시 보이며 탭 전환·포커스 변경은 하지 않는다. scriptFile은 툴팁만 있다. 표지 툴팁은 [탭 스트립 툴팁 규칙](../../design/systems/banner.md#탭-스트립-툴팁)을 따라 탭 위쪽에 뜨므로 html 탭이 활성이어도 WebView에 가려지지 않는다.
-  - 조회: `tasty surface html-script --surface <id>`(IPC `surface.html_script`)가 현재 문서의 URL·감지 결과(`none`/`scripts`/`scripts_remote_only`)·지문, 허용 기록, 현재 JS 적용 값, 로드 진행 여부(`loading`, 로드 시작 뒤 commit 전이면 `true`), 스캔 진행 여부(`scanning`, 작업 스레드의 스캔이 끝나지 않았으면 `true`. 이때 `document.fingerprint`는 `null`일 수 있다), 배너 단계(`hidden`/`blocked`/`loading`/`reloading`)와 표지(`viewed`·`pending_view`·`shown`·`dismissed`)를 돌려준다. 읽기만 하므로 배너를 띄우거나 사용자가 본 것으로 기록하지 않는다. html이 아닌 surface는 거절하고 헤드리스 빌드는 빌드 미지원 오류(`-32017`)로 답한다.
-  - 허용: 사용자는 배너의 허용 버튼으로, 에이전트는 `tasty surface html-script-allow --surface <id> [--url <url> --fingerprint <hex>]`(IPC `surface.html_script_allow`, release, 권한 `surface.write`)로 허용한다. 둘 다 `HtmlScriptState::allow_current`로 현재 문서의 URL·지문을 허용 기록에 넣고 재로드를 요청한다. 에이전트 경로는 포커스·선택·활성 탭과 배너 표지를 바꾸지 않는다.
+  - 조회: `tasty surface script-gate --surface <id>`(IPC `surface.script_gate`)가 현재 문서의 URL·감지 결과(`none`/`scripts`/`scripts_remote_only`)·지문, 허용 기록, 현재 JS 적용 값, 로드 진행 여부(`loading`, 로드 시작 뒤 commit 전이면 `true`), 스캔 진행 여부(`scanning`, 작업 스레드의 스캔이 끝나지 않았으면 `true`. 이때 `document.fingerprint`는 `null`일 수 있다), 배너 단계(`hidden`/`blocked`/`loading`/`reloading`)와 표지(`viewed`·`pending_view`·`shown`·`dismissed`)를 돌려준다. 읽기만 하므로 배너를 띄우거나 사용자가 본 것으로 기록하지 않는다. html이 아닌 surface는 거절하고 헤드리스 빌드는 빌드 미지원 오류(`-32017`)로 답한다.
+  - 허용: 사용자는 배너의 허용 버튼으로, 에이전트는 `tasty surface script-gate-allow --surface <id> [--url <url> --fingerprint <hex>]`(IPC `surface.script_gate_allow`, release, 권한 `surface.write`)로 허용한다. 둘 다 `HtmlScriptState::allow_current`로 현재 문서의 URL·지문을 허용 기록에 넣고 재로드를 요청한다. 에이전트 경로는 포커스·선택·활성 탭과 배너 표지를 바꾸지 않는다.
     - 응답은 `{surface_id, result, reload, document}`다. `result`는 새로 허용했으면 `allowed`(`reload: true`), 이미 허용된 문서면 `already_allowed`(`reload: false`, 재로드하지 않음)다.
-    - `url`·`fingerprint`는 `surface.html_script` 조회의 `document.url`·`document.fingerprint`를 넘긴다. 현재 문서와 다르면 허용하지 않는다. 생략하면 그 비교를 하지 않는다.
+    - `url`·`fingerprint`는 `surface.script_gate` 조회의 `document.url`·`document.fingerprint`를 넘긴다. 현재 문서와 다르면 허용하지 않는다. 생략하면 그 비교를 하지 않는다.
     - 거절은 `-32022`이고 `error.data.reason`으로 이유를 구분한다. `document_changed`(조회 뒤 문서가 바뀌었다), `loading`(새 문서가 commit 전이다), `no_document`(commit된 문서가 없다), `no_fingerprint`(`file://`이 아니거나 응답 단계 없이 commit된 문서다). `error.data.document`에 현재 문서를 싣는다. 거절하면 상태를 바꾸지 않는다.
     - 대상은 kind가 `script_gate`를 선언한 surface다(번들 html. kind 이름은 보지 않는다). 선언하지 않은 kind의 surface·없는 surface·미지원 placeholder는 invalid params로 거절하고, 헤드리스 빌드는 `-32017`로 답한다.
 - **문서 주소와 히스토리** — 주소 표시용 주소는 backend가 관측한 commit 주소다. `webview_url()`은 호스트가 넣은 주소라 페이지 안 이동을 반영하지 않으므로 표시에 쓰지 않는다.
@@ -74,7 +74,7 @@ HTML / 웹 콘텐츠를 보는 **`html` surface 종류**를 제공한다. `rende
   - 같은 redraw에서는 사용자 탐색 큐를 먼저, 에이전트 히스토리 큐를 다음에 처리한다.
   - 창이 없는 parked 세션의 surface도 대상 확인을 통과해 `queued: true`로 답하고, 요청은 그 세션의 큐에 쌓인다. 창이 복원되면 첫 redraw가 WebView를 새로 만들고 초기 로드를 시작한 뒤 큐를 적용한다. 새 WebView는 히스토리가 없고 아직 commit한 문서도 없어 뒤로·앞으로·새로고침 모두 갈 곳 없는 이동으로 버려진다(코드 순서와 공통 주소 선택 규칙에 따른 서술이며 실제 실행으로 재지 않았다).
   - 핸들러가 관측 사본(`surface.html_nav`가 읽는 값)으로 미리 판정하지 않는 이유: 사본은 redraw 때만 갱신된다. Linux 실제 실행에서 뒤로 간 뒤 3초 동안 다른 요청 없이 기다렸다가 앞으로를 요청하면, 사본의 `can_go_forward`가 아직 `false`라 4회 중 2회 갈 수 있는 이동을 거절했다. 그래서 판정은 적용 시점의 backend 값으로만 한다.
-  - 대상은 kind가 `address_band`를 선언한 surface다. `surface.html_nav`도 같은 대상 확인을 쓴다. 선언하지 않은 kind의 surface와 없는 surface는 invalid params로 거절한다. 스크립트 조회·허용(`surface.html_script`·`surface.html_script_allow`·`surface.html_remote_allow`)은 `script_gate`를 본다. 협상된 HTML mirror의 Reload는 새 entry를 받고 수신량·크기 허용을 초기화한다. Back·Forward는 적용하지 않으며 미지원 placeholder는 거절한다. 원격 호스트로 스크립트 허용을 전달하지 않는다. 헤드리스 빌드는 `-32017`로 답한다.
+  - 대상은 kind가 `address_band`를 선언한 surface다. `surface.html_nav`도 같은 대상 확인을 쓴다. 선언하지 않은 kind의 surface와 없는 surface는 invalid params로 거절한다. 스크립트 조회·허용(`surface.script_gate`·`surface.script_gate_allow`·`surface.html_remote_allow`)은 `script_gate`를 본다. 협상된 HTML mirror의 Reload는 새 entry를 받고 수신량·크기 허용을 초기화한다. Back·Forward는 적용하지 않으며 미지원 placeholder는 거절한다. 원격 호스트로 스크립트 허용을 전달하지 않는다. 헤드리스 빌드는 `-32017`로 답한다.
   - 멱등 계약은 Mutate다. 앞 이동이 적용된 뒤(다른 redraw)에 같은 요청을 다시 보내면 두 단계 이동하거나 두 번 새로고침한다(Linux 측정: 약 0.1초 간격으로 보낸 뒤로 두 번은 다른 redraw에 적용되어 c에서 a까지 갔다, 3회).
   - 같은 redraw에 들어간 요청들은 모두 이동 전 항목을 기준으로 판정하고 실행한다. 앞 이동의 commit 전이기 때문이다. Linux(WebKitGTK)에서 측정한 결과는 다음과 같다. 요청을 한 redraw에 모으려고 debug `gpu-stall`로 이벤트 루프를 멈춘 사이에 보냈고, 적용 로그의 두 줄 간격은 0.02~0.27ms였다.
     - 뒤로 두 번: 두 번째도 갈 곳이 있다고 판정해 실행했지만 한 단계만 이동했다(c → b, 3회).
@@ -102,7 +102,7 @@ html surface 위쪽에 host가 주소 띠를 그린다. 주소 띠는 leaf 맨 �
 - **겹친 바인딩** — 띠가 포커스를 가진 동안 한 키가 편집·주소창 포커스·공통 새로고침 중 여럿에 묶여 있으면 편집, 주소창 포커스, 새로고침 순으로 하나만 고른다. 예를 들어 `copy`와 새로고침에 같은 `F5`를 주면 먼저 복사를 판정한다. 복사할 선택이 있으면 복사만 하고, 없으면 공통 판정이 키를 넘긴 뒤 남은 바인딩으로 판정해 새로고침한다. 다른 바인딩과 겹치지 않은 새로고침 키(기본 `F5`)는 그대로 그 surface를 새로고침한다.
 - **편집 중 에이전트 변경** — 사용자가 편집하는 동안 에이전트가 `tasty html open`으로 주소를 바꾸면 입력 텍스트와 포커스는 그대로이고 표지도 없다. Esc는 그때의 commit 주소로 되돌린다. 에이전트 경로는 띠에 포커스를 주지 않는다.
 - **Esc** — 편집을 취소하고 기다리던 파일 확인을 버린 뒤 commit 주소로 돌아간다. 실패한 시도 주소로 되돌리지 않는다.
-- **원격 콘텐츠 표지** — 원격 안내가 화면에 없을 때(닫았거나, 정적 참조 없이 OS가 차단을 알렸거나, 허용했을 때) 주소 입력란 끝에 표지를 둔다. mirror의 건너뛴 파일 Tag가 있으면 그 뒤다. 표지 칸(`html-remote-marker-hit`, 20)은 주소 말줄임 예산에 들어가 주소가 먼저 줄고 표지는 줄지 않는다. 차단 표지는 globeOff(`html-remote-marker-fg`)이고 hover 채움(`html-remote-marker-hover-bg`)이 있으며, 누르면 원격 안내를 다시 보일 뿐 허용하지 않는다. 그 누름은 주소 입력 편집을 시작하지 않는다. 허용 표지는 globe(`html-remote-marker-allowed-fg`)이고 툴팁만 있다. 툴팁은 위쪽에 뜨고 WebView 영역을 피한다(`placement_clear_of_native`). 허용 즉시 `html-script` 조회의 `remote.marker`는 `allowed`가 된다. 주소 칸은 원격 안내가 재로딩 중이거나 흐려지는 동안 표지를 숨긴다. 이후 스크립트 허용으로 재로드할 때는 원격 안내가 사라진 상태라 허용 표지가 보인다. mirror·HTTP view에는 원격 안내와 표지가 없다.
+- **원격 콘텐츠 표지** — 원격 안내가 화면에 없을 때(닫았거나, 정적 참조 없이 OS가 차단을 알렸거나, 허용했을 때) 주소 입력란 끝에 표지를 둔다. mirror의 건너뛴 파일 Tag가 있으면 그 뒤다. 표지 칸(`html-remote-marker-hit`, 20)은 주소 말줄임 예산에 들어가 주소가 먼저 줄고 표지는 줄지 않는다. 차단 표지는 globeOff(`html-remote-marker-fg`)이고 hover 채움(`html-remote-marker-hover-bg`)이 있으며, 누르면 원격 안내를 다시 보일 뿐 허용하지 않는다. 그 누름은 주소 입력 편집을 시작하지 않는다. 허용 표지는 globe(`html-remote-marker-allowed-fg`)이고 툴팁만 있다. 툴팁은 위쪽에 뜨고 WebView 영역을 피한다(`placement_clear_of_native`). 허용 즉시 `script-gate` 조회의 `remote.marker`는 `allowed`가 된다. 주소 칸은 원격 안내가 재로딩 중이거나 흐려지는 동안 표지를 숨긴다. 이후 스크립트 허용으로 재로드할 때는 원격 안내가 사라진 상태라 허용 표지가 보인다. mirror·HTTP view에는 원격 안내와 표지가 없다.
 - **mirror** — 협상된 entry mirror에는 원격 경로의 읽기 전용 입력란과 새로고침만 그린다. 미지원 placeholder에는 띠를 숨긴다.
 - **같은 문서 판정** — 띠로 연 주소의 같은 문서 `#fragment` 판정도 위 "사용자 탐색"과 같은 문자열 비교다. 입력 해석은 파일 시스템 정규화를 하지 않으므로 표기가 다른 같은 파일은 새 로드가 된다.
 - **색** — 편집 중이 아닌 실제 주소는 `html-address-value-fg`(text-secondary-raised), 편집 중에는 `input-fg`, mirror의 읽기 전용 주소는 `input-readonly-fg`다. placeholder와 비활성은 기존 역할을 쓴다. 기하는 `html-address-*`·입력·배너 토큰이다.
@@ -128,7 +128,7 @@ html surface 위쪽에 host가 주소 띠를 그린다. 주소 띠는 leaf 맨 �
 정규 파일만 스캔한다. FIFO·장치 파일은 거절하므로 지문이 없고, JS가 꺼진 채 허용할 수 없다.
 스캔은 UI 스레드 밖에서 한다. 응답 단계는 그 로드의 스캔 표(ticket)를 받고, 파일 읽기와 전체 해시는 작업 스레드가 한다.
 
-- 허용 기록과 URL이 다른 응답은 스캔 결과와 관계없이 JS 값이 같다(sandbox가 켜져 있으면 끔, 꺼져 있으면 켬). 그래서 결정은 바로 하고 스캔은 작업 스레드(`html-script-scan`)가 끝낸다. 결과가 붙는 범위와 버리는 경우는 아래 "표의 범위"에 있다.
+- 허용 기록과 URL이 다른 응답은 스캔 결과와 관계없이 JS 값이 같다(sandbox가 켜져 있으면 끔, 꺼져 있으면 켬). 그래서 결정은 바로 하고 스캔은 작업 스레드(`script-gate-scan`)가 끝낸다. 결과가 붙는 범위와 버리는 경우는 아래 "표의 범위"에 있다.
 - 허용 기록과 같은 URL의 응답(허용 직후 재로드, 허용한 문서의 재로드)은 지문이 JS 값을 정한다. Linux는 응답 결정을 보류하고 작업 스레드에서 파일만 읽는다. 상태 반영과 표 확인은 결정을 넘기는 GTK 작업 안에서 그 직전에 한다. 읽는 동안이나 읽기가 끝난 뒤 적용 전에 새 로드가 시작됐거나 다른 문서가 commit됐으면 표가 낡아 보류한 응답을 거절한다. macOS는 정책 결정 handler와 preferences를 붙잡아 두고 반환한다. Windows는 탐색을 취소한다. 두 플랫폼 모두 작업 스레드가 파일만 읽어 결과 칸에 넣고 그 윈도우를 깨운다. 그다음 WebView 동기화에서 UI 스레드가 표를 확인한 뒤 결정을 끝낸다. 표가 낡았으면 macOS는 Cancel로 끝내고 Windows는 다시 시작하지 않는다. 자세한 절차는 [OS별 적용](#os별-적용)에 있다.
 - 작업 스레드를 띄우지 못하면 UI 스레드에서 다시 읽지 않는다. 그 로드는 읽기 실패와 같이 지문 없는 문서가 된다(허용 불가). 이미 정한 JS 값은 바꾸지 않는다.
 - 스캔이 끝나기 전에 commit된 문서는 지문이 없는 상태로 기록되고 결과가 오면 채워진다. 이 동안 허용을 받지 않고(`AllowError::Loading`) 배너는 로드 중 단계로 허용 버튼을 비활성으로 그린다. 상태 조회의 `scanning`이 참이다.
@@ -393,7 +393,7 @@ backend는 실효값 `전역 설정 || 문서 단위 허용` 하나를 한 곳�
 
 ### 안내와 표지
 
-안내 판정은 스크립트 배너와 같은 열람 규칙([사용자가 봤다는 판정](#사용자가-봤다는-판정))을 따른다. 정적 원격 참조가 있고 원격이 막혀 있으며 닫지 않은 문서에서 안내가 필요하다. 정적 참조 없이 OS가 차단을 알린 문서는 안내 대신 표지를 남기고, 표지를 누르면 안내를 보인다(허용하지 않는다). 허용한 문서는 `allowed` 표지가 된다. 전역 설정이 켜져 있으면 안내와 표지가 없다. 상태는 `surface.html_script`의 `remote` 객체로 조회한다.
+안내 판정은 스크립트 배너와 같은 열람 규칙([사용자가 봤다는 판정](#사용자가-봤다는-판정))을 따른다. 정적 원격 참조가 있고 원격이 막혀 있으며 닫지 않은 문서에서 안내가 필요하다. 정적 참조 없이 OS가 차단을 알린 문서는 안내 대신 표지를 남기고, 표지를 누르면 안내를 보인다(허용하지 않는다). 허용한 문서는 `allowed` 표지가 된다. 전역 설정이 켜져 있으면 안내와 표지가 없다. 상태는 `surface.script_gate`의 `remote` 객체로 조회한다.
 
 - **안내 카드** — 공용 view `tasty_ui_widgets::html_remote_banner`다. 스크립트 배너와 같은 inset 셸·단계(`blocked`·`loading`·`reloading`)·좁은 배치·닫기 규칙을 쓰고 글리프만 globeOff(`html-remote-banner-glyph`, accent-info)다. 제목 "Remote content in this document is blocked", 본문은 막는 종류(스타일시트·이미지·글꼴·프레임·스크립트)와 허용 범위(이 문서만)를 말하고, 액션은 [Allow remote content]다. 제목은 정적 참조와 OS 관측을 구분하지 않는다. 문구 키는 `banner.html_script.*` 옆의 `banner.html_remote.*`다. mirror 원격 수신 문구 `[html_remote]`와 헷갈리지 않게 하려는 이름이며, 디자인 leaf `allow`·`allow_loading`은 앱 `action`·`action_loading`에 대응한다.
 - **위치** — 주소 띠 아래, mirror 크기 안내 뒤, 스크립트 배너 앞이다([주소 표시줄](#주소-표시줄)의 배치). 원격 스크립트가 있는 문서에서 두 안내가 함께 보이면 스크립트 배너 본문은 `banner.html_script.body_remote` 문구다.
@@ -408,7 +408,7 @@ backend는 실효값 `전역 설정 || 문서 단위 허용` 하나를 한 곳�
 - **사용자**: html surface 위쪽 [주소 표시줄](#주소-표시줄)에서 경로·URL 입력, 뒤로·앞으로·새로고침, 주소창 포커스 단축키(`Alt+L`, macOS `⌘L`).
 - **사용자**: HTML·SVG 파일 열기 → html surface(WebView). 탭 스트립 빈 곳 메뉴의 **새 HTML...** 은 파일 피커(`html`·`htm`·`svg` 필터)를 열고, 고른 파일의 절대 경로를 `url` 파라미터로 넘겨 메뉴를 연 pane 에 html 탭을 만든다([파일 피커 확정](../../features/native-file-picker/index.md#확정confirm)). 지원 연결의 mirror pane에서는 원격 cwd로 피커를 열고 원래 pane에 원격 탭을 만든다. 미지원 연결은 원격 열기 불가 토스트를 띄운다.
 - **AI Agent**: `tasty html …` CLI / `html.*` IPC. surface 생성은 [work-area](../../features/work-area/index.md) (`--type html --url …`).
-- **AI Agent**: 스크립트·원격 콘텐츠의 감지·허용·안내 상태 조회는 `tasty surface html-script --surface <id>`(IPC `surface.html_script`), 현재 문서의 스크립트 허용은 `tasty surface html-script-allow --surface <id>`(IPC `surface.html_script_allow`), 원격 콘텐츠 허용은 `tasty surface html-remote-allow --surface <id> [--url <url> --fingerprint <hex>]`(IPC `surface.html_remote_allow`, 권한 `surface.write`). `http(s)` 페이지는 지문이 없어(조회의 `document.fingerprint`가 `null`) 두 허용 모두 `url`로만 확인한다. `fingerprint`를 함께 주면 그 페이지가 아닌 문서를 가리킨 것으로 보고 `document_changed`로 거절한다. 조회 응답의 `web_page`가 페이지 여부이고, 페이지 허용의 `allowance.fingerprint`는 `null`이다.
+- **AI Agent**: 스크립트·원격 콘텐츠의 감지·허용·안내 상태 조회는 `tasty surface script-gate --surface <id>`(IPC `surface.script_gate`), 현재 문서의 스크립트 허용은 `tasty surface script-gate-allow --surface <id>`(IPC `surface.script_gate_allow`), 원격 콘텐츠 허용은 `tasty surface html-remote-allow --surface <id> [--url <url> --fingerprint <hex>]`(IPC `surface.html_remote_allow`, 권한 `surface.write`). `http(s)` 페이지는 지문이 없어(조회의 `document.fingerprint`가 `null`) 두 허용 모두 `url`로만 확인한다. `fingerprint`를 함께 주면 그 페이지가 아닌 문서를 가리킨 것으로 보고 `document_changed`로 거절한다. 조회 응답의 `web_page`가 페이지 여부이고, 페이지 허용의 `allowance.fingerprint`는 `null`이다.
 - **AI Agent**: 보여 주는 문서 주소와 뒤로·앞으로 이동 가능 여부 조회는 `tasty surface html-nav --surface <id>`(IPC `surface.html_nav`).
 - **AI Agent**: 뒤로·앞으로·새로고침은 `tasty surface html-back`·`html-forward`·`html-reload --surface <id>`(IPC `surface.html_back`·`surface.html_forward`·`surface.html_reload`).
 
@@ -423,7 +423,7 @@ backend는 실효값 `전역 설정 || 문서 단위 허용` 하나를 한 곳�
 - Given HTML 파일 열기 Then html surface 로 뜬다.
 - Given 플러그인 disable Then `html` 확장자 detector 는 host 가 유지한다.
 - Given html 플러그인 활성 When 탐색기에서 `.svg` 파일을 더블클릭 Then 핸들러 선택 창 없이 html surface 새 탭이 열려 SVG 를 렌더한다.
-- Given sandbox scripts가 켜져 있고 에이전트가 스크립트가 있는 `file://` 문서를 html 탭으로 열었다 When `tasty surface html-script --surface <id>` Then `document.detection`은 `scripts`, `javascript`는 `false`, `banner.phase`는 `hidden`, `banner.pending_view`는 `true`이고 조회 전후 상태가 같다.
+- Given sandbox scripts가 켜져 있고 에이전트가 스크립트가 있는 `file://` 문서를 html 탭으로 열었다 When `tasty surface script-gate --surface <id>` Then `document.detection`은 `scripts`, `javascript`는 `false`, `banner.phase`는 `hidden`, `banner.pending_view`는 `true`이고 조회 전후 상태가 같다.
 - Given 같은 문서 When 사용자가 그 surface를 선택한다 Then 다음 조회의 `banner.phase`는 `blocked`다.
 - Given 사용자가 보고 있는 surface의 배너가 `blocked` When 배너를 그린다 Then WebView는 배너 카드 아래 `banner_inset_gap` 뒤에서 시작하고, 배너가 사라지면 콘텐츠 위 끝으로 돌아간다.
 - Given surface 폭이 `banner_narrow_below` 미만 When 배너를 그린다 Then 허용 버튼이 본문 아래 줄에 놓인다.
@@ -434,10 +434,10 @@ backend는 실효값 `전역 설정 || 문서 단위 허용` 하나를 한 곳�
 - Given 배너 단계가 `loading`이고 그 로드는 사용자가 연 이동(링크·뒤로 가기·재로드처럼 호스트가 URL을 넣지 않은 이동)이다 When 새 문서가 commit되고 그 문서에 스크립트가 있다 Then 조회의 `loading`은 `false`, `banner.phase`는 `blocked`이고 허용 버튼이 다시 활성이다.
 - Given 배너가 `blocked`이거나 탭에 lock·scriptFile 표지가 있다 When 다음 로드가 문서를 commit하지 못하고 실패한다 Then host chrome이 "Failed to load"를 보이는 동안 조회의 `banner.phase`는 `hidden`이고 탭 표지가 없다. 그 뒤 재로드가 commit되면 배너와 표지를 새 문서로 다시 정한다.
 - Given 배너 단계가 `loading`이고 그 로드는 에이전트가 넣은 이동(`tasty html open` 등)이다 When 스크립트가 있는 새 문서가 commit된다 Then [사용자가 봤다는 판정](#사용자가-봤다는-판정)대로 `banner.phase`는 `hidden`, `banner.pending_view`는 `true`이고 사용자가 그 surface를 선택할 때 배너가 `blocked`로 뜬다.
-- Given 터미널이나 markdown surface When `surface.html_script` Then invalid params로 거절한다.
-- Given sandbox 기본값에서 에이전트가 연 스크립트 있는 `file://` 문서와 사용자가 보는 다른 탭 When 에이전트가 `surface.html_script` 응답의 `url`·`fingerprint`로 `tasty surface html-script-allow`를 실행한다 Then 응답 `result`는 `allowed`이고, 재로드 뒤 조회의 `allowance`·`allowed`·`javascript`는 배너로 허용했을 때와 같으며, 사용자가 보던 탭과 포커스는 그대로다.
-- Given 조회 뒤 문서가 바뀌었거나 로드 중이거나 지문이 없는 문서 When `surface.html_script_allow` Then `-32022`와 `error.data.reason` `document_changed`·`loading`·`no_fingerprint`로 거절하고 허용 기록은 그대로다.
-- Given 원격 `http` 이미지·스타일시트를 참조하는 로컬 문서(전역 원격 허용 끔) When 문서를 연다 Then 원격 서버에 요청이 가지 않고, `surface.html_script`의 `remote.refs`는 참, `remote.effective`는 거짓이다(Linux 실제 실행, http 접근 로그로 확인).
+- Given 터미널이나 markdown surface When `surface.script_gate` Then invalid params로 거절한다.
+- Given sandbox 기본값에서 에이전트가 연 스크립트 있는 `file://` 문서와 사용자가 보는 다른 탭 When 에이전트가 `surface.script_gate` 응답의 `url`·`fingerprint`로 `tasty surface script-gate-allow`를 실행한다 Then 응답 `result`는 `allowed`이고, 재로드 뒤 조회의 `allowance`·`allowed`·`javascript`는 배너로 허용했을 때와 같으며, 사용자가 보던 탭과 포커스는 그대로다.
+- Given 조회 뒤 문서가 바뀌었거나 로드 중이거나 지문이 없는 문서 When `surface.script_gate_allow` Then `-32022`와 `error.data.reason` `document_changed`·`loading`·`no_fingerprint`로 거절하고 허용 기록은 그대로다.
+- Given 원격 `http` 이미지·스타일시트를 참조하는 로컬 문서(전역 원격 허용 끔) When 문서를 연다 Then 원격 서버에 요청이 가지 않고, `surface.script_gate`의 `remote.refs`는 참, `remote.effective`는 거짓이다(Linux 실제 실행, http 접근 로그로 확인).
 - Given 그 문서 When 조회 응답의 `url`·`fingerprint`로 `tasty surface html-remote-allow`를 실행한다 Then `result`는 `allowed`이고, 재로드에서 원격 요청이 서버에 도착하며, 스크립트 허용 기록과 JS 값은 그대로다(Linux 실제 실행).
 - Given 원격을 허용한 문서 When 같은 문서를 재로드하거나, 전역 원격 허용을 켠 채 재로드한 뒤 다시 끈다 Then 허용 기록과 원격 요청이 유지된다(Linux 실제 실행, 모델 시험 `reloading_with_the_global_switch_on_keeps_the_document_allowance`).
 - Given 원격을 허용한 문서 When 파일 내용을 바꾼 뒤 재로드하거나 다른 문서를 연다 Then 허용 기록이 풀리고 새 문서의 원격 요청은 가지 않는다(Linux 실제 실행).
@@ -453,10 +453,10 @@ backend는 실효값 `전역 설정 || 문서 단위 허용` 하나를 한 곳�
 - Given 전역 원격 차단, sandbox 끔 When 사용자가 로컬 html surface에서 `http(s)` 페이지 B를 본다 Then 원격 안내 본문은 `body_web_sandbox_off`이고, 원격을 허용해 재로드가 commit되면 원격 표지는 `allowed`이며 스크립트 배너와 탭 스크립트 표지는 없다(모델 시험 `without_the_sandbox_there_is_no_script_notice`, UI 시험 `a_web_page_reads_the_page_copy_and_never_the_remote_body`).
 - Given 원격이 허용된 B When 사용자나 에이전트가 새로고침하거나 B의 링크로 다른 페이지로 갔다가 돌아온다 Then 허용이 풀려 하위 요청이 0건이고 원격 안내가 다시 보인다. 새로고침 전에 안내를 닫았어도 같다(모델 시험 `an_opened_http_document_shows_the_remote_notice_and_accepts_a_url_allowance`, `a_reload_shows_the_page_notice_again_even_after_dismissing_it`).
 - Given B의 스크립트 배너 When 허용한다 Then 재로드 뒤 `javascript`가 참이고 탭 표지는 `Allowed`(툴팁 `marker_allowed_web`)이며 원격 허용도 유지된다. When 사용자가 새로고침한다 Then 두 허용이 모두 풀리고 원격 안내부터 다시 묻는다.
-- Given B When `surface.html_remote_allow`에 `url`만 준다 Then 허용한다. 다른 `url`이나 아무 `fingerprint`를 주면 `document_changed`로 거절한다(IPC 시험 `an_http_page_is_allowed_by_url_only`). `surface.html_script_allow`도 같다.
+- Given B When `surface.html_remote_allow`에 `url`만 준다 Then 허용한다. 다른 `url`이나 아무 `fingerprint`를 주면 `document_changed`로 거절한다(IPC 시험 `an_http_page_is_allowed_by_url_only`). `surface.script_gate_allow`도 같다.
 - Given 응답 단계 없이 commit된 `file://` 문서 When 원격·스크립트 허용을 요청한다 Then `no_fingerprint`로 거절한다(모델 시험 `a_local_file_without_a_fingerprint_is_still_refused`).
 - Given 전역 원격 허용이 켜져 있거나 대상이 mirror·HTTP view When `surface.html_remote_allow` Then `-32022`와 `reason` `globally_allowed`·`unsupported_view`로 거절하고 상태를 바꾸지 않는다.
-- Given 전역 원격 허용이 켜진 entry mirror에서 `http(s)` `src` 스크립트만 있는 문서 When `surface.html_script` Then `remote.view`는 `mirror`, `remote.effective`는 거짓이고 스크립트 배너가 뜨지 않는다. HTTP view의 같은 문서는 전역 설정과 관계없이 스크립트 배너가 뜬다(모델 시험 `each_view_reports_its_own_remote_policy`).
+- Given 전역 원격 허용이 켜진 entry mirror에서 `http(s)` `src` 스크립트만 있는 문서 When `surface.script_gate` Then `remote.view`는 `mirror`, `remote.effective`는 거짓이고 스크립트 배너가 뜨지 않는다. HTTP view의 같은 문서는 전역 설정과 관계없이 스크립트 배너가 뜬다(모델 시험 `each_view_reports_its_own_remote_policy`).
 - Given html 탭이 `file:///tmp/x/a.html`을 보여 준다 When 페이지 안 `#sec` 링크를 누른다 Then `surface.html_nav`의 `url`은 `file:///tmp/x/a.html#sec`이고 `requested_url`은 그대로다.
 - Given `a/index.html`이 `../b/style.css`와 `../b/dot.png`를 쓴다 When `tasty html open`으로 연다 Then 세 OS 모두 스타일과 이미지가 적용되고 스크립트 배너는 뜨지 않는다.
 - Given `a/redirect.html`이 meta refresh로 `../b/next.html`을 가리킨다 When 연다 Then `surface.html_nav`의 `url`은 `b/next.html`이고 `nav_state`는 `done`이다.

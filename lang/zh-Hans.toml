@@ -3659,41 +3659,41 @@ long = """
 [cli.help._root.surface.locate.arg.surface]
 help = "Surface ID（必填）"
 
-[cli.help._root.surface.html-script]
+[cli.help._root.surface.script-gate]
 about = "输出 HTML Surface 的脚本和远程内容状态：当前文档中检测到的内容、是否允许执行脚本和加载远程内容，以及提示状态"
 long = """
 输出 HTML Surface 的脚本和远程内容状态：当前文档中检测到的内容、是否允许执行脚本和加载远程内容，以及提示状态。
 
 只读：查询绝不会显示横幅，也绝不会计为用户查看了文档。目标 Surface 始终通过 --surface 显式指定。无界面构建中不可用。"""
 
-[cli.help._root.surface.html-script.arg.surface]
+[cli.help._root.surface.script-gate.arg.surface]
 help = "Surface ID（必填）"
 
-[cli.help._root.surface.html-script-allow]
+[cli.help._root.surface.script-gate-allow]
 about = "与横幅按钮一样，允许执行 HTML Surface 所显示文档的脚本，并重新加载该文档"
-long = "与横幅按钮一样，允许执行 HTML Surface 所显示文档的脚本，并重新加载该文档。\n\n[file://] 传入 html-script 输出的 url 和 fingerprint，以便拒绝在查询后被替换的文档，而非允许执行其脚本。结果字段为 \"allowed\" 或 \"already_allowed\"。拒绝时会给出原因：document_changed、loading、no_document 或 no_fingerprint。焦点、选择和活动标签页保持不变。目标 Surface 始终通过 --surface 显式指定。无界面构建中不可用。\n\nHTTP(S) (fingerprint = null) --url <URL>\n\nHTTP(S) + --fingerprint <HEX> -> document_changed"
+long = "与横幅按钮一样，允许执行 HTML Surface 所显示文档的脚本，并重新加载该文档。\n\n[file://] 传入 script-gate 输出的 url 和 fingerprint，以便拒绝在查询后被替换的文档，而非允许执行其脚本。结果字段为 \"allowed\" 或 \"already_allowed\"。拒绝时会给出原因：document_changed、loading、no_document 或 no_fingerprint。焦点、选择和活动标签页保持不变。目标 Surface 始终通过 --surface 显式指定。无界面构建中不可用。\n\nHTTP(S) (fingerprint = null) --url <URL>\n\nHTTP(S) + --fingerprint <HEX> -> document_changed"
 
-[cli.help._root.surface.html-script-allow.arg.surface]
+[cli.help._root.surface.script-gate-allow.arg.surface]
 help = "Surface ID（必填）"
 
-[cli.help._root.surface.html-script-allow.arg.url]
-help = "html-script 输出的文档 url；文档不同时拒绝"
+[cli.help._root.surface.script-gate-allow.arg.url]
+help = "script-gate 输出的文档 url；文档不同时拒绝"
 
-[cli.help._root.surface.html-script-allow.arg.fingerprint]
-help = "html-script 输出的文档 fingerprint；不同时拒绝"
+[cli.help._root.surface.script-gate-allow.arg.fingerprint]
+help = "script-gate 输出的文档 fingerprint；不同时拒绝"
 
 [cli.help._root.surface.html-remote-allow]
 about = "与远程内容提示按钮一样，允许 HTML Surface 所显示的文档加载远程内容（网络样式表、图像、字体、框架和脚本），并重新加载该文档"
-long = "与远程内容提示按钮一样，允许 HTML Surface 所显示的文档加载远程内容（网络样式表、图像、字体、框架和脚本），并重新加载该文档。\n\n此许可仅适用于当前文档，且独立于脚本执行许可。[file://] 传入 html-script 输出的 url 和 fingerprint，以便拒绝在查询后被替换的文档，而非允许其加载远程内容。结果字段为 \"allowed\" 或 \"already_allowed\"。拒绝时会给出原因：unsupported_view、globally_allowed、document_changed、loading、no_document 或 no_fingerprint。焦点、选择、活动标签页和提示保持不变。目标 Surface 始终通过 --surface 显式指定。无界面构建中不可用。\n\nHTTP(S) (fingerprint = null) --url <URL>\n\nHTTP(S) + --fingerprint <HEX> -> document_changed"
+long = "与远程内容提示按钮一样，允许 HTML Surface 所显示的文档加载远程内容（网络样式表、图像、字体、框架和脚本），并重新加载该文档。\n\n此许可仅适用于当前文档，且独立于脚本执行许可。[file://] 传入 script-gate 输出的 url 和 fingerprint，以便拒绝在查询后被替换的文档，而非允许其加载远程内容。结果字段为 \"allowed\" 或 \"already_allowed\"。拒绝时会给出原因：unsupported_view、globally_allowed、document_changed、loading、no_document 或 no_fingerprint。焦点、选择、活动标签页和提示保持不变。目标 Surface 始终通过 --surface 显式指定。无界面构建中不可用。\n\nHTTP(S) (fingerprint = null) --url <URL>\n\nHTTP(S) + --fingerprint <HEX> -> document_changed"
 
 [cli.help._root.surface.html-remote-allow.arg.surface]
 help = "Surface ID（必填）"
 
 [cli.help._root.surface.html-remote-allow.arg.url]
-help = "html-script 输出的文档 url；文档不同时拒绝"
+help = "script-gate 输出的文档 url；文档不同时拒绝"
 
 [cli.help._root.surface.html-remote-allow.arg.fingerprint]
-help = "html-script 输出的文档 fingerprint；不同时拒绝"
+help = "script-gate 输出的文档 fingerprint；不同时拒绝"
 
 [cli.help._root.surface.html-nav]
 about = "输出 HTML Surface 所显示文档的地址，以及是否可在历史记录中后退或前进"

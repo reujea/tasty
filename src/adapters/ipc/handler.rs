@@ -731,9 +731,9 @@ fn route_engine_handler(
         "webhook.config" => webhook::handle_config(core, out, &engine.read(), id, &request.params),
         "webview.set_url" => webview::handle_set_url(&engine.as_ref(), caller, id, &request.params),
         #[cfg(feature = "gui")]
-        "surface.html_script" => surface::handle_html_script(&engine.as_ref(), id, &request.params),
+        "surface.script_gate" => surface::handle_html_script(&engine.as_ref(), id, &request.params),
         #[cfg(feature = "gui")]
-        "surface.html_script_allow" => {
+        "surface.script_gate_allow" => {
             surface::handle_html_script_allow(&engine.as_ref(), id, &request.params)
         }
         #[cfg(feature = "gui")]

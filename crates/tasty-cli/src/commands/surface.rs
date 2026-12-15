@@ -66,7 +66,7 @@ pub enum SurfaceCommands {
     /// Read-only: the query never shows the banner and never counts as the
     /// user viewing the document. The target surface is always given
     /// explicitly with --surface. Not available in a headless build.
-    HtmlScript {
+    ScriptGate {
         /// Surface ID (required)
         #[arg(long)]
         surface: u32,
@@ -74,7 +74,7 @@ pub enum SurfaceCommands {
     /// Allow the scripts of the document an html surface shows, as the
     /// banner button does, and reload it.
     ///
-    /// [file://] Pass the url and fingerprint printed by html-script so a document
+    /// [file://] Pass the url and fingerprint printed by script-gate so a document
     /// replaced after that query is refused instead of allowed. The result
     /// field is "allowed" or "already_allowed". A refusal names its reason:
     /// document_changed, loading, no_document or no_fingerprint. Focus,
@@ -85,14 +85,14 @@ pub enum SurfaceCommands {
     /// HTTP(S) (fingerprint = null) --url <URL>
     ///
     /// HTTP(S) + --fingerprint <HEX> -> document_changed
-    HtmlScriptAllow {
+    ScriptGateAllow {
         /// Surface ID (required)
         #[arg(long)]
         surface: u32,
-        /// Document url from html-script; refuse if the document differs
+        /// Document url from script-gate; refuse if the document differs
         #[arg(long)]
         url: Option<String>,
-        /// Document fingerprint from html-script; refuse if it differs
+        /// Document fingerprint from script-gate; refuse if it differs
         #[arg(long)]
         fingerprint: Option<String>,
     },
@@ -101,7 +101,7 @@ pub enum SurfaceCommands {
     /// button does, and reload it.
     ///
     /// The allowance covers this document only and is separate from the
-    /// script allowance. [file://] Pass the url and fingerprint printed by html-script
+    /// script allowance. [file://] Pass the url and fingerprint printed by script-gate
     /// so a document replaced after that query is refused instead of allowed.
     /// The result field is "allowed" or "already_allowed". A refusal names
     /// its reason: unsupported_view, globally_allowed, document_changed,
@@ -116,10 +116,10 @@ pub enum SurfaceCommands {
         /// Surface ID (required)
         #[arg(long)]
         surface: u32,
-        /// Document url from html-script; refuse if the document differs
+        /// Document url from script-gate; refuse if the document differs
         #[arg(long)]
         url: Option<String>,
-        /// Document fingerprint from html-script; refuse if it differs
+        /// Document fingerprint from script-gate; refuse if it differs
         #[arg(long)]
         fingerprint: Option<String>,
     },
