@@ -21,6 +21,8 @@
 
 ### Changed
 
+- (BREAK) 배포 빌드에서 플러그인 설치·업데이트·제거에 OS 승인을 요청한다. 부팅할 때 번들을 자동 복사하지 않는다. 기존 설치 폴더는 그대로 두며, 승인 기록이 없으면 실행 전에 **확인 필요**에서 현재 폴더를 승인해야 한다.
+
 - 서명이나 배포 파일 증명이 맞지 않는 플러그인은 추가하거나 다시 등록할 수 없다. 이전에 미인증 설치를 선택했거나 `--allow-unverified`를 지정해도 거절한다. 서명과 증명이 없는 플러그인은 경고를 확인한 뒤 설치할 수 있다.
 
 - (BREAK) `image.open`·`image.list`를 `surface.file.open`·`surface.file.list`로 변경했다. CLI는 `tasty surface open-file --kind image --surface <id> <path>`와 `tasty surface list-files --kind image`를 사용한다.

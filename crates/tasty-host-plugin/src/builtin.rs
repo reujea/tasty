@@ -282,6 +282,9 @@ fn copy_atomic(src: &Path, dest: &Path) -> std::io::Result<()> {
 ///
 /// 실패한 항목은 warn 로그만 남기고 계속 진행 (다른 builtin은 영향 없음).
 pub fn install_builtins_if_needed(mgr: &mut PluginManager) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
     let dest_root = match discovery::plugin_root() {
         Some(p) => p,
         None => {
@@ -514,6 +517,16 @@ pub fn upgrade_builtins(
     restore_all: bool,
     restart_running: bool,
 ) -> BuiltinUpgradeReport {
+    if !cfg!(debug_assertions) {
+        return BuiltinUpgradeReport {
+            items: vec![BuiltinUpgradeItem {
+                id: String::new(),
+                action: BuiltinUpgradeAction::Failed {
+                    reason: "use the approved upgrade worker".into(),
+                },
+            }],
+        };
+    }
     let dest_root = match discovery::plugin_root() {
         Some(p) => p,
         None => {

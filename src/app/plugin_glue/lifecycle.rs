@@ -138,7 +138,8 @@ fn not_registered_reason(mgr: &PluginManager, plugin_id: &str) -> String {
                 "it is signed by a key that is not in the trust store".to_string()
             }
             // 거부 기록의 원인은 판정의 설명 문장 그대로다.
-            RejectionReason::SignatureInvalid => match &r.cause {
+            RejectionReason::SignatureInvalid | RejectionReason::ApprovalRequired => match &r.cause
+            {
                 Some(cause) => cause.clone(),
                 None => "the signature could not be verified".to_string(),
             },

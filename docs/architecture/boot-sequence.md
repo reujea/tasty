@@ -75,7 +75,7 @@ finish_boot
 
 | 일 | headless | gui |
 |----|----------|-----|
-| 번들 plugin 설치 (`install_builtins_if_needed`) | `run_headless` (`src/boot.rs`) | `prepare_plugin_manager` (`src/app/window_lifecycle.rs`) |
+| 개발 빌드의 번들 plugin 설치 (`install_builtins_if_needed`) | `run_headless` (`src/boot.rs`) | `prepare_plugin_manager` (`src/app/window_lifecycle.rs`) |
 | namespace 소유 표 설치 (`install_namespace_table`) | `run_headless` (`src/boot.rs`) | `prepare_plugin_manager` (`src/app/window_lifecycle.rs`) |
 | 공용 표 반영: 상속 환경변수 제거 규칙·namespace 소유 상태 (`publish_shared_tables`) | `run_headless` (`src/boot.rs`) | `prepare_plugin_manager` (`src/app/window_lifecycle.rs`) |
 | agent 재시작 기록 정리·핸들 재적재 (`purge_stale_agent_state_on_boot`) | `bootstrap_engine` (`src/boot.rs`) | `finish_boot` (`src/app/boot_machine.rs`) |
@@ -84,7 +84,7 @@ finish_boot
 
 설치와 namespace 표 등록 자체는 프로세스를 시작하지 않는다. 헤드리스는 이 메타데이터만 준비하고 플러그인이 필요한 첫 호출까지 기동을 미룬다. GUI는 `prepare_plugin_manager`로 메타데이터를 준비하고 엔진을 만든 뒤 `start_plugin_manager`(`discover_and_start`)로 활성 플러그인을 기동한다.
 
-두 환경 모두 메타데이터 준비(번들 설치·갱신, namespace 표, 설치 목록, 상속 환경변수 제거 규칙과 namespace 소유 상태 반영)를 엔진 생성보다 먼저 한다. 엔진은 생성 중에 복원 셸이나 기본 셸을 만들 수 있으므로, 활성 플러그인이 선언한 제거 규칙([플러그인 제작 가이드](../dev-guide/plugin-development.md#상속-환경변수-제거-contributesstrip_inherited_env))이 그 첫 셸부터 적용되고, agent task 생성·실행의 provider 자격 판정([작업 러너 §agent task](../dev-guide/agent-runner.md#agent-task))도 표 발행 뒤에만 일어난다. 헤드리스는 엔진과 매니저가 같은 waker factory를 쓴다. 가드는 이 순서도 본문 안 첫 등장 위치로 확인한다. agent 러너 스레드는 두 환경 모두 `agent.task_run --action start` 전까지 시작하지 않는다([작업 러너](../dev-guide/agent-runner.md)).
+배포 빌드는 번들을 자동 설치하지 않는다. 설치본마다 승인 기록과 파일을 대조하고 실행할 때도 다시 확인한다. 두 환경 모두 메타데이터 준비(개발 빌드의 번들 설치·갱신, namespace 표, 설치 목록, 상속 환경변수 제거 규칙과 namespace 소유 상태 반영)를 엔진 생성보다 먼저 한다. 엔진은 생성 중에 복원 셸이나 기본 셸을 만들 수 있으므로, 활성 플러그인이 선언한 제거 규칙([플러그인 제작 가이드](../dev-guide/plugin-development.md#상속-환경변수-제거-contributesstrip_inherited_env))이 그 첫 셸부터 적용되고, agent task 생성·실행의 provider 자격 판정([작업 러너 §agent task](../dev-guide/agent-runner.md#agent-task))도 표 발행 뒤에만 일어난다. 헤드리스는 엔진과 매니저가 같은 waker factory를 쓴다. 가드는 이 순서도 본문 안 첫 등장 위치로 확인한다. agent 러너 스레드는 두 환경 모두 `agent.task_run --action start` 전까지 시작하지 않는다([작업 러너](../dev-guide/agent-runner.md)).
 
 `crates/tasty-doc-guards/src/source_guards/jobs_anchored_at_boot.rs`는 GUI와 헤드리스의 지정된 부팅 함수가 필요한 초기화를 호출하는지 확인한다. 한쪽 환경의 호출이 빠져도 실패한다.
 

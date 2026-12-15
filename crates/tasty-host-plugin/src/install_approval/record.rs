@@ -75,7 +75,10 @@ impl Staged {
         crate::official::admit_plugin_id(&manifest.id)?;
         let certification = certificate::verify(dir)?;
         if let crate::trust_verdict::TrustVerdict::Mismatch(reason) =
-            crate::trust_verdict::judge_signature(dir)
+            crate::trust_verdict::judge_signature_with(
+                dir,
+                &crate::known_plugins::KnownPlugins::default(),
+            )
         {
             anyhow::bail!("{reason}");
         }
@@ -190,6 +193,21 @@ pub struct Approved {
 }
 
 impl Approved {
+    pub fn verify_staged(&self) -> Result<()> {
+        ensure!(
+            PackageFiles::capture(&self.staged)? == self.record.files,
+            "approved staging directory changed"
+        );
+        Ok(())
+    }
+
+    pub fn retained_bytes(&self) -> usize {
+        self.staged
+            .as_os_str()
+            .len()
+            .saturating_add(serde_json::to_vec(&self.record).map_or(usize::MAX, |v| v.len()))
+    }
+
     pub fn id(&self) -> &str {
         &self.record.plugin_id
     }
@@ -258,6 +276,33 @@ pub fn check(home: &Path, dir: &Path, id: &str) -> Status {
         Ok(cert) if cert == record.certification => Status::Approved(cert),
         _ => Status::Damaged,
     }
+}
+
+/// Check at discovery and immediately before spawning, including retries.
+pub fn require_current(dir: &Path, id: &str) -> Result<()> {
+    if cfg!(debug_assertions) {
+        return Ok(());
+    }
+    let home = dir
+        .parent()
+        .filter(|parent| parent.file_name() == Some(std::ffi::OsStr::new("plugins")))
+        .and_then(Path::parent)
+        .context("plugin is outside the installed directory")?;
+    match check(home, dir, id) {
+        Status::Approved(_) => Ok(()),
+        Status::Changed => anyhow::bail!("plugin files differ from the approved installation"),
+        Status::Missing => anyhow::bail!("plugin approval record missing"),
+        Status::Damaged => anyhow::bail!("plugin approval record invalid"),
+    }
+}
+
+pub fn forget(home: &Path, id: &str) -> io::Result<()> {
+    let path = location(home, id);
+    if !path.try_exists()? {
+        return Ok(());
+    }
+    let _guard = file_replace::lock(&path)?;
+    file_replace::remove(&path)
 }
 
 #[cfg(test)]

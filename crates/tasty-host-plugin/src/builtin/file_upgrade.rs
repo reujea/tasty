@@ -4,6 +4,10 @@ mod source;
 
 use super::*;
 use crate::file_persistence::ConfigUpdate;
+use crate::install_approval::{
+    self, Operation, Origin,
+    record::{Approved, Review},
+};
 
 pub struct Plan {
     pub config: PluginsConfig,
@@ -29,6 +33,7 @@ pub struct Write {
     kind: Kind,
     action: BuiltinUpgradeAction,
     prepared: Box<source::PreparedSource>,
+    approval: Option<Box<Approved>>,
 }
 enum Kind {
     Install,
@@ -48,6 +53,7 @@ impl Write {
                 serde_json::to_vec(&self.action).map_or(usize::MAX, |value| value.len()),
             )
             .saturating_add(self.prepared.retained_bytes())
+            .saturating_add(self.approval.as_ref().map_or(0, |a| a.retained_bytes()))
             .saturating_add(std::mem::size_of::<Self>())
     }
 }
@@ -80,10 +86,7 @@ pub fn prepare(
             after.unmark_builtin_removed(id);
         }
     }
-    let (config, restored) = ConfigUpdate::between(&before, &after)?
-        .with_restore_builtins_intent(restore, restore_all)
-        .execute_with_change()?;
-    let entries = BUILTINS
+    let mut entries: Vec<_> = BUILTINS
         .iter()
         .map(|spec| {
             plan_entry(
@@ -91,16 +94,96 @@ pub fn prepare(
                 &root,
                 bundle.as_deref(),
                 (&known_path, &known),
-                &config,
+                &after,
                 force,
             )
         })
         .collect();
+    if !cfg!(debug_assertions) {
+        approve_writes(&mut entries, install_approval::os::authorize)
+            .map_err(std::io::Error::other)?;
+        // Keep removal flags on excluded or missing packages. No restore intent is committed
+        // until all selected files have been reviewed and the matching OS request returned.
+        let chosen: Vec<_> = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Write(write) if before.is_builtin_removed(&write.id) => {
+                    Some(write.id.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        if chosen.is_empty() {
+            return Ok(Plan {
+                config: before,
+                entries,
+                restored: false,
+            });
+        }
+        after = before.clone();
+        for id in &chosen {
+            after.unmark_builtin_removed(id);
+        }
+        let (config, restored) = ConfigUpdate::between(&before, &after)?
+            .with_restore_builtins_intent(&chosen, false)
+            .execute_with_change()?;
+        return Ok(Plan {
+            config,
+            entries,
+            restored,
+        });
+    }
+    let (config, restored) = ConfigUpdate::between(&before, &after)?
+        .with_restore_builtins_intent(restore, restore_all)
+        .execute_with_change()?;
     Ok(Plan {
         config,
         entries,
         restored,
     })
+}
+
+fn approve_writes(
+    entries: &mut [Entry],
+    authorize: impl FnOnce(install_approval::Request) -> install_approval::ApprovalReply,
+) -> anyhow::Result<()> {
+    let paths = entries.iter().filter_map(|entry| match entry {
+        Entry::Write(write) => Some(write.source.clone()),
+        Entry::Done(_) => None,
+    });
+    let (review, refused) = Review::prepare(Operation::Update, Origin::Host, paths)?;
+    for entry in entries.iter_mut() {
+        let Entry::Write(write) = entry else {
+            continue;
+        };
+        if let Some(item) = refused.iter().find(|item| item.dir == write.source) {
+            *entry = Entry::Done(BuiltinUpgradeItem {
+                id: write.id.clone(),
+                action: BuiltinUpgradeAction::Failed {
+                    reason: item.reason.clone(),
+                },
+            });
+        }
+    }
+    let Some(review) = review else {
+        return Ok(());
+    };
+    let reply = authorize(review.request().clone());
+    for approval in review.complete(reply)? {
+        let write = entries
+            .iter_mut()
+            .find_map(|entry| match entry {
+                Entry::Write(write)
+                    if write.id == approval.id() && write.source == approval.staged() =>
+                {
+                    Some(write)
+                }
+                _ => None,
+            })
+            .ok_or_else(|| anyhow::anyhow!("approved plugin no longer in update plan"))?;
+        write.approval = Some(Box::new(approval));
+    }
+    Ok(())
 }
 
 fn plan_entry(
@@ -215,6 +298,7 @@ fn plan_entry(
         kind,
         action,
         prepared: Box::new(prepared),
+        approval: None,
     })
 }
 
@@ -222,13 +306,20 @@ fn plan_entry(
 pub fn execute(write: Write, before: PluginsConfig) -> Written {
     execute_inner(write, before, || {})
 }
-fn execute_inner(write: Write, before: PluginsConfig, after_copy: impl FnOnce()) -> Written {
+fn execute_inner(mut write: Write, before: PluginsConfig, after_copy: impl FnOnce()) -> Written {
     let mut changed = false;
     let mut uncertain = false;
     let mut package = None;
     let mut config = before.clone();
     let result = (|| {
         validate_prepared(&write, &write.source)?;
+        if let Some(approval) = &write.approval {
+            approval.verify_staged().map_err(std::io::Error::other)?;
+        } else if !cfg!(debug_assertions) {
+            return Err(std::io::Error::other(
+                "missing OS approval for builtin update",
+            ));
+        }
         let parent = write
             .destination
             .parent()
@@ -260,6 +351,14 @@ fn execute_inner(write: Write, before: PluginsConfig, after_copy: impl FnOnce())
         }
         after_copy();
         let manifest = validate_prepared(&write, &write.destination)?;
+        if let Some(approval) = write.approval.take() {
+            let home = parent
+                .parent()
+                .ok_or_else(|| std::io::Error::other("plugin home unavailable"))?;
+            approval
+                .persist(home, &write.destination)
+                .map_err(std::io::Error::other)?;
+        }
         // 복사하는 동안 다른 저장이 바꾼 플래그를 결과 설정에 담는다. 바뀐 필드가 없으면 파일을 쓰지 않는다.
         config = ConfigUpdate::between(&before, &before)?.execute()?;
         package = Some(crate::PluginPackage {
@@ -458,6 +557,28 @@ command="unused"
         (write, plan.config)
     }
     #[test]
+    fn a_cancelled_update_and_a_changed_payload_never_reach_the_destination() {
+        use install_approval::AuthResult;
+        let home = tempfile::tempdir().unwrap();
+        let (write, config) = retirement_gap_plan(home.path());
+        let dest = write.destination.clone();
+        let mut entries = [Entry::Write(write)];
+        assert!(approve_writes(&mut entries, |r| r.finish(AuthResult::Cancelled)).is_err());
+        assert!(!dest.exists());
+        approve_writes(&mut entries, |r| r.finish(AuthResult::Approved)).unwrap();
+        let [Entry::Write(write)] = entries else {
+            panic!("expected a write")
+        };
+        std::fs::write(write.source.join("unused"), "changed").unwrap();
+        let result = execute(write, config);
+        assert!(matches!(
+            result.item.action,
+            BuiltinUpgradeAction::Failed { .. }
+        ));
+        assert!(!dest.exists());
+    }
+
+    #[test]
     fn retirement_gap_source_manifest_change_cannot_publish_package() {
         let home = tempfile::tempdir().unwrap();
         let (write, config) = retirement_gap_plan(home.path());
@@ -641,6 +762,7 @@ command="unused"
                 restart_error: None,
             },
             prepared: Box::new(prepared),
+            approval: None,
         };
         let written = execute(
             write,

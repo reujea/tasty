@@ -23,6 +23,7 @@ use tasty_ui_widgets::{
 /// 사유별 (라벨 키, 설명 키). 색은 `AttentionKind::is_danger` 로 분기.
 fn reason_text(kind: AttentionKind) -> (&'static str, &'static str) {
     match kind {
+        AttentionKind::ApprovalRequired => ("plugins.approval_required", "plugins.approval_review"),
         AttentionKind::UnknownKey => (
             "plugins.attn_unknown_key_label",
             "plugins.attn_unknown_key_blurb",
@@ -355,7 +356,9 @@ fn unverified_kind(entry: &AttentionEntry) -> Option<PluginTrustKind> {
     let by_reason = match entry.kind {
         AttentionKind::UnknownKey => PluginTrustKind::UnknownKey,
         AttentionKind::SignatureInvalid => PluginTrustKind::SignatureError,
-        AttentionKind::HealthError | AttentionKind::ReservedId => return None,
+        AttentionKind::ApprovalRequired
+        | AttentionKind::HealthError
+        | AttentionKind::ReservedId => return None,
     };
     Some(match entry.unverified {
         Some("unknown-key") => PluginTrustKind::UnknownKey,
@@ -371,6 +374,7 @@ pub(super) fn unverified_cause_key(kind: PluginTrustKind) -> &'static str {
     match kind {
         PluginTrustKind::UnknownKey => "plugins.trust_cause_unknown_key",
         PluginTrustKind::MissingPubkey => "plugins.trust_cause_missing_pubkey",
+        PluginTrustKind::Unsigned if !cfg!(debug_assertions) => "plugins.artifact_uncertified",
         PluginTrustKind::Unsigned => "plugins.trust_cause_unsigned",
         _ => "plugins.trust_cause_signature_error",
     }
@@ -395,6 +399,11 @@ fn draw_reason_detail(ui: &mut egui::Ui, th: &theme::Theme, entry: &AttentionEnt
                 );
             } else if let Some(fp) = &entry.fingerprint {
                 fingerprint_line(ui, th, fp);
+            }
+        }
+        AttentionKind::ApprovalRequired => {
+            if let Some(cause) = &entry.cause {
+                plugin_folder_path(ui, th, t("plugins.approval_required"), cause);
             }
         }
         AttentionKind::HealthError => {
@@ -438,6 +447,9 @@ fn draw_action_bar(
         "plugins.attn_needs_review"
     };
     let action = match entry.kind {
+        AttentionKind::ApprovalRequired => Some(PluginAttentionBarAction::RegisterAnyway(t(
+            "plugins.approval_current",
+        ))),
         AttentionKind::HealthError => {
             Some(PluginAttentionBarAction::Configure(t("plugins.configure")))
         }
@@ -468,12 +480,12 @@ fn draw_action_bar(
     }
     if clicked {
         actions.push(match entry.kind {
-            AttentionKind::UnknownKey | AttentionKind::SignatureInvalid => {
-                PluginsAction::RegisterUnverified {
-                    id: entry.id.clone(),
-                    manifest_sha256: entry.manifest_sha256.clone(),
-                }
-            }
+            AttentionKind::ApprovalRequired
+            | AttentionKind::UnknownKey
+            | AttentionKind::SignatureInvalid => PluginsAction::RegisterUnverified {
+                id: entry.id.clone(),
+                manifest_sha256: entry.manifest_sha256.clone(),
+            },
             AttentionKind::HealthError | AttentionKind::ReservedId => PluginsAction::OpenSettings,
         });
     }

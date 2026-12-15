@@ -58,6 +58,7 @@ pub enum AttentionKind {
     UnknownKey,
     /// 서명 누락/손상/검증 실패 → 등록 거부.
     SignatureInvalid,
+    ApprovalRequired,
     /// enable 됐으나 런타임 반복 실패로 자동 비활성화.
     HealthError,
     /// 공식 목록에 없는 `com.tasty.*` id 라 등록하지 않은 폴더. 제거만 할 수 있다.
@@ -69,7 +70,7 @@ impl AttentionKind {
     pub fn is_danger(self) -> bool {
         matches!(
             self,
-            Self::UnknownKey | Self::SignatureInvalid | Self::ReservedId
+            Self::UnknownKey | Self::SignatureInvalid | Self::ReservedId | Self::ApprovalRequired
         )
     }
 

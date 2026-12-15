@@ -12,6 +12,10 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
+use tasty_host_plugin::install_approval::{
+    self, Operation, Origin,
+    record::{Approved, Review},
+};
 use tasty_host_plugin::known_plugins::KnownPlugins;
 
 struct Installed {
@@ -116,31 +120,70 @@ impl InstallRequest {
         let manifest =
             Manifest::load(&self.source).map_err(|_| anyhow::anyhow!("invalid plugin manifest"))?;
         crate::plugin_bridge::manifest_validate::validate_bin_extras(&manifest)?;
+        tasty_host_plugin::official::admit_plugin_id(&manifest.id)?;
         let dir = if self.copy {
             self.root.join(&manifest.id)
         } else {
             self.source.clone()
+        };
+        if self.copy && dir.try_exists()? {
+            anyhow::bail!("plugin destination unavailable: already installed");
+        }
+        let home = self
+            .root
+            .parent()
+            .ok_or_else(|| anyhow::anyhow!("plugin home unavailable"))?;
+        if self.copy {
+            anyhow::ensure!(
+                !home
+                    .canonicalize()?
+                    .starts_with(self.source.canonicalize()?),
+                "the plugin source cannot contain the Tasty home directory"
+            );
+        }
+        let staging = if self.copy && !cfg!(debug_assertions) {
+            let stage = tempfile::Builder::new()
+                .prefix("plugin-stage-")
+                .tempdir_in(home)?;
+            lifecycle::copy_dir_recursive(&self.source, stage.path())?;
+            anyhow::ensure!(
+                PackageFiles::capture(stage.path())? == files,
+                "plugin changed during staging"
+            );
+            Some(stage)
+        } else {
+            None
+        };
+        let source = staging
+            .as_ref()
+            .map_or(self.source.as_path(), |stage| stage.path());
+        let approval = if cfg!(debug_assertions) {
+            cleanup.undo = install_trust::authorize_in(
+                self.known.clone(),
+                source,
+                &manifest.id,
+                &self.choice,
+            )?;
+            None
+        } else {
+            Some(self.approve(source, &manifest.id, install_approval::os::authorize)?)
         };
         if self.copy {
             std::fs::create_dir_all(&self.root)?;
             std::fs::create_dir(&dir)
                 .map_err(|e| anyhow::anyhow!("plugin destination unavailable: {e}"))?;
             cleanup.owned = Some(dir.clone());
-        }
-        cleanup.undo = install_trust::authorize_in(
-            self.known.clone(),
-            &self.source,
-            &manifest.id,
-            &self.choice,
-        )?;
-        if self.copy {
-            lifecycle::copy_dir_recursive(&self.source, &dir)?;
+            lifecycle::copy_dir_recursive(source, &dir)?;
         }
         if PackageFiles::capture(&dir)? != files {
             anyhow::bail!("plugin files changed while installing; verify the folder again");
         }
         if lifecycle::manifest_digest(&dir)? != digest {
             anyhow::bail!("plugin manifest changed while installing; verify the folder again");
+        }
+        if let Some(approved) = approval {
+            approved.persist(home, &dir)?;
+            return Ok(Installed { manifest, dir });
         }
         let db = KnownPlugins::load_from(self.known.clone())?;
         if !matches!(
@@ -151,6 +194,36 @@ impl InstallRequest {
             anyhow::bail!("plugin did not pass discovery after its trust record was saved");
         }
         Ok(Installed { manifest, dir })
+    }
+    fn approve(
+        &self,
+        source: &std::path::Path,
+        id: &str,
+        authorize: impl FnOnce(install_approval::Request) -> install_approval::ApprovalReply,
+    ) -> anyhow::Result<Approved> {
+        use tasty_host_plugin::package_files::certificate::Certification;
+        let (review, refused) =
+            Review::prepare(Operation::Install, Origin::Host, [source.to_owned()])?;
+        if let Some(item) = refused.first() {
+            anyhow::bail!("{}", item.reason);
+        }
+        let review = review.ok_or_else(|| anyhow::anyhow!("no package to approve"))?;
+        let cert = review
+            .certification(id)
+            .ok_or_else(|| anyhow::anyhow!("plugin identity changed during review"))?;
+        if *cert == Certification::Uncertified && matches!(self.choice, InstallChoice::VerifiedOnly)
+        {
+            return Err(UnverifiedRefused {
+                plugin_id: id.into(),
+                cause: tasty_host_plugin::trust_verdict::UnverifiedCause::Uncertified,
+            }
+            .into());
+        }
+        let reply = authorize(review.request().clone());
+        review
+            .complete(reply)?
+            .pop()
+            .ok_or_else(|| anyhow::anyhow!("no approved package"))
     }
 }
 
@@ -295,6 +368,40 @@ command="unused"
             copy: true,
         }
     }
+    #[test]
+    fn release_install_requires_a_review_before_the_os_and_rechecks_after_it() {
+        use install_approval::AuthResult;
+        let home = tempfile::tempdir().unwrap();
+        let mut req = request(home.path(), InstallChoice::VerifiedOnly);
+        let id = "com.example.worker-install";
+        assert!(
+            req.approve(&req.source, id, |_| panic!("missing explicit review"))
+                .is_err()
+        );
+        req.choice = InstallChoice::AllowUnverified;
+        assert!(
+            req.approve(&req.source, id, |r| r.finish(AuthResult::Cancelled))
+                .is_err()
+        );
+        assert!(
+            req.approve(&req.source, id, |r| {
+                std::fs::write(req.source.join("extra"), "after review").unwrap();
+                r.finish(AuthResult::Approved)
+            })
+            .is_err()
+        );
+        assert!(!req.root.exists());
+        assert!(!req.known.exists());
+        let approved = req
+            .approve(&req.source, id, |r| r.finish(AuthResult::Approved))
+            .unwrap();
+        approved.persist(home.path(), &req.source).unwrap();
+        assert!(matches!(
+            install_approval::record::check(home.path(), &req.source, id),
+            install_approval::record::Status::Approved(_)
+        ));
+    }
+
     #[test]
     fn install_worker_records_trust_and_leaves_plugins_toml_untouched() {
         let home = tempfile::tempdir().unwrap();

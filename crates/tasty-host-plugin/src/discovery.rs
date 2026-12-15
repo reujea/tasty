@@ -23,8 +23,7 @@ pub struct Discovered {
     /// 설치 목록(`PluginManager::packages`)은 lifecycle이 이 값으로 갱신한다.
     pub trusted: Vec<PluginPackage>,
     /// trust gate 에서 거부된 plugin(서명 미신뢰 / 검증 실패). UI 의 "확인 필요"
-    /// 목록과 사이드바 경고 배지가 소비한다. debug 빌드는 trust gate 를 우회하므로
-    /// (`trust_outcome` 가 항상 Trusted) 항상 비어 있다.
+    /// 목록과 사이드바 경고 배지가 소비한다. 개발 빌드도 일치하지 않는 증명은 거절한다.
     pub rejected: Vec<RejectedPlugin>,
     /// 공식 목록에 없는 `com.tasty.*` 폴더. 모든 빌드에서 등록하지 않는다.
     pub reserved: Vec<ReservedIdBlocked>,
@@ -161,6 +160,7 @@ pub enum RejectionReason {
     UnknownKey,
     /// 서명 누락/손상/검증 실패. 사용자가 고르기 전까지 등록하지 않는다.
     SignatureInvalid,
+    ApprovalRequired,
 }
 
 enum TrustOutcome {
@@ -200,7 +200,19 @@ fn trust_outcome(
             manifest_sha256: manifest_sha256.clone(),
         }))
     };
-    match judge(dir) {
+    let verdict = judge(dir);
+    if !cfg!(debug_assertions) && !matches!(verdict, TrustVerdict::Mismatch(_)) {
+        return match crate::install_approval::record::require_current(dir, &manifest.id) {
+            Ok(()) => TrustOutcome::Trusted,
+            Err(reason) => mk(
+                RejectionReason::ApprovalRequired,
+                None,
+                Some(reason.to_string()),
+                None,
+            ),
+        };
+    }
+    match verdict {
         TrustVerdict::Unverified(_) if cfg!(debug_assertions) => TrustOutcome::Trusted,
         TrustVerdict::Trusted | TrustVerdict::AcceptedUnverified => TrustOutcome::Trusted,
         TrustVerdict::Unverified(

@@ -400,7 +400,16 @@ fn compute_trust_state(dir: &std::path::Path) -> AddTrustState {
     use tasty_host_plugin::known_plugins::KnownPluginEntry;
     use tasty_host_plugin::trust_verdict::{TrustVerdict, UnverifiedCause, judge_signature};
 
-    match judge_signature(dir) {
+    let verdict = judge_signature(dir);
+    if !cfg!(debug_assertions) && !matches!(verdict, TrustVerdict::Mismatch(_)) {
+        use tasty_host_plugin::package_files::certificate::{Certification, verify};
+        return match verify(dir) {
+            Ok(Certification::Uncertified) => AddTrustState::Unsigned,
+            Ok(Certification::Certified(_)) => AddTrustState::Trusted,
+            Err(reason) => AddTrustState::SignatureError(reason.to_string()),
+        };
+    }
+    match verdict {
         TrustVerdict::Trusted | TrustVerdict::AcceptedUnverified => AddTrustState::Trusted,
         TrustVerdict::Unverified(UnverifiedCause::UnknownKey {
             fingerprint,
@@ -412,7 +421,9 @@ fn compute_trust_state(dir: &std::path::Path) -> AddTrustState {
         TrustVerdict::Unverified(UnverifiedCause::MissingPubkey { fingerprint }) => {
             AddTrustState::MissingPubkey { fingerprint }
         }
-        TrustVerdict::Unverified(UnverifiedCause::Unsigned) => AddTrustState::Unsigned,
+        TrustVerdict::Unverified(UnverifiedCause::Unsigned | UnverifiedCause::Uncertified) => {
+            AddTrustState::Unsigned
+        }
         TrustVerdict::Mismatch(cause) => {
             tracing::warn!(dir = %dir.display(), error = %cause, "plugin signature check failed");
             AddTrustState::SignatureError(cause)

@@ -34,6 +34,8 @@ pub enum UnverifiedCause {
     },
     /// 서명 파일이 없다.
     Unsigned,
+    /// 매니페스트 서명과 별개로 전체 파일을 증명하는 인증서가 없다.
+    Uncertified,
 }
 
 impl UnverifiedCause {
@@ -43,6 +45,7 @@ impl UnverifiedCause {
             UnverifiedCause::UnknownKey { .. } => "unknown-key",
             UnverifiedCause::MissingPubkey { .. } => "missing-pubkey",
             UnverifiedCause::Unsigned => "unsigned",
+            Self::Uncertified => "uncertified",
         }
     }
 
@@ -55,6 +58,7 @@ impl UnverifiedCause {
             UnverifiedCause::MissingPubkey { .. } => {
                 "signed by a key that is not in the trust store, and tasty-plugin.toml.pub is missing or unreadable".to_string()
             }
+            Self::Uncertified => "the full package is not certified".into(),
             UnverifiedCause::Unsigned => "no signature (tasty-plugin.toml.sig is missing)".to_string(),
         }
     }
