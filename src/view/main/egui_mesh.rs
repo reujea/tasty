@@ -21,6 +21,12 @@ use crate::state::mesh_frames::{MeshButtonRoute, MeshButtonStage, MeshPress, Mes
 use super::MainView;
 use crate::view::ui::View as _;
 
+pub(super) struct MeshKeyPress {
+    surface_id: u32,
+    side: MeshSide,
+    key: String,
+}
+
 /// 숨겨진 surface도 전체 재전송에 마지막 컨텍스트가 필요해 레이아웃에 존재하는 동안 상태를 유지한다.
 #[derive(Default)]
 pub(crate) struct MeshForwardState {
@@ -247,20 +253,83 @@ impl MainView {
         surface.mesh().map(|_| sid)
     }
 
-    /// 매핑 가능한 키 누름을 누적한다. 뗌은 키보드 진입부에서 제외한다.
+    /// 매핑된 누름은 원래 surface와 egui 이름을 기억한다. 포커스나 자판 배열이 바뀌어도 같은 키를 뗀다.
     pub(super) fn egui_mesh_push_key(&mut self, surface_id: u32, event: &winit::event::KeyEvent) {
-        let modifiers = self.mesh_modifiers();
+        self.press_mesh_key(MeshSide::Local, surface_id, event);
+    }
+
+    pub(super) fn press_mesh_key(
+        &mut self,
+        side: MeshSide,
+        surface_id: u32,
+        event: &winit::event::KeyEvent,
+    ) {
         let Some(ev) = key_wire_event(
             &event.logical_key,
             event.physical_key,
-            matches!(event.state, ElementState::Pressed),
+            true,
             event.repeat,
-            modifiers,
+            self.mesh_modifiers(),
         ) else {
             return;
         };
-        let st = self.egui_mesh.entry(surface_id).or_default();
-        st.events.push(ev);
+        if let RawInputEventWire::Key { key, .. } = &ev {
+            if let Some(previous) = self.mesh_keys.get(&event.physical_key)
+                && (previous.side != side
+                    || previous.surface_id != surface_id
+                    || previous.key != *key)
+            {
+                self.release_mesh_key(event.physical_key);
+            }
+            self.mesh_keys.insert(
+                event.physical_key,
+                MeshKeyPress {
+                    surface_id,
+                    side,
+                    key: key.clone(),
+                },
+            );
+        }
+        match side {
+            MeshSide::Local => self
+                .egui_mesh
+                .entry(surface_id)
+                .or_default()
+                .events
+                .push(ev),
+            MeshSide::Attach => self.enqueue_attach_key(surface_id, ev),
+        }
+    }
+
+    pub(super) fn release_mesh_key(&mut self, physical: PhysicalKey) {
+        let Some(press) = self.mesh_keys.remove(&physical) else {
+            return;
+        };
+        let event = RawInputEventWire::Key {
+            key: press.key,
+            pressed: false,
+            repeat: false,
+            modifiers: self.mesh_modifiers(),
+        };
+        match press.side {
+            MeshSide::Local => {
+                if let Some(state) = self.egui_mesh.get_mut(&press.surface_id) {
+                    state.events.push(event);
+                }
+            }
+            MeshSide::Attach => {
+                if self.attach_mesh_input.contains_key(&press.surface_id) {
+                    self.enqueue_attach_key(press.surface_id, event);
+                }
+            }
+        }
+        self.mark_dirty();
+    }
+
+    pub(super) fn release_mesh_keys(&mut self) {
+        for physical in self.mesh_keys.keys().copied().collect::<Vec<_>>() {
+            self.release_mesh_key(physical);
+        }
     }
 
     /// 텍스트 입력을 egui-mesh surface 에 누적(Text wire 이벤트). 빈 문자열은 무시.
@@ -968,6 +1037,20 @@ mod tests {
             }
             other => panic!("expected Key wire event, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_key_up_is_never_another_press() {
+        let up = key_wire_event(
+            &WinitKey::Named(NamedKey::Space),
+            phys(KeyCode::Space),
+            false,
+            false,
+            ModifiersWire::default(),
+        );
+        assert!(
+            matches!(up,Some(RawInputEventWire::Key{pressed:false,repeat:false,key,..}) if key==egui::Key::Space.name())
+        );
     }
 
     #[test]

@@ -224,27 +224,47 @@ pub(crate) fn sidebar_edge_x(
     })
 }
 
-/// 첫 터미널 격자를 계산할 영역. 타이틀바와 상태바를 빼지 않은 창 전체에서 Bay만 뺀다. GPU 경로와 CPU 경로
-/// (`BootFont::grid`)가 이 사각형의 폭과 높이를 함께 쓴다.
-pub(crate) fn boot_area(
-    surface_width: PhysicalPx,
-    surface_height: PhysicalPx,
+/// CPU 부팅, GPU 초기화와 매 프레임에서 같은 창 경계를 사용한다.
+pub(crate) fn window_work_area(
+    width: PhysicalPx,
+    height: PhysicalPx,
     layout: &BayLayout,
-    scale_factor: f32,
+    scale: f32,
 ) -> PhysicalRect {
-    let window = PhysicalRect {
-        x: PhysicalPx(0.0),
-        y: PhysicalPx(0.0),
-        width: surface_width,
-        height: surface_height,
-    };
-    solve(layout, window, scale_factor).center
+    work_area(
+        width,
+        height,
+        layout,
+        super::titlebar::top_inset(scale),
+        super::status_bar_bottom_inset(scale),
+        scale,
+    )
+}
+
+/// 분할 전 첫 터미널도 탭 줄 아래에서 시작한다.
+pub(crate) fn initial_terminal_area(
+    width: PhysicalPx,
+    height: PhysicalPx,
+    layout: &BayLayout,
+    scale: f32,
+) -> PhysicalRect {
+    let area = window_work_area(width, height, layout, scale);
+    let tabs = crate::theme::theme().tab_bar_height.to_physical(scale);
+    PhysicalRect {
+        y: area.y + tabs,
+        height: (area.height - tabs).max(PhysicalPx(1.0)),
+        ..area
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::settings::BarsSettings;
+
+    fn bars_only(w: PhysicalPx, h: PhysicalPx, layout: &BayLayout, scale: f32) -> PhysicalRect {
+        work_area(w, h, layout, px(0.), px(0.), scale)
+    }
 
     fn px(value: f32) -> PhysicalPx {
         PhysicalPx(value)
@@ -464,13 +484,13 @@ mod tests {
         assert_eq!(xywh(r), (0.0, 36.0, 1280.0, 660.0));
 
         // 부팅 격자 영역의 폭은 왼쪽과 같고 x만 다르다.
-        let left = boot_area(
+        let left = bars_only(
             px(1280.0),
             px(800.0),
             &boot_layout(&with_bars(&bars_on("left", "medium"))),
             1.0,
         );
-        let right = boot_area(
+        let right = bars_only(
             px(1280.0),
             px(800.0),
             &boot_layout(&with_bars(&bars_on("right", "medium"))),
@@ -588,9 +608,9 @@ mod tests {
         bars.right.on = true;
         bars.right.width = "wide".to_string();
         let layout = boot_layout(&with_bars(&bars));
-        let r = boot_area(px(1280.0), px(800.0), &layout, 1.0);
+        let r = bars_only(px(1280.0), px(800.0), &layout, 1.0);
         assert_eq!(xywh(r), (176.0, 0.0, 1280.0 - 176.0 - 256.0, 800.0));
-        let r = boot_area(px(2560.0), px(1600.0), &layout, 2.0);
+        let r = bars_only(px(2560.0), px(1600.0), &layout, 2.0);
         assert_eq!(xywh(r), (352.0, 0.0, 2560.0 - 352.0 - 512.0, 1600.0));
     }
 
@@ -711,14 +731,14 @@ mod tests {
         let width = bars.left.width_px().value();
         let layout = boot_layout(&with_bars(&bars));
 
-        let r = boot_area(px(1280.0), px(800.0), &layout, 1.0);
+        let r = bars_only(px(1280.0), px(800.0), &layout, 1.0);
         assert_eq!(xywh(r), (width, 0.0, 1280.0 - width, 800.0));
 
-        let r = boot_area(px(1280.0), px(800.0), &layout, 2.0);
+        let r = bars_only(px(1280.0), px(800.0), &layout, 2.0);
         assert_eq!(xywh(r), (width * 2.0, 0.0, 1280.0 - width * 2.0, 800.0));
 
         // 창이 사이드바보다 좁아도 폭은 1px 아래로 내려가지 않는다.
-        let r = boot_area(px(50.0), px(800.0), &layout, 1.0);
+        let r = bars_only(px(50.0), px(800.0), &layout, 1.0);
         assert_eq!(r.width.value(), 1.0);
     }
 
@@ -727,11 +747,11 @@ mod tests {
     fn boot_area_subtracts_the_top_and_bottom_bars_that_are_on() {
         let mut settings = Settings::default();
         let band = band_thickness(&settings).value();
-        let r = boot_area(px(1280.0), px(800.0), &boot_layout(&settings), 1.0);
+        let r = bars_only(px(1280.0), px(800.0), &boot_layout(&settings), 1.0);
         assert_eq!(r.height.value(), 800.0);
         settings.bars.top.on = true;
         settings.bars.bottom.on = true;
-        let r = boot_area(px(1280.0), px(800.0), &boot_layout(&settings), 2.0);
+        let r = bars_only(px(1280.0), px(800.0), &boot_layout(&settings), 2.0);
         assert_eq!(xywh(r).1, band * 2.0);
         assert_eq!(r.height.value(), 800.0 - band * 4.0);
     }

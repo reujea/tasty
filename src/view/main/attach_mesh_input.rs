@@ -9,7 +9,6 @@ use crate::model::PhysicalRect;
 use crate::state::mesh_frames::MeshSide;
 
 use super::MainView;
-use super::egui_mesh::key_wire_event;
 
 /// 원격 mesh에 마지막으로 보낸 컨텍스트와 다음에 보낼 입력.
 #[derive(Default)]
@@ -75,18 +74,11 @@ impl MainView {
         st.events.push(RawInputEventWire::Scroll { x: dx, y: dy });
     }
 
-    /// 눌린 키를 누적한다. 뗌은 키보드 진입부에서 제외한다.
     pub(super) fn attach_mesh_push_key(&mut self, surface_id: u32, event: &winit::event::KeyEvent) {
-        let modifiers = self.mesh_modifiers();
-        let Some(ev) = key_wire_event(
-            &event.logical_key,
-            event.physical_key,
-            matches!(event.state, winit::event::ElementState::Pressed),
-            event.repeat,
-            modifiers,
-        ) else {
-            return;
-        };
+        self.press_mesh_key(MeshSide::Attach, surface_id, event);
+    }
+
+    pub(super) fn enqueue_attach_key(&mut self, surface_id: u32, ev: RawInputEventWire) {
         let st = self.attach_mesh_input.entry(surface_id).or_default();
         st.admitted.get_or_insert_with(std::time::Instant::now);
         st.events.push(ev);

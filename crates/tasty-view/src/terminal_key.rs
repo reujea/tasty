@@ -1,6 +1,32 @@
 //! Main window key encoding and viewport actions for the terminal receiving a native press.
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
+// Physical Alt includes Option on macOS. Super and the text-only Meta option do not
+// change the terminal modifier parameter for cursor or function keys.
+fn xterm_modifier(modifiers: ModifiersState) -> u8 {
+    1 + u8::from(modifiers.shift_key())
+        + 2 * u8::from(modifiers.alt_key())
+        + 4 * u8::from(modifiers.control_key())
+}
+
+fn function_key(key: NamedKey) -> Option<(u8, char)> {
+    Some(match key {
+        NamedKey::F1 => (1, 'P'),
+        NamedKey::F2 => (1, 'Q'),
+        NamedKey::F3 => (1, 'R'),
+        NamedKey::F4 => (1, 'S'),
+        NamedKey::F5 => (15, '~'),
+        NamedKey::F6 => (17, '~'),
+        NamedKey::F7 => (18, '~'),
+        NamedKey::F8 => (19, '~'),
+        NamedKey::F9 => (20, '~'),
+        NamedKey::F10 => (21, '~'),
+        NamedKey::F11 => (23, '~'),
+        NamedKey::F12 => (24, '~'),
+        _ => return None,
+    })
+}
+
 pub enum KeyPayload {
     Bytes(Vec<u8>),
     Text(String),
@@ -106,14 +132,7 @@ pub fn decide_key_to_terminal(
                 NamedKey::ArrowLeft => 'D',
                 _ => unreachable!(),
             };
-            // xterm cursor modifiers: 1 + Shift + 2*Alt + 4*Control.
-            // Use physical Alt (Option on macOS), not the host binding's
-            // `alt` token (Command on macOS). Super keeps its old behavior.
-            // Option-as-Meta only affects characters, not cursor keys.
-            let parameter = 1
-                + u8::from(modifiers.shift_key())
-                + 2 * u8::from(modifiers.alt_key())
-                + 4 * u8::from(modifiers.control_key());
+            let parameter = xterm_modifier(modifiers);
             let sequence = if parameter == 1 {
                 let prefix = if state.app_cursor { 'O' } else { '[' };
                 format!("\x1b{prefix}{suffix}")
@@ -158,52 +177,14 @@ pub fn decide_key_to_terminal(
             push_bytes(&mut payloads, b"\x1b[3~");
             sent = true;
         }
-        Key::Named(NamedKey::F1) => {
-            push_bytes(&mut payloads, b"\x1bOP");
-            sent = true;
-        }
-        Key::Named(NamedKey::F2) => {
-            push_bytes(&mut payloads, b"\x1bOQ");
-            sent = true;
-        }
-        Key::Named(NamedKey::F3) => {
-            push_bytes(&mut payloads, b"\x1bOR");
-            sent = true;
-        }
-        Key::Named(NamedKey::F4) => {
-            push_bytes(&mut payloads, b"\x1bOS");
-            sent = true;
-        }
-        Key::Named(NamedKey::F5) => {
-            push_bytes(&mut payloads, b"\x1b[15~");
-            sent = true;
-        }
-        Key::Named(NamedKey::F6) => {
-            push_bytes(&mut payloads, b"\x1b[17~");
-            sent = true;
-        }
-        Key::Named(NamedKey::F7) => {
-            push_bytes(&mut payloads, b"\x1b[18~");
-            sent = true;
-        }
-        Key::Named(NamedKey::F8) => {
-            push_bytes(&mut payloads, b"\x1b[19~");
-            sent = true;
-        }
-        Key::Named(NamedKey::F9) => {
-            push_bytes(&mut payloads, b"\x1b[20~");
-            sent = true;
-        }
-        Key::Named(NamedKey::F10) => {
-            push_bytes(&mut payloads, b"\x1b[21~");
-            sent = true;
-        }
-        Key::Named(NamedKey::F11) => {
-            push_bytes(&mut payloads, b"\x1b[23~");
-            sent = true;
-        }
-        Key::Named(NamedKey::F12) => {
-            push_bytes(&mut payloads, b"\x1b[24~");
+        Key::Named(key) if let Some((code, suffix)) = function_key(key) => {
+            let parameter = xterm_modifier(modifiers);
+            let sequence = match (parameter, code) {
+                (1, 1) => format!("\x1bO{suffix}"),
+                (1, _) => format!("\x1b[{code}~"),
+                _ => format!("\x1b[{code};{parameter}{suffix}"),
+            };
+            push_bytes(&mut payloads, sequence.as_bytes());
             sent = true;
         }
         _ => {
@@ -584,5 +565,46 @@ mod tests {
         assert!(should_forward_text(",", false, true));
         // IME 비활성이면 non-ASCII 도 통과(합성 문자 직접 입력).
         assert!(should_forward_text("한", false, false));
+    }
+
+    #[test]
+    fn function_keys_keep_their_xterm_modifiers() {
+        use NamedKey::*;
+        for (key, plain, modified) in [
+            (F1, "OP", "1;@P"),
+            (F2, "OQ", "1;@Q"),
+            (F3, "OR", "1;@R"),
+            (F4, "OS", "1;@S"),
+            (F5, "[15~", "15;@~"),
+            (F6, "[17~", "17;@~"),
+            (F7, "[18~", "18;@~"),
+            (F8, "[19~", "19;@~"),
+            (F9, "[20~", "20;@~"),
+            (F10, "[21~", "21;@~"),
+            (F11, "[23~", "23;@~"),
+            (F12, "[24~", "24;@~"),
+        ] {
+            for win32_console in [true, false] {
+                for bits in 0..8 {
+                    let mut modifiers = ModifiersState::empty();
+                    modifiers.set(ModifiersState::SHIFT, bits & 1 != 0);
+                    modifiers.set(ModifiersState::ALT, bits & 2 != 0);
+                    modifiers.set(ModifiersState::CONTROL, bits & 4 != 0);
+                    let mut state = read_state(false);
+                    state.win32_console = win32_console;
+                    let out = decide_key_to_terminal(state, &Key::Named(key), &None, modifiers);
+                    let expected = if bits == 0 {
+                        format!("\x1b{plain}")
+                    } else {
+                        format!("\x1b[{}", modified.replace('@', &(bits + 1).to_string()))
+                    };
+                    assert_eq!(
+                        collect_bytes(&out.payloads),
+                        expected.as_bytes(),
+                        "{key:?} {bits}"
+                    );
+                }
+            }
+        }
     }
 }

@@ -173,6 +173,7 @@ pub struct MainView {
     /// 입력을 날려버리는 사고를 막기 위해 cooldown 구간 안의 Ctrl+C는 무시한다.
     pub(crate) last_terminal_paste_at: Option<std::time::Instant>,
     /// 로컬 mesh surface에 보낸 컨텍스트 상태.
+    mesh_keys: std::collections::HashMap<winit::keyboard::PhysicalKey, egui_mesh::MeshKeyPress>,
     pub(crate) egui_mesh: std::collections::HashMap<u32, egui_mesh::MeshForwardState>,
     /// attach mesh mirror surface(`AttachMeshSurface`) 별 client→server MeshContext/
     /// MeshInput forward 추적(`docs/dev-guide/egui-mesh-channel.md`의 "attach mesh
@@ -235,12 +236,10 @@ pub(crate) enum MeshHoverTarget {
 /// `MainView::compute_terminal_rect`다.
 fn terminal_rect_of(gpu: &GpuState, layout: &tasty_bay_layout::BayLayout) -> PhysicalRect {
     let size = gpu.size();
-    crate::adapters::ui::bay::work_area(
+    crate::adapters::ui::bay::window_work_area(
         PhysicalPx(size.width as f32),
         PhysicalPx(size.height as f32),
         layout,
-        crate::adapters::ui::titlebar::top_inset(gpu.scale_factor()),
-        crate::adapters::ui::status_bar_bottom_inset(gpu.scale_factor()),
         gpu.scale_factor(),
     )
 }
@@ -256,6 +255,9 @@ impl MainView {
         let display = crate::clipboard::error::DisplayBackend::of(&window);
         state.file_clipboard.set_display(display);
         state.composition = None;
+        state.tab_bar_height = crate::theme::theme()
+            .tab_bar_height
+            .to_physical(gpu.scale_factor());
         let base = ViewBase::new(gpu, window);
         state.webview_identity = base.state.identity();
         let clipboard = TerminalClipboard::new(&base.winit, display_owner.clone());
@@ -312,6 +314,7 @@ impl MainView {
             webview_policy_plugin_epoch: None,
             hovered_link: None,
             last_terminal_paste_at: None,
+            mesh_keys: Default::default(),
             egui_mesh: std::collections::HashMap::new(),
             attach_mesh_input: std::collections::HashMap::new(),
             mesh_pointer_hover: None,
@@ -813,6 +816,15 @@ impl MainView {
         #[cfg(target_os = "linux")]
         if self.fallback_cont.is_some() && matches!(event, WindowEvent::Focused(false)) {
             self.dismiss_pending_native_menu();
+        }
+        match &event {
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == winit::event::ElementState::Released =>
+            {
+                self.release_mesh_key(event.physical_key)
+            }
+            WindowEvent::Focused(false) => self.release_mesh_keys(),
+            _ => {}
         }
         let key_settled = std::mem::take(&mut self.key_settled);
         let mut host = key_event_steps::MainInputHost::new(self, engine, &mut ctx.plugin_bindings);

@@ -53,7 +53,7 @@ pub(super) fn boot_grid_for_size(
     layout: &tasty_bay_layout::BayLayout,
     size: winit::dpi::PhysicalSize<u32>,
 ) -> (usize, usize) {
-    let terminal_rect = crate::adapters::ui::bay::boot_area(
+    let terminal_rect = crate::adapters::ui::bay::initial_terminal_area(
         tasty_type_geometry::length::PhysicalPx(size.width as f32),
         tasty_type_geometry::length::PhysicalPx(size.height as f32),
         layout,

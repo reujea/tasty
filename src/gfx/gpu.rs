@@ -123,13 +123,13 @@ impl BootFont {
         self.grid_for_size(window.inner_size(), layout)
     }
 
-    /// [`Self::grid`]의 창 크기 꼴. GPU 경로(`boot_grid_for_size`)와 같은 [`boot_area`](crate::adapters::ui::bay::boot_area)를 쓴다.
+    /// [`Self::grid`]의 창 크기 꼴. GPU 경로(`boot_grid_for_size`)와 같은 [`initial_terminal_area`](crate::adapters::ui::bay::initial_terminal_area)를 쓴다.
     fn grid_for_size(
         &self,
         size: winit::dpi::PhysicalSize<u32>,
         layout: &tasty_bay_layout::BayLayout,
     ) -> (usize, usize) {
-        let area = crate::adapters::ui::bay::boot_area(
+        let area = crate::adapters::ui::bay::initial_terminal_area(
             PhysicalPx(size.width as f32),
             PhysicalPx(size.height as f32),
             layout,
@@ -959,12 +959,10 @@ impl GpuState {
     }
 
     fn compute_terminal_rect(&self, layout: &tasty_bay_layout::BayLayout) -> PhysicalRect {
-        crate::adapters::ui::bay::work_area(
+        crate::adapters::ui::bay::window_work_area(
             PhysicalPx(self.size.width as f32),
             PhysicalPx(self.size.height as f32),
             layout,
-            crate::adapters::ui::titlebar::top_inset(self.scale_factor),
-            crate::adapters::ui::status_bar_bottom_inset(self.scale_factor),
             self.scale_factor,
         )
     }
@@ -1157,10 +1155,10 @@ mod tests {
     use super::{clamp_surface_dims, initial_surface_config};
     use winit::dpi::PhysicalSize;
 
-    /// CPU 부팅 격자는 GPU 경로와 같은 영역(창에서 Bay만 뺀 사각형)의 폭과 높이로 행·열을 잰다. 상·하 바를 켜면
+    /// CPU 부팅 격자는 GPU 경로와 같은 영역(창에서 타이틀바·Bay·상태바·탭 줄을 뺀 사각형)의 폭과 높이로 행·열을 잰다. 상·하 바를 켜면
     /// 창 전체 높이로 잰 행보다 적다.
     #[test]
-    fn the_cpu_boot_grid_measures_the_boot_area_with_the_bars() {
+    fn the_cpu_boot_grid_measures_the_initial_terminal_area_with_the_bars() {
         let mut settings = crate::settings::Settings::default();
         settings.bars.top.on = true;
         settings.bars.bottom.on = true;
@@ -1172,18 +1170,21 @@ mod tests {
         };
         let layout = crate::adapters::ui::bay::boot_layout(&settings);
         let size = PhysicalSize::new(1280, 800);
-        let area = crate::adapters::ui::bay::boot_area(
+        let area = crate::adapters::ui::bay::work_area(
             super::PhysicalPx(1280.0),
             super::PhysicalPx(800.0),
             &layout,
+            crate::adapters::ui::titlebar::top_inset(1.0),
+            crate::adapters::ui::status_bar_bottom_inset(1.0),
             1.0,
         );
+        let tabs = crate::theme::theme().tab_bar_height.value();
         let grid = boot.grid_for_size(size, &layout);
         assert_eq!(
             grid,
             boot.font
                 .metrics
-                .grid_size(area.width.value(), area.height.value())
+                .grid_size(area.width.value(), area.height.value() - tabs)
         );
         let full_height = boot.font.metrics.grid_size(area.width.value(), 800.0);
         assert!(grid.1 < full_height.1, "{grid:?} {full_height:?}");
