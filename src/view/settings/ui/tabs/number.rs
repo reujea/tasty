@@ -380,7 +380,9 @@ fn field(
                     }
                     None => buf = shown.to_owned(),
                 }
-            } else if !resp.has_focus() && buf != shown {
+            } else if buf != shown && !ui.memory(|m| m.has_focus(resp.id)) {
+                // Response::has_focus also requires OS focus. A window switch
+                // alone must not discard the widget's uncommitted input.
                 // 편집 중이 아니면 바깥에서 바뀐 값을 그대로 비춘다.
                 buf = shown.to_owned();
             }
@@ -602,7 +604,19 @@ mod tests {
         value: &mut i128,
         events: Vec<egui::Event>,
     ) -> Shot {
+        shot_in_window(ctx, th, spec, value, events, true)
+    }
+
+    fn shot_in_window(
+        ctx: &egui::Context,
+        th: &Theme,
+        spec: &NumberSpec<'_>,
+        value: &mut i128,
+        events: Vec<egui::Event>,
+        focused: bool,
+    ) -> Shot {
         let raw = egui::RawInput {
+            focused,
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::vec2(800.0, 300.0),
@@ -634,6 +648,33 @@ mod tests {
             texts,
             boxes,
             committed,
+        }
+    }
+
+    #[test]
+    fn losing_window_focus_preserves_the_numeric_draft_and_caret() {
+        let (ctx, th) = setup();
+        let spec = NumberSpec::int(10.0, 200.0).align(egui::Align::RIGHT);
+        let mut value = 50;
+        let field = shot(&ctx, &th, &spec, &mut value, Vec::new()).field().0;
+        for events in click(field.center()) {
+            shot(&ctx, &th, &spec, &mut value, events);
+        }
+        let id = ctx
+            .memory(|m| m.focused())
+            .expect("field has keyboard focus");
+        shot(
+            &ctx,
+            &th,
+            &spec,
+            &mut value,
+            vec![egui::Event::Text("9".into())],
+        );
+        for focused in [false, false, true] {
+            let frame = shot_in_window(&ctx, &th, &spec, &mut value, vec![], focused);
+            assert!(frame.text("950").is_some(), "{:?}", frame.texts);
+            assert!(ctx.memory(|m| m.has_focus(id)));
+            assert_eq!(value, 50);
         }
     }
 

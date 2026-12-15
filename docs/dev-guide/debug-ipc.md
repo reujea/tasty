@@ -267,6 +267,8 @@ tasty debug inject egui-key --key Backspace --window-id $S # 마지막 글자를
 tasty screenshot --window $S --path /tmp/settings-filtered.png
 ```
 
+설정 창에 입력을 주입해도 OS 포커스는 이동하지 않는다. `debug windows`의 `focused`가 false이면 입력칸에 커서나 포커스 테두리가 보이지 않을 수 있다. 숫자 칸은 다른 창으로 전환해도 편집 중인 값을 유지한다. 확정값을 검사하려면 Enter를 보내거나 같은 창의 다른 칸을 누른다.
+
 토글·버튼(Save 등)도 같은 `egui-mouse` 세 번으로 누른다. `Enter` 는 한 줄 입력칸의 포커스를 놓게 하므로 그 뒤의 `egui-text` 는 칸에 붙지 않는다.
 
 ### 편집 키 조합 재현
