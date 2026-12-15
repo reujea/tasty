@@ -213,22 +213,22 @@ impl crate::app::App {
         if !self.services.plugin_settings_notices.has_pending() {
             return;
         }
-        let focused = self
+        // A pending session may be discarded before its window opens. Keep
+        // the warning queued until there is a window, even if it has no workspace.
+        let target = self
             .view
             .focused_view_id
-            .filter(|wid| self.engines.of_window(*wid).is_some());
-        let notices = &mut self.services.plugin_settings_notices;
-        match focused {
-            Some(wid) => {
-                if let Some(mut engine) = self.engines.window_engine_mut(wid) {
-                    notices.deliver(&mut engine);
-                }
-            }
-            None => {
-                if let Some(session) = self.engines.window_first_session_mut() {
-                    notices.deliver(&mut session.borrow_mut());
-                }
-            }
+            .filter(|wid| self.engines.of_window(*wid).is_some())
+            .or_else(|| {
+                self.engines
+                    .windows_in(self.view.views.keys().copied())
+                    .map(|(wid, _)| wid)
+                    .min_by_key(|wid| self.engines.of_window(*wid))
+            });
+        if let Some(wid) = target
+            && let Some(mut engine) = self.engines.window_engine_mut(wid)
+        {
+            self.services.plugin_settings_notices.deliver(&mut engine);
         }
     }
 }
