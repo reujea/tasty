@@ -1864,10 +1864,7 @@ fn mirror_forward_requests_are_refused_by_name_in_a_headless_daemon() {
             "mirror.git.query",
             json!({"kind": "status", "local_surface_id": surface_id}),
         ),
-        (
-            "mirror.content.request",
-            json!({"surface_id": surface_id}),
-        ),
+        ("mirror.content.request", json!({"surface_id": surface_id})),
     ] {
         let resp = tasty.call_raw(method, params);
         let error = resp.get("error");
@@ -2148,12 +2145,12 @@ fn a_request_naming_an_unowned_target_is_rejected() {
         "에러가 무엇을 못 찾았는지 말해야 고칠 수 있다: {resp}"
     );
 
-    // image namespace에 있지만 GUI 호스트가 직접 변환하는 호출도 확인한다. 헤드리스에는 해당 host 핸들러가 없어 이 경우는 GUI에서만 검사한다.
+    // GUI 호스트가 직접 변환하는 호출도 확인한다. 헤드리스에는 해당 host 핸들러가 없어 이 경우는 GUI에서만 검사한다.
     #[cfg(feature = "gui")]
     {
         let converted = tasty.call_raw(
-            "image.open",
-            json!({ "surface_id": 999_999, "path": "/tmp/does-not-exist.png" }),
+            "surface.file.open",
+            json!({ "surface_id": 999_999, "kind":"drawing", "path": "/tmp/does-not-exist.png" }),
         );
         let via_msg = converted
             .get("error")
@@ -2348,6 +2345,25 @@ fn an_engine_query_that_reads_no_window_answers_in_both_combos() {
         "헤드리스의 surface.script_gate는 빌드 미지원 오류여야 한다: {resp}"
     );
 }
+
+#[cfg(not(feature = "gui"))]
+#[test]
+fn file_surface_actions_do_not_convert_a_headless_terminal() {
+    let _lane = lane();
+    let tasty = common::shared();
+    let target = tasty.create_workspace("headless-file-actions").surface_id;
+    for (method, params) in [
+        (
+            "surface.file.open",
+            json!({"surface_id":target,"kind":"drawing","path":"example.svg"}),
+        ),
+        ("surface.file.list", json!({"kind":"drawing"})),
+    ] {
+        let reply = tasty.call_raw(method, params);
+        assert_eq!(reply["error"]["code"], -32017, "{method}: {reply}");
+    }
+}
+
 /// 여러 대상 종류에 없는 ID를 지정했을 때 거절하는지 확인하고, 있는 ID의 일부 요청도 함께 검사한다.
 #[test]
 fn an_unowned_target_is_rejected_for_every_resource_kind() {

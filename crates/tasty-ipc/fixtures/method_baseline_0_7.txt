@@ -20,6 +20,7 @@
 #   plugin.grant, plugin.revoke, plugin.permissions — 플러그인 권한 승인을 없앴다.
 #   플러그인은 plugin_callable 메서드를 승인 없이 부른다(docs/dev-guide/plugin-permissions.md).
 
+# image.open과 image.list는 종류 인자를 받는 surface.file.open과 surface.file.list로 이전했다.
 agent.barrier_await
 agent.barrier_create
 agent.barrier_delete
@@ -64,9 +65,7 @@ hook.list
 hook.set
 hook.unset
 image.export_png
-image.list
 image.next
-image.open
 image.paste
 image.prev
 image.save

@@ -14,20 +14,10 @@ const MIN_DISPATCH_METHOD_LITERALS: usize = 150;
 /// 플러그인이 host.call로 다시 넘겨야 호스트 구현에 도달한다. GUI 호스트가 직접 변환하는 이름은
 /// 플러그인을 거치지 않는다. 비활성화는 namespace 소유를 해제하지 않는다.
 /// 이 검사는 겹치는 이름의 명부를 대조하며 실제 중계 동작은 검증하지 않는다.
-const SHARED_WITH_A_BUNDLED_PLUGIN: &[(&str, &str)] = &[
-    (
-        "image.list",
-        "플러그인이 요청을 받아 host.call로 호스트의 surface 목록 조회에 전달한다",
-    ),
-    (
-        "image.open",
-        "GUI 호스트는 직접 변환하고, 헤드리스에서는 플러그인이 받아 host.call로 호스트에 전달한다",
-    ),
-    (
-        "markdown.navigate",
-        "플러그인이 markdown.navigate를 수신해 host.call로 호스트에 전달한다",
-    ),
-];
+const SHARED_WITH_A_BUNDLED_PLUGIN: &[(&str, &str)] = &[(
+    "markdown.navigate",
+    "플러그인이 markdown.navigate를 수신해 host.call로 호스트에 전달한다",
+)];
 
 /// 주석을 제거한 dispatch 소스에서 메서드 형태의 리터럴을 수집한다.
 fn dispatch_method_literals(src: &str) -> BTreeSet<String> {

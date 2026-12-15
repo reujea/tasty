@@ -48,9 +48,7 @@ mod message_queue_notice_tests;
 mod window_router_caller_tests;
 // `list_global` 이 두 hook 목록을 합산하므로 크레이트 안에서 보여야 한다.
 pub(crate) mod hooks;
-// image.list는 호스트의 전 창 합산 조회에서 사용한다.
-#[cfg(feature = "gui")]
-pub(crate) mod image;
+// surface.file.list는 호스트의 전 창 합산 조회에서 사용한다.
 #[cfg(all(debug_assertions, target_os = "macos", feature = "gui"))]
 mod input_source;
 #[cfg(feature = "gui")]
@@ -62,6 +60,8 @@ mod message;
 mod meta;
 pub(crate) mod notification;
 pub(crate) mod notification_channel;
+#[cfg(feature = "gui")]
+pub(crate) mod surface_file;
 // 증명을 남기는 file_picker 와 소비하는 markdown 이 GUI 전용이다.
 #[cfg(feature = "gui")]
 pub(crate) mod picker_proofs;
@@ -507,7 +507,7 @@ pub(crate) fn hard_occupied_structural_guard(
             let pane_id = engine.find_pane_for_tab(tab_id)?;
             engine.find_workspace_index_for_pane(pane_id)?
         }
-        "surface.close" | "markdown.navigate" | "image.open" => {
+        "surface.close" | "markdown.navigate" | "surface.file.open" => {
             let surface_id = params::read_int::<u32>(params, "surface_id")
                 .ok()
                 .flatten()?;
@@ -597,7 +597,7 @@ fn route_engine_handler(
     id: serde_json::Value,
 ) -> Option<JsonRpcResponse> {
     let caller = checked.caller();
-    if tasty_ipc::method_meta::has_structure_journal_contract(&request.method) {
+    if crate::app::journal::commands::handles(&request.method) {
         return Some(JsonRpcResponse::internal_error(
             id,
             "structural request bypassed journal admission",
@@ -828,11 +828,14 @@ fn route_engine_handler(
         }
         // host는 surface 변환·목록만 처리하고 픽셀 편집은 plugin이 처리한다.
         #[cfg(feature = "gui")]
-        "image.open" => {
+        "surface.file.open" => {
             JsonRpcResponse::internal_error(id, "host conversion bypassed journal admission")
         }
         #[cfg(feature = "gui")]
-        "image.list" => image::handle_list(&engine.as_ref(), id),
+        "surface.file.list" => match surface_file::kind(&request.params, &id) {
+            Ok(kind) => surface_file::handle_list(&engine.as_ref(), id, kind),
+            Err(err) => err,
+        },
         "memory.put" => memory::handle_put(core, engine, caller, id, &request.params),
         "memory.get" => memory::handle_get(core, engine, caller, id, &request.params),
         "memory.delete" => memory::handle_delete(core, engine, caller, id, &request.params),

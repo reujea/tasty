@@ -663,7 +663,7 @@ mod headless_prefix_tests {
         assert!(prefix_is_host_reserved("surface.close"));
         assert!(prefix_is_host_reserved("split"));
         assert!(prefix_is_host_reserved("tree"));
-        assert!(!prefix_is_host_reserved("image.open"));
+        assert!(!prefix_is_host_reserved("image.next"));
         assert!(!prefix_is_host_reserved("markdown.recent"));
         assert!(!prefix_is_host_reserved("codex.spawn"));
     }

@@ -395,16 +395,15 @@ impl Commands {
     }
 }
 
-/// A host-converted method inside a plugin namespace. The GUI host admits it directly and never
-/// sends it to the namespace owner: the conversion waits for that owner's worker to acknowledge
-/// the old surface's destruction, and a worker relaying the request back through `host.call`
-/// cannot answer until its call times out.
+/// 파일 변환은 기존 화면의 해제 응답을 기다리므로 GUI 호스트가 직접 처리한다.
 pub(crate) fn host_converts(method: &str) -> bool {
-    cfg!(feature = "gui") && method == "image.open"
+    cfg!(feature = "gui") && method == "surface.file.open"
 }
 
 pub(crate) fn handles(method: &str) -> bool {
-    tasty_ipc::method_meta::has_structure_journal_contract(method)
+    // 창이 없는 빌드에서는 엔진 라우터가 지원하지 않는 파일 변환을 거절한다.
+    (cfg!(feature = "gui") || method != "surface.file.open")
+        && tasty_ipc::method_meta::has_structure_journal_contract(method)
 }
 
 pub(in crate::app) fn handles_request(request: &JsonRpcRequest) -> bool {
@@ -919,7 +918,7 @@ impl JournalApplication {
         manager: Option<&crate::plugin::PluginManager>,
     ) -> bool {
         // This runs only after namespace routing; a host conversion is never sent to its owner.
-        if !handles_request(request) && !host_converts(&request.method) {
+        if !handles_request(request) {
             return false;
         }
         if !manager.is_some_and(|manager| manager.plugin_call_is_current(call)) {
@@ -935,24 +934,6 @@ impl JournalApplication {
             },
             crate::ipc::handler::idempotency::caller_scope(caller),
             "plugin",
-        );
-        true
-    }
-
-    #[cfg(feature = "gui")]
-    pub(crate) fn admit_host_fallback_ipc(
-        &mut self,
-        command: &crate::ipc::server::IpcCommand,
-        caller: &crate::ipc::caller::CallerContext,
-    ) -> bool {
-        if !host_converts(&command.request.method) {
-            return false;
-        }
-        self.admit_request(
-            &command.request,
-            Reply::Ipc(command.response_tx.clone()),
-            crate::ipc::handler::idempotency::caller_scope(caller),
-            "ipc",
         );
         true
     }

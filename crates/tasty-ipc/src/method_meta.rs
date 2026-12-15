@@ -254,6 +254,11 @@ pub const METHOD_TABLE: &[(&str, MethodMeta)] = {
         ),
         // ── surface (구조 조작) ───────────────────────────────────────
         ("surface.list", plugin(Read, &[SurfaceRead])),
+        ("surface.file.list", plugin(Read, &[SurfaceRead])),
+        (
+            "surface.file.open",
+            plugin(Mutate, &[SurfaceWrite, FsRead]).kept_in_structure_journal(),
+        ),
         // 생성 없이 등록 여부를 확인한다. 종류·번역 키·렌더 경로·출처만 공개한다.
         ("surface.kinds", plugin(Read, &[SurfaceRead])),
         (
@@ -394,10 +399,6 @@ pub const METHOD_TABLE: &[(&str, MethodMeta)] = {
         // ── image surface ─────────────────────────────────────────────
         // image prefix가 플러그인에 등록돼도 정적 메서드는 이 표의 권한을 적용한다.
         // 외부 요청이 namespace로 전달될 수 있어 Mutate에는 해당 경로의 키 기능 버전이 필요하다.
-        (
-            "image.open",
-            plugin(Mutate, &[SurfaceWrite, FsRead]).kept_on_every_host_path(),
-        ),
         ("image.save", plugin(Idempotent, &[FsWrite])),
         (
             "image.export_png",
@@ -416,7 +417,6 @@ pub const METHOD_TABLE: &[(&str, MethodMeta)] = {
             plugin(Mutate, &[SurfaceWrite, ClipboardRead]).kept_on_every_host_path(),
         ),
         ("image.reload", plugin(Idempotent, &[SurfaceWrite, FsRead])),
-        ("image.list", plugin(Read, &[SurfaceRead])),
         // ── clipboard ──────────────────────────────────────────────────
         ("clipboard.set_text", plugin(Idempotent, &[ClipboardWrite])),
         // ── memory: regular (공유 네임스페이스, owner enforcement) ────

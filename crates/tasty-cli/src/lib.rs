@@ -863,6 +863,28 @@ mod workspace_category_tests {
     }
 
     #[test]
+    fn surface_file_commands_keep_the_kind_and_explicit_target() {
+        let r = req(&[
+            "tasty",
+            "surface",
+            "open-file",
+            "--surface",
+            "42",
+            "--kind",
+            "drawing",
+            "plan.svg",
+        ]);
+        assert_eq!(r.method, "surface.file.open");
+        assert_eq!(r.params["kind"], "drawing");
+        assert_eq!(r.params["surface_id"], 42);
+        assert_eq!(r.params["path"], "plan.svg");
+        assert!(r.params["file_base"].is_string());
+        let list = req(&["tasty", "surface", "list-files", "--kind", "drawing"]);
+        assert_eq!(list.method, "surface.file.list");
+        assert_eq!(list.params, serde_json::json!({"kind":"drawing"}));
+    }
+
+    #[test]
     fn surface_script_gate_maps_to_ipc() {
         let r = req(&["tasty", "surface", "script-gate", "--surface", "42"]);
         assert_eq!(r.method, "surface.script_gate");

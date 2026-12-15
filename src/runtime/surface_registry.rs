@@ -271,6 +271,16 @@ pub struct SurfaceKindDef {
 }
 
 impl SurfaceKindDef {
+    /// 호스트가 file 매개변수로 파일을 열 수 있는 종류다.
+    pub(crate) fn opens_file(&self) -> bool {
+        self.capabilities.mirror_content
+            || self.preset_fields.iter().any(|field| {
+                field.required
+                    && field.input == PresetFieldInput::FilePath
+                    && matches!(&field.target, PresetFieldTarget::Params(key) if key == "file")
+            })
+    }
+
     /// 필수인 Params 대상 필드의 키. cwd·startup 전용 필드는 제외한다.
     pub fn required_params(&self) -> impl Iterator<Item = &str> {
         self.preset_fields.iter().filter_map(|f| match &f.target {

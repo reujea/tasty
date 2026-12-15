@@ -25,7 +25,7 @@
   매니페스트 `[[contributes.commands]]`로 선언하고 Settings › Keybindings › Plugins에서
   관리한다. 사용하지 않는 호스트 바인딩을 두면 webview가 처리해야 할 Ctrl+Z까지 가로챌 수 있다.
 
-- **cli / IPC** — `image.save`/`export_png`/`paste`/`next`/`prev`/`reload` 는 plugin 이 직접 처리(픽셀·편집·네비 상태 소유), `image.list`(host surface 열거)는 plugin 이 받아 host 로 trampoline 한다. `image.open`(surface 변환)은 GUI host 가 plugin 에 넘기지 않고 직접 변환한다. 변환은 옛 surface 의 회수 확인을 이 plugin 의 처리 스레드에서 받아야 하므로, 처리 스레드가 `host.call` 로 되돌려 보내며 기다리면 서로 기다리다 호출 시한(60초)까지 멈춘다. 헤드리스 host 에는 변환 처리가 없어 plugin 을 거쳐 `-32017` 로 거절된다.
+- **CLI와 IPC** — `tasty surface open-file --kind image --surface <id> <path>`로 지정한 화면을 이미지로 전환한다. `tasty surface list-files --kind image`는 모든 창의 열린 이미지 경로를 반환한다. 호스트가 각각 `surface.file.open`과 `surface.file.list`를 처리한다. 저장, 내보내기, 붙여넣기, 이전·다음 이미지 이동과 다시 읽기는 이미지 플러그인이 처리한다.
 - **idle auto-reload(입력 없이도 갱신)** — egui-mesh surface 는 입력·geom·theme·focus·invalidated 중 하나가 있어야 host 가 `set_context` 를 forward 하므로, 아무도 안 건드리는 동안은 `paint` 가 오지 않는다 — 그래서 별도 감시 스레드가 유일한 자동 갱신 경로다. 감시 구현은 SDK의 `file_watch` 공용 모듈이며([plugin 개발 가이드](../../dev-guide/plugin-development.md)), 변경을 감지하면 `self_invoke` 로 이 plugin 자신의 `image.reload` 를 부른다 — 실제 read 가 그 한 경로로만 수렴해 stale read 레이스가 없다. reload 는 `repaint_last` 로 새 frame 을 보내고, host 는 새 frame 을 받은 surface 의 창을 다시 그린다([egui-mesh 채널](../../dev-guide/egui-mesh-channel.md)).
 - **변경 확인은 `StatGatedDigest`를 사용한다.** 이미지는 파일이 클수록 읽기 비용이 커지므로,
   markdown의 `ContentDigest`처럼 매번 파일 전체를 읽지 않는다. 평소에는 `stat`으로
@@ -52,7 +52,7 @@
 ## Acceptance Criteria
 
 - Given image 플러그인 활성 When 이미지 파일 열기 Then image surface 로 표시된다.
-- Given `tasty image open --file <f>` Then 활성 surface 가 image kind 로 전환되어 파일을 로드한다.
+- Given `tasty surface open-file --kind image --surface <id> <f>` Then 지정한 surface 가 image kind 로 전환되어 파일을 로드한다.
 - Given 빈 캔버스 Then 그림판으로 그릴 수 있다.
 - Given 한 변이 `max_texture_side` 를 넘는 그림(4000×3000, 9000×16 같은 극단 비율 포함) When 연다 Then plugin 이 패닉하지 않고 원본 해상도 그대로 표시·확대된다.
 - Given 이미지 surface 가 열려 있고 아무 입력도 없을 때 When 그 파일이 밖에서 바뀐다 Then 1 초 안에 다시 읽어 표시한다.
@@ -89,10 +89,10 @@
 
 - **이미지 뷰** — 로드된 이미지 표시(맞춤/확대 등).
 - **빈 캔버스** — 파일 없이 시작한 그림판. 파일을 연 서피스에서 새 이미지를 만들어도 원래 파일과 별개 문서다. 열려 있던 경로와 폴더 목록을 버리므로 Save는 다른 이름으로 저장 팝업을 열고, 경로 없는 `image.save`는 거절된다.
-- **새 경로로 저장한 뒤** — 다른 이름으로 저장 팝업이나 새 캔버스에 경로를 준 `image.save`로 저장하면 플러그인이 별도 스레드에서 호스트 `image.open`(같은 surface, 새 경로)을 호출한다. 호스트가 탭 제목·복원 경로·`image.list` 경로를 새 파일로 바꾸고 surface를 다시 만들어, 새 문서가 그 파일을 읽고 감시한다. 확대·이동 상태는 처음으로 돌아간다. 파일을 연 문서를 다른 경로로 내보내는 `image.save`는 문서 경로를 바꾸지 않으므로 호스트에 알리지 않는다.
+- **새 경로로 저장한 뒤** — 다른 이름으로 저장 팝업이나 새 캔버스에 경로를 준 `image.save`로 저장하면 플러그인이 별도 스레드에서 호스트 `surface.file.open`(같은 surface, 새 경로)을 호출한다. 호스트가 탭 제목·복원 경로·`surface.file.list` 경로를 새 파일로 바꾸고 surface를 다시 만들어, 새 문서가 그 파일을 읽고 감시한다. 확대·이동 상태는 처음으로 돌아간다. 파일을 연 문서를 다른 경로로 내보내는 `image.save`는 문서 경로를 바꾸지 않으므로 호스트에 알리지 않는다.
 - **붙여넣기** — 이미지 surface 에 포커스가 있을 때 붙여넣기 단축키(`KeybindingSettings` 의 paste)나 팔레트 붙여넣기는 호스트가 `Paste` 이벤트로 보내고(`egui_paste`), 플러그인이 클립보드 이미지를 직접 읽어 `image.paste` 와 같이 떠 있는 선택으로 붙인다. 보기 모드에서도 편집 모드로 들어간다. 클립보드에 이미지가 없으면(텍스트 등) 아무것도 바꾸지 않는다.
 - **저장 대상** — 경로 없는 저장(도구 모음 Save, `path` 없는 `image.save`)은 항상 PNG 로 쓴다. 확장자가 대소문자와 관계없이 `png` 인 문서(`IMG.PNG` 포함)는 자기 파일에 쓴다. JPG 등 비-PNG 문서는 같은 폴더의 같은 이름 `.png`(소문자)에 새 파일로만 쓰고(`create_new` — 판단과 쓰기 사이에 생긴 파일도 덮어쓰지 않는다) 문서를 그 파일로 옮긴다(아래 "새 경로로 저장한 뒤"와 같이 호스트에 알린다). 원본 파일은 바꾸지 않는다. 같은 이름 `.png` 가 이미 있으면 덮어쓰지 않는다 — 도구 모음 Save 는 다른 이름으로 저장 팝업을 열고 편집을 유지하며(입력칸 위에 caption accent-warning `image.save_as.exists`, 입력칸에는 같은 폴더의 다음 빈 이름 `<stem>-<n>.png`(n 은 1 부터)을 넣고 파일 이름의 stem 을 선택한다), `image.save` 는 `-32602`(`Save target already exists: <path>. Provide 'path' to save elsewhere`)로 거절한다. 판단은 `ImageDoc::save_target` 하나가 맡는다.
-- **이전·다음 이미지로 넘어간 뒤** — 도구 모음 버튼과 `image.next`·`image.prev`도 같은 방식으로 호스트에 새 경로를 알린다. 탭 제목·복원 경로·`image.list` 경로가 넘어간 파일을 따른다. 편집 중에는 이동하지 않는다. 도구 모음 버튼은 눌러도 반응하지 않고, `image.next`·`image.prev`는 `-32602`(`Image is being edited: save or cancel the edit before moving to another image`)로 거절하며 문서 경로·폴더 안 위치·감시 대상을 바꾸지 않는다.
+- **이전·다음 이미지로 넘어간 뒤** — 도구 모음 버튼과 `image.next`·`image.prev`도 같은 방식으로 호스트에 새 경로를 알린다. 탭 제목·복원 경로·`surface.file.list` 경로가 넘어간 파일을 따른다. 편집 중에는 이동하지 않는다. 도구 모음 버튼은 눌러도 반응하지 않고, `image.next`·`image.prev`는 `-32602`(`Image is being edited: save or cancel the edit before moving to another image`)로 거절하며 문서 경로·폴더 안 위치·감시 대상을 바꾸지 않는다.
 - 탭 표시명은 파일명(빈 캔버스면 기본 "Image").
 
 ### 상태별 시각

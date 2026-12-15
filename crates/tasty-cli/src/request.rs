@@ -316,6 +316,17 @@ pub fn command_to_request(command: &Commands) -> JsonRpcRequest {
         Commands::Unset { command } => unset_command_to_method_params(command),
         Commands::SurfaceMeta { command } => surface_meta_command_to_method_params(command),
         Commands::Surface { command } => match command {
+            SurfaceCommands::OpenFile {
+                surface,
+                kind,
+                path,
+            } => (
+                "surface.file.open",
+                serde_json::json!({ "surface_id": surface, "kind":kind, "path":path, "file_base": relative_file_base(Some(path)) }),
+            ),
+            SurfaceCommands::ListFiles { kind } => {
+                ("surface.file.list", serde_json::json!({ "kind":kind }))
+            }
             SurfaceCommands::Completion { surface, kind } => (
                 "surface.completion",
                 serde_json::json!({ "surface_id": surface, "kind": kind }),

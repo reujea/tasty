@@ -590,7 +590,7 @@ fn a_table_name_under_a_plugin_prefix_keeps_the_table_requirement_only() {
     ns_clear();
     ns_register("image");
 
-    let m = method_meta("image.open").expect("static");
+    let m = method_meta("image.reload").expect("static");
     assert!(!m.namespace_forward);
     assert!(
         gated(
@@ -598,7 +598,7 @@ fn a_table_name_under_a_plugin_prefix_keeps_the_table_requirement_only() {
             "child:1",
             &[Permission::SurfaceWrite, Permission::FsRead]
         )
-        .ensure_allowed("image.open")
+        .ensure_allowed("image.reload")
         .is_ok()
     );
     ns_clear();
@@ -618,7 +618,7 @@ fn static_table_wins_over_plugin_prefix() {
     let _g = test_lock();
     ns_clear();
     ns_register("image");
-    let m = method_meta("image.open").expect("static");
+    let m = method_meta("image.reload").expect("static");
     assert!(m.required.contains(&Permission::SurfaceWrite));
     ns_clear();
 }
@@ -819,9 +819,9 @@ fn a_host_method_declaration_follows_its_effect() {
         }
     }
     assert_eq!(
-        crate::method_meta::key_contract("image.open"),
+        crate::method_meta::key_contract("surface.file.open"),
         KeyContract::Kept {
-            since: KEY_KEPT_ON_EVERY_HOST_PATH
+            since: crate::method_meta::KEY_KEPT_IN_STRUCTURE_JOURNAL
         }
     );
     assert_eq!(
@@ -856,7 +856,7 @@ fn a_host_mutation_under_a_claimable_prefix_is_kept_from_version_three() {
         .collect();
     // 빈 목록끼리의 비교가 통과하지 않도록 예약 밖 Mutate 개수도 확인한다.
     assert!(
-        claimable.len() >= 6,
+        claimable.len() >= 5,
         "예약 밖 prefix 의 Mutate 를 {} 개만 읽었다: {claimable:?}",
         claimable.len()
     );

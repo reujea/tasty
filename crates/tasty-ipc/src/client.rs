@@ -438,7 +438,7 @@ mod tests {
             crate::method_meta::KEY_KEPT_BY_APP_LAYER
         );
         assert_eq!(
-            required_key_version("image.open").expect("forward 로 나가는 표 이름"),
+            required_key_version("image.next").expect("forward 로 나가는 표 이름"),
             crate::method_meta::KEY_KEPT_ON_EVERY_HOST_PATH
         );
         assert_eq!(

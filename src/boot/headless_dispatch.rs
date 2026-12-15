@@ -574,7 +574,7 @@ mod namespace_forward_tests {
     fn a_keyed_table_method_is_forwarded_once_with_the_commands_request_seq() {
         forwards_once_with_its_seq(
             "image",
-            "image.open",
+            "image.next",
             Some("headless-namespace-forward-once"),
         );
     }

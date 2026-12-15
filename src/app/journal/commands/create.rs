@@ -20,7 +20,7 @@ pub(super) struct Request {
 
 pub(super) enum Shape {
     Wake,
-    Image { path: String },
+    File { path: String },
     ChildRespawn { index: u32 },
     Child { index: u32, workspace: u32 },
     Adopt,
@@ -422,9 +422,9 @@ impl Request {
                     serde_json::json!({"woke":true,"surface_id":self.plan.surface.id,"pty_ready":true}),
                 ))
             }
-            CreationDestination::Convert { .. } if matches!(self.shape, Shape::Image { .. }) => {
-                let Shape::Image { path } = &self.shape else {
-                    unreachable!("image response")
+            CreationDestination::Convert { .. } if matches!(self.shape, Shape::File { .. }) => {
+                let Shape::File { path } = &self.shape else {
+                    unreachable!("file response")
                 };
                 ResponsePlan::Fixed(JsonRpcResponse::success(
                     serde_json::Value::Null,
@@ -506,7 +506,7 @@ impl Request {
             &self.renamed_name,
             &self.renamed_subtitle,
             &self.renamed_description,
-            if let Shape::Image { path } = &self.shape {
+            if let Shape::File { path } = &self.shape {
                 Some(path)
             } else {
                 None
@@ -597,8 +597,8 @@ impl JournalApplication {
         };
         match resolved {
             Ok(mut resource) => {
-                if pending.request.method == "image.open" {
-                    resource.shape = Shape::Image {
+                if pending.request.method == "surface.file.open" {
+                    resource.shape = Shape::File {
                         path: pending.request.params["path"]
                             .as_str()
                             .unwrap_or_default()

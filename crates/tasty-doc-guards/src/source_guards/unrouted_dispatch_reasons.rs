@@ -35,7 +35,7 @@ use Why::*;
 
 const ROSTER: &[(&str, Why, &str)] = &[
     (
-        "image.open",
+        "surface.file.open",
         RoutedOutsideRequestTarget,
         "journal create_spec가 surface_id를 읽어 conversion 대상을 고정한다. handler의 journal-only 거절 경로에는 키 읽기가 없다.",
     ),
@@ -520,9 +520,9 @@ const ROSTER: &[(&str, Why, &str)] = &[
         "공유 category ID로 목록을 합치고 예약된 normal(id 0)은 하나만 남긴다. 집계 정책은 window_owned_lists_are_classified 명부에서 확인한다.",
     ),
     (
-        "image.list",
+        "surface.file.list",
         AggregatedList,
-        "surface_id로 전 창의 이미지 목록을 합친다. 집계 정책은 window_owned_lists_are_classified 명부에서 확인한다.",
+        "surface_id로 전 창의 파일 화면 목록을 합친다. 집계 정책은 window_owned_lists_are_classified 명부에서 확인한다.",
     ),
     (
         "global_hook.list",

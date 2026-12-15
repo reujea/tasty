@@ -99,10 +99,6 @@ impl App {
             return IpcStep::Handled;
         }
 
-        if self.journal.admit_host_fallback_ipc(cmd, checked.caller()) {
-            return IpcStep::Handled;
-        }
-
         // Global acknowledgment bypasses the engine handler that normally retains keys.
         // It is synchronous, so retain its result before publishing the response.
         if cmd.request.method == "notification.read" {
@@ -374,8 +370,8 @@ mod namespace_forward_tests {
     #[test]
     fn a_host_converted_method_is_not_forwarded_to_its_namespace_owner() {
         let mut mgr = manager();
-        let stub = mgr.attach_namespace_stub_for_test(OWNER, "image");
-        let (cmd, _rx) = command("image.open", Some("gui-host-conversion"));
+        let stub = mgr.attach_namespace_stub_for_test(OWNER, "surface");
+        let (cmd, _rx) = command("surface.file.open", Some("gui-host-conversion"));
         assert!(!forward_owned_namespace(
             Some(&mut mgr),
             &CallerContext::local(),

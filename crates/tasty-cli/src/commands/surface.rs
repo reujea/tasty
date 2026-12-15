@@ -4,6 +4,23 @@ use clap::Subcommand;
 
 #[derive(Subcommand)]
 pub enum SurfaceCommands {
+    /// Open a file in an existing surface using a registered kind
+    OpenFile {
+        /// Target surface ID
+        #[arg(long)]
+        surface: u32,
+        /// Registered file surface kind
+        #[arg(long)]
+        kind: String,
+        /// File path
+        path: String,
+    },
+    /// List open files of a registered surface kind across windows
+    ListFiles {
+        /// Registered file surface kind
+        #[arg(long)]
+        kind: String,
+    },
     /// Signal that a surface has completed its work (or needs input), raising
     /// attention highlight.
     ///

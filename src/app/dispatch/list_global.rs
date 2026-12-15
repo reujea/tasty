@@ -8,7 +8,8 @@ use crate::app::App;
 use crate::app::window_access::engines_mut;
 use crate::ipc as host_ipc;
 use crate::ipc::handler::{
-    attach, hooks, image, notification, output, pane, pty, surface, workspace, workspace_category,
+    attach, hooks, notification, output, pane, pty, surface, surface_file, workspace,
+    workspace_category,
 };
 use crate::ipc::protocol::JsonRpcResponse;
 
@@ -139,10 +140,15 @@ impl App {
             "output.observe_list" => Some(self.collect_field(id, "observers", |c, _s, e, id| {
                 output::handle_observe_list(c, &e.as_ref(), id)
             })),
-            // image 플러그인이 host.call로 되돌린 요청도 여기서 전체 창의 결과를 모은다.
-            "image.list" => Some(self.collect_field(id, "entries", |_c, _s, e, id| {
-                image::handle_list(&e.as_ref(), id)
-            })),
+            "surface.file.list" => {
+                let kind = match surface_file::kind(&request.params, &id) {
+                    Ok(kind) => kind,
+                    Err(err) => return Some(err),
+                };
+                Some(self.collect_field(id, "entries", |_c, _s, e, id| {
+                    surface_file::handle_list(&e.as_ref(), id, kind)
+                }))
+            }
             "workspace_category.list" => Some(self.collect_categories(id)),
             // hook.list의 surface_id는 소유 창 지정이 아닌 필터이므로 각 engine에 그대로 전달한다.
             "hook.list" => {

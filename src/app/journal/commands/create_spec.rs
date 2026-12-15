@@ -269,15 +269,30 @@ impl Spec {
             CwdSource::Surface(surface) => named_source_cwd(engine, surface),
         };
         let (destination, cwd) = match request.method.as_str() {
-            "image.open" => {
+            "surface.file.open" => {
                 let surface = params::require_u32(&input, "surface_id", &id)?;
                 let path = input
                     .get("path")
                     .and_then(|value| value.as_str())
                     .ok_or_else(|| bad("Missing required 'path' parameter".into()))?
                     .to_owned();
-                kind = "image".into();
-                input = serde_json::json!({"file":path});
+                if path.is_empty() {
+                    return Err(bad("Empty file path".into()));
+                }
+                kind = input
+                    .get("kind")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| bad("Missing required 'kind' parameter".into()))?
+                    .to_owned();
+                if !engine
+                    .runtime
+                    .surface_registry
+                    .get_live(&kind)
+                    .is_some_and(|def| def.opens_file())
+                {
+                    return Err(bad(format!("Surface kind '{kind}' does not accept a file")));
+                }
+                input = serde_json::json!({"file":path,"file_base":input.get(FILE_BASE_KEY)});
                 (
                     Destination::Convert {
                         surface,
@@ -423,6 +438,7 @@ impl Spec {
                 selected(*pane).is_some_and(|surface| engine.is_mirror_surface(surface))
             }
             Destination::Surface { target, .. } => engine.is_mirror_surface(*target),
+            Destination::Convert { surface, .. } => engine.is_mirror_surface(*surface),
             _ => false,
         };
         resolve_relative_file(&mut input, !mirror);
@@ -508,6 +524,50 @@ mod tests {
             selected_tabs: Default::default(),
             selected_surfaces: Default::default(),
         }
+    }
+
+    #[test]
+    fn file_open_uses_a_live_file_kind_and_the_targets_path_base() {
+        use crate::runtime::surface_registry::{KindSource, test_definition};
+        let (mut state, mut session) = crate::state::tests::test_state();
+        let mut engine = session.borrow_mut();
+        let mirror = crate::state::tests::add_mirror_test_workspace(&mut state, &mut engine);
+        let local = engine
+            .core
+            .local_workspaces()
+            .first()
+            .unwrap()
+            .all_surface_ids()[0];
+        let mut viewer = test_definition("third-party-reader");
+        viewer.source = KindSource::Plugin("org.example.reader".into());
+        viewer.capabilities.mirror_content = true;
+        engine.runtime.surface_registry.register(viewer);
+        let open = |surface: u32, kind: &str, path: &str| {
+            let request = serde_json::from_value(json!({
+                "jsonrpc":"2.0","method":"surface.file.open","id":1,
+                "params":{"surface_id":surface,"kind":kind,"path":path,"file_base":base()}
+            }))
+            .unwrap();
+            Spec::from_public(&request, &engine.as_ref(), &view(), super::CwdSource::View)
+        };
+        for (surface, expected) in [
+            (local, json!(base().join("a.txt"))),
+            (mirror, json!("a.txt")),
+        ] {
+            let spec = open(surface, "third-party-reader", "a.txt").unwrap();
+            assert_eq!(spec.kind, "third-party-reader");
+            assert!(
+                matches!(spec.destination,Destination::Convert{surface:target,respawn:false} if target == surface)
+            );
+            assert_eq!(spec.params, json!({"file":expected}));
+        }
+        assert!(open(local, "terminal", "a.txt").is_err());
+        assert!(open(local, "third-party-reader", "").is_err());
+        engine
+            .runtime
+            .surface_registry
+            .withdraw_plugin("org.example.reader");
+        assert!(open(local, "third-party-reader", "a.txt").is_err());
     }
 
     /// 대상이 어느 workspace에 있는지로 file을 바꿀지 정한다.

@@ -127,7 +127,7 @@ fn connects(method: &str) -> bool {
             | "surface.close"
             | "surface.close_self"
             | "terminal.kill"
-            | "image.open"
+            | "surface.file.open"
             | "markdown.navigate"
             | "mirror.git.query"
             | "file_handler.dispatch"

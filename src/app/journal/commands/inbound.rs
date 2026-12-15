@@ -388,16 +388,9 @@ fn missing_document_file(
     surface_kind: &str,
     params: &serde_json::Value,
 ) -> Option<String> {
-    use crate::runtime::surface_registry::{PresetFieldInput, PresetFieldTarget};
     let file = params.get("file")?.as_str()?;
     let kind = registry.get_live(surface_kind)?;
-    let opens_file = kind.capabilities.mirror_content
-        || kind.preset_fields.iter().any(|field| {
-            field.required
-                && field.input == PresetFieldInput::FilePath
-                && matches!(&field.target,PresetFieldTarget::Params(key) if key=="file")
-        });
-    (opens_file && !std::path::Path::new(file).exists()).then(|| {
+    (kind.opens_file() && !std::path::Path::new(file).exists()).then(|| {
         format!(
             "{}{file}",
             tasty_ipc::stream::STRUCTURAL_REASON_PATH_NOT_FOUND_PREFIX

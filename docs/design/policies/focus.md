@@ -91,7 +91,7 @@ release IPC/CLI에는 사용자 포커스를 바꾸는 API가 없다.
 | hook, global hook | 공유 ID 카운터로 ID를 보장한 뒤 합산 |
 | notification | 전체 생성 ID 역순 최대 50개. 병합은 생성 ID 유지, UI·읽음·보존은 창별 |
 | approval | 창 생성 때 같은 approval_store Arc를 공유하므로 공유 목록 조회 |
-| image.list | plugin이 host-call로 반환한 요청도 host 합산 경로 사용 |
+| surface.file.list | 요청한 종류의 파일 화면을 모든 창에서 합산 |
 
 합산한 active는 각 창의 활성 상태이므로 여러 개가 true일 수 있다.
 일반 자원 ID는 IdGenerator의 engine 간 공유 카운터로 유일하게 만든다.

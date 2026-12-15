@@ -113,9 +113,9 @@ const ROSTER: &[(&str, Class, &str)] = &[
         "OccupancyRegistry는 engine별이지만 surface/workspace ID가 공유돼 합칠 수 있다. 응답의 두 배열은 서로 다른 시점의 결과가 되지 않도록 한 순회에서 수집한다.",
     ),
     (
-        "image.list",
+        "surface.file.list",
         Aggregated,
-        "engine.workspaces의 image surface를 모으며 surface ID는 창 사이에 유일하다. 플러그인 namespace로 전달된 외부 요청도 플러그인이 호스트로 되돌리면 이 합산 경로를 지난다.",
+        "요청한 종류의 파일 화면을 모든 창에서 모은다. 화면 ID는 창 사이에 유일하다.",
     ),
     (
         "completion_strategy.list",

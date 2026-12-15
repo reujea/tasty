@@ -21,6 +21,8 @@
 
 ### Changed
 
+- (BREAK) `image.open`·`image.list`를 `surface.file.open`·`surface.file.list`로 변경했다. CLI는 `tasty surface open-file --kind image --surface <id> <path>`와 `tasty surface list-files --kind image`를 사용한다.
+
 - (BREAK) 원격 Git 조회와 문서 원문 요청을 `mirror.git.query`와 `mirror.content.request`로 변경했다. 회신은 `mirror.git.query_result`와 `mirror.content.result`, 원문 변경 알림은 `mirror.content.changed`로 전달한다. 플러그인의 IPC 접두어로 `mirror`를 사용할 수 없다.
 
 - (BREAK) 스크립트 상태 조회와 허용 명령을 `tasty surface script-gate`와 `tasty surface script-gate-allow`로 변경했다. IPC는 `surface.script_gate`, `surface.script_gate_allow`를 쓴다. 기존 인자와 응답 형식은 유지한다.

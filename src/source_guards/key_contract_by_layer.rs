@@ -168,14 +168,8 @@ fn journal_key_declarations_match_the_connected_structural_resolver() {
         }
     }
     implemented.retain(|method| METHOD_TABLE.iter().any(|(name, _)| name == method));
-    // These selectors enter journal conditionally, rather than advertise unconditional v4 keys:
-    // respawn requires cwd; image.open may first require GUI host conversion.
-    for conditional in ["terminal.respawn", "image.open"] {
-        assert!(
-            implemented.remove(conditional),
-            "conditional resolver missing: {conditional}"
-        );
-    }
+    // A terminal respawn enters the journal only when the caller sets cwd.
+    assert!(implemented.remove("terminal.respawn"));
     for (path, function, calls) in [
         (
             "src/app/journal/commands/headless.rs",
@@ -239,7 +233,7 @@ fn journal_key_declarations_match_the_connected_structural_resolver() {
     });
     assert_eq!(
         advertised.len(),
-        21,
+        22,
         "this resolver must cover every advertised journal method"
     );
     assert_eq!(

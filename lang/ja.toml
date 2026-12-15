@@ -3568,6 +3568,24 @@ long = "サーフェスの所属ペインとツリー内に残っているかを
 [cli.help._root.surface.locate.arg.surface]
 help = "サーフェスID（必須）"
 
+[cli.help._root.surface.open-file]
+about = "登録した種類で既存のサーフェスにファイルを開きます"
+
+[cli.help._root.surface.open-file.arg.surface]
+help = "対象のサーフェス ID"
+
+[cli.help._root.surface.open-file.arg.kind]
+help = "ファイルを開くサーフェスの種類"
+
+[cli.help._root.surface.open-file.arg.path]
+help = "ファイルパス"
+
+[cli.help._root.surface.list-files]
+about = "すべてのウィンドウで指定した種類のサーフェスが開いているファイルを一覧表示します"
+
+[cli.help._root.surface.list-files.arg.kind]
+help = "ファイルを開くサーフェスの種類"
+
 [cli.help._root.surface.script-gate]
 about = "htmlサーフェスのスクリプト・リモートコンテンツの状態を出力：現在の文書の検出結果、スクリプト実行とリモートコンテンツ読み込みの許可の有無、案内の状態"
 long = "htmlサーフェスのスクリプト・リモートコンテンツの状態を出力します。現在の文書の検出結果、スクリプト実行とリモートコンテンツ読み込みの許可の有無、案内の状態を表示します。照会のみのため、バナーを表示したりユーザーが文書を見たと記録したりしません。対象は必ず --surface で指定します。ヘッドレスビルドでは使用できません。"

@@ -64,7 +64,7 @@ alias는 canonical 이름으로 판정·집계한다.
 | `notification` | `notification.create` · `notification.list` · `notification.counts` · `notification.read` · `surface.completion` · `surface.attention.get` · `surface.attention.clear` | — |
 | `clipboard.read` | `image.paste` **하나뿐** | — |
 | `clipboard.write` | `clipboard.set_text` | — |
-| `fs.read` | `file_handler.dispatch` · `image.open` · `image.reload` · `markdown.navigate` · `mirror.git.query` · `mirror.content.request` · `file_picker.trigger` | — |
+| `fs.read` | `file_handler.dispatch` · `surface.file.open` · `image.reload` · `markdown.navigate` · `mirror.git.query` · `mirror.content.request` · `file_picker.trigger` | — |
 | `fs.write` | `image.save` · `image.export_png` | — |
 | `process.spawn` | **없음** — `method_meta` 어느 메서드도 요구하지 않는다 | 없음 |
 | `terminal.spawn` | `terminal.spawn` · `terminal.respawn` · `pty.spawn` · `pty.attach_surface` · `surface.wake` · `surface.respawn_terminal` · `attach.agent_call` · `attach.agent_commit` | — |
@@ -192,7 +192,7 @@ Agent는 `session.issue`로 받은 토큰을 `TASTY_SESSION_TOKEN`과 IPC 봉투
 agent_id 문자열이 plugin ID와 같아도 면제하지 않는다.
 `session.issue`에서 Local과 plugin caller는 어떤 토큰이든 자식 세션에 넘길 수 있다.
 agent의 재발급은 받은 권한의 부분집합이다.
-표에 정확한 이름이 있는 image.open 같은 host 메서드는 표의 기존 권한을 따른다.
+표에 정확한 이름이 있는 image.reload 같은 host 메서드는 표의 기존 권한을 따른다.
 거절된 호출은 plugin 기동 전에 끝나야 한다.
 세션 발급 실패 뒤에는 토큰 없이 자식을 띄우며, 그 자식은 Local 로 취급된다. 실수 방지 장치가 빠지는 경로이고 보안 결함은 아니다.
 
@@ -217,7 +217,7 @@ plugin 프로세스를 띄우는가** 를 다룬다 — 권한 토큰이 아니�
 - owner를 찾거나 권한을 검사할 때는 기동하지 않는다. 이미 running인 owner/extension은 다시 시작하지 않는다. 매칭 hook이 없거나 self-loop/backoff로 우회되면 그 extension을 기동할 이유도 없다.
 - 설치·enable·사용자 설정 저장은 namespace 준비 경로에 없다. 다른 namespace를 호출해 agent-stream의 저장된 SSE가 우연히 재개되는 동작에 의존하지 않는다. 재개하려는 plugin을 명시적으로 사용하거나 Local enable 경로로 시작한다.
 - GUI의 첫 창에서 활성 plugin을 시작하는 기존 부팅 정책과 attach mesh mirror의 별도 기동 트리거는 유지한다. **호출로 인한 추가 기동**은 GUI/headless 공통 manager가 같은 범위로 처리한다.
-- 권한 해소 순서는 기존 `METHOD_TABLE` → `DEBUG_METHODS` → 정적 `PREFIX_RULES` → 등록 plugin prefix다. 표에 있는 `image.list` 같은 이름의 권한을 `ipc.invoke`로 대체하지 않는다. 거부·cap·rate·허용된 요청의 사용량 집계는 이 문서의 공통 진입 검사를 유지한다.
+- 권한 해소 순서는 기존 `METHOD_TABLE` → `DEBUG_METHODS` → 정적 `PREFIX_RULES` → 등록 plugin prefix다. 표에 있는 `image.reload` 같은 이름의 권한을 `ipc.invoke`로 대체하지 않는다. 거부·cap·rate·허용된 요청의 사용량 집계는 이 문서의 공통 진입 검사를 유지한다.
 
 ## Audit log
 

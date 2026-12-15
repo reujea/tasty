@@ -72,7 +72,7 @@ pub(super) fn local_op(
             from_index: request.params["from_index"].as_u64()?.try_into().ok()?,
             to_index: request.params["to_index"].as_u64()?.try_into().ok()?,
         }),
-        "tab.create" | "split" | "intent.create" | "image.open" => {
+        "tab.create" | "split" | "intent.create" | "surface.file.open" => {
             let spec = if request.method == "intent.create" {
                 serde_json::from_value::<super::create_spec::Spec>(request.params.clone()).ok()?
             } else {

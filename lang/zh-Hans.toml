@@ -3659,6 +3659,24 @@ long = """
 [cli.help._root.surface.locate.arg.surface]
 help = "Surface ID（必填）"
 
+[cli.help._root.surface.open-file]
+about = "使用已注册的类型在现有 Surface 中打开文件"
+
+[cli.help._root.surface.open-file.arg.surface]
+help = "目标 Surface ID"
+
+[cli.help._root.surface.open-file.arg.kind]
+help = "打开文件的 Surface 类型"
+
+[cli.help._root.surface.open-file.arg.path]
+help = "文件路径"
+
+[cli.help._root.surface.list-files]
+about = "列出所有窗口中由指定类型的 Surface 打开的文件"
+
+[cli.help._root.surface.list-files.arg.kind]
+help = "打开文件的 Surface 类型"
+
 [cli.help._root.surface.script-gate]
 about = "输出 HTML Surface 的脚本和远程内容状态：当前文档中检测到的内容、是否允许执行脚本和加载远程内容，以及提示状态"
 long = """

@@ -92,7 +92,7 @@ extension을 함께 준비한다([플러그인 제작 가이드](plugin-developm
 plugin이 host call로 다른 plugin의 namespace 메서드를 부르면(예: 한 plugin이 다른 plugin의
 수신처 조회를 요청) 헤드리스도 GUI와 같은 규칙으로 소유자에게 전달한다. 두 런타임 모두
 공통 게이트를 통과한 뒤 매니저의 `forward_plugin_call_to_other_namespace`를 부르고,
-자기 namespace·소유자 없는 메서드·호스트가 직접 처리하는 메서드(GUI의 `image.open` 변환)는
+자기 namespace·소유자 없는 메서드·호스트가 직접 처리하는 메서드(GUI의 `surface.file.open` 변환)는
 호스트 처리기로 넘긴다. 전달할 때 소유자의 실행 준비와 `ipc.invoke:<prefix>` 권한 확인을 거친다.
 params는 바꾸지 않고, 소유자의 답은 호출자에게 같은 call id의 `ipc.result`로 돌아간다.
 이 전달이 없으면 호출이 호스트 처리기로 가서 `-32601`로 끝난다. 시험은 매니저의 전달 판정과
@@ -296,8 +296,8 @@ image 요청은 host arm까지 전달되지만 헤드리스 구현이 없어 거
 
 | 메서드 | 헤드리스 실측 | 분류 |
 |--------|---------------|------|
-| `image.open` | `-32017`(감싸짐) | 핸들러가 `ConvertSurface` 를 발행하고 `image` kind 는 헤드리스에서도 **등록된다**(egui-mesh). 창이 없어서인지 경계가 안 열려서인지 재지 않았다 |
-| `image.list` | `-32017`(감싸짐) | surface 순회 조회다. 원인은 위 행과 같이 재지 않았다 |
+| `surface.file.open` | `-32017` | 파일 화면 변환은 GUI 호스트가 처리한다 |
+| `surface.file.list` | `-32017` | 창별 파일 화면을 모으는 GUI 전용 요청이다 |
 
 ### 답한다
 
@@ -421,8 +421,7 @@ dispatch 에 새 헬퍼를 만들어 거기서 메서드 이름에 답하려면 
 
 `debug.*` 36 건의 판정은 위 "`debug.*` 36 건" 절에 있다.
 
-`image.open`·`image.list`는 plugin namespace를 거쳐 host arm까지 전달되지만,
-그 arm은 GUI 전용이라 헤드리스에서 `-32017`로 거절된다. 라우팅 도달 여부와 기능 지원
+`surface.file.open`·`surface.file.list`는 GUI 호스트 전용이므로 헤드리스에서 `-32017`로 거절된다. 라우팅 도달 여부와 기능 지원
 여부를 구분한다. 두 메서드는 위 "헤드리스 구현 없음 (그 밖 2)" 표에 있다.
 
 ## PTY 실행 종료

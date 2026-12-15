@@ -31,7 +31,7 @@ impl JournalApplication {
                 | "tab.create"
                 | "split"
                 | "surface.respawn_terminal"
-                | "image.open" => self.resolve_public_creation(ticket, session),
+                | "surface.file.open" => self.resolve_public_creation(ticket, session),
                 _ => self.resolve_ipc_for_engine(ticket, session),
             },
         }

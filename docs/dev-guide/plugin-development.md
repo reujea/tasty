@@ -129,9 +129,9 @@ surface kind 선언에는 host 가 kind-agnostic 하게 소비하는 메타가 �
 
 변환 입력 popup 요청은 pending popup queue로 전달해 렌더 중 직접 상태를 변경하지 않는다.
 
-파일 surface가 열고 있는 파일 경로를 플러그인이 바꿨다면(다른 이름으로 저장 등) 호스트에도 알린다. 호스트는 그 surface의 탭 제목(`name_from_param`), 레이아웃 저장·복원 경로, `image.list` 같은 조회 결과를 자기 기록에서 읽는다. 전용 setter는 없다. 그 kind의 제자리 변환 메서드(image는 `image.open`, markdown은 `markdown.navigate`)를 같은 `surface_id`와 새 경로로 호출한다. 호스트는 surface ID를 유지한 채 플러그인 surface를 닫았다가(`destroy_surface`) 새 경로로 다시 만든다(`create_surface`). 그래서 감시 대상도 새로 등록되지만 undo·확대 같은 문서 상태는 이어지지 않는다.
+파일 surface가 열고 있는 파일 경로를 플러그인이 바꿨다면(다른 이름으로 저장 등) 호스트에도 알린다. 호스트는 그 surface의 탭 제목(`name_from_param`), 레이아웃 저장·복원 경로, `surface.file.list` 같은 조회 결과를 자기 기록에서 읽는다. 전용 setter는 없다. 그 kind의 제자리 변환 메서드(image는 `surface.file.open`에 `kind: "image"`를 지정, markdown은 `markdown.navigate`)를 같은 `surface_id`와 새 경로로 호출한다. 호스트는 surface ID를 유지한 채 플러그인 surface를 닫았다가(`destroy_surface`) 새 경로로 다시 만든다(`create_surface`). 그래서 감시 대상도 새로 등록되지만 undo·확대 같은 문서 상태는 이어지지 않는다.
 
-이 호출은 플러그인 처리 스레드(`paint`·`handle_ipc_method`)에서 직접 하지 않는다. 자기 surface를 다시 만드는 변환을 처리 스레드에서 기다리면 호출이 `host.call` 시한(60초)까지 끝나지 않고, 그동안 다른 플러그인도 응답 없음으로 재시작된다(image surface에 `image.open`을 다시 호출해 확인했다). image 플러그인은 `HostHandle`을 복제한 별도 스레드에서 호출하고 결과는 경고 로그로만 남긴다.
+이 호출은 플러그인 처리 스레드(`paint`·`handle_ipc_method`)에서 직접 하지 않는다. 자기 surface를 다시 만드는 변환을 처리 스레드에서 기다리면 호출이 `host.call` 시한(60초)까지 끝나지 않고, 그동안 다른 플러그인도 응답 없음으로 재시작된다(image surface에 `surface.file.open`을 다시 호출해 확인했다). image 플러그인은 `HostHandle`을 복제한 별도 스레드에서 호출하고 결과는 경고 로그로만 남긴다.
 등록 때 local popup ID에 plugin ID를 붙이며 payload의 surface_id가 제자리 변환과 새 탭 열기를 구별한다.
 
 > Markdown은 플러그인에서 파일 크기를 읽고 실행 중 등록한 확인 팝업을 `popup.show`로 연다.
@@ -225,7 +225,7 @@ Tasty가 주입하는 bash·zsh 프롬프트 함수는 OSC 133 D·A를 보낸 �
   이 검사는 모든 매니페스트 load에 적용한다. `image`·`markdown`은 기존 번들이 공유하는 예외다.
 - 공유 prefix 안의 호스트 메서드는 해당 번들의 inbound handler가 `host.call`로 되돌려 준다.
   다른 곳에서 같은 이름을 호출한다는 사실만으로 이 위임이 구현됐다고 판단하지 않는다.
-- GUI 호스트가 직접 변환하는 이름(`host_converts`, 지금은 `image.open`)은 외부 호출이든 다른 플러그인 호출이든 번들을 거치지 않는다.
+- GUI 호스트가 직접 변환하는 이름(`host_converts`, 지금은 `surface.file.open`)은 외부 호출이든 다른 플러그인 호출이든 번들을 거치지 않는다.
   번들의 trampoline은 이 변환이 없는 헤드리스용으로 남는다.
 - 처리 스레드(`paint`·`handle_ipc_method`)에서 자기 surface를 다시 만드는 호스트 호출을 기다리지 않는다.
   호스트는 옛 surface의 회수 확인을 그 처리 스레드에서 받아야 하므로 서로 기다리다 `host.call` 시한(60초)까지 멈춘다.

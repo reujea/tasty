@@ -1610,7 +1610,7 @@ mod tests {
     #[test]
     fn a_forwarded_host_method_runs_once_per_key_and_the_retry_is_a_replay() {
         let held = std::cell::RefCell::new(Vec::new());
-        let (first, rx1) = keyed("image.open", "forward-once-probe");
+        let (first, rx1) = keyed("image.next", "forward-once-probe");
         forward_keeping_the_key(&CallerContext::local(), &first, hold_forward(&held));
         assert_eq!(held.borrow().len(), 1, "첫 요청이 forward 되지 않았다");
         assert!(
@@ -1622,7 +1622,7 @@ mod tests {
         let r1 = rx1.recv_timeout(WAIT).expect("첫 답");
         assert!(!r1.idempotent_replay);
 
-        let (retry, rx2) = keyed("image.open", "forward-once-probe");
+        let (retry, rx2) = keyed("image.next", "forward-once-probe");
         forward_keeping_the_key(&CallerContext::local(), &retry, hold_forward(&held));
         assert_eq!(
             held.borrow().len(),
@@ -1637,9 +1637,9 @@ mod tests {
     #[test]
     fn a_retry_before_the_plugin_answers_joins_the_running_forward() {
         let held = std::cell::RefCell::new(Vec::new());
-        let (first, rx1) = keyed("image.open", "forward-join-probe");
+        let (first, rx1) = keyed("image.next", "forward-join-probe");
         forward_keeping_the_key(&CallerContext::local(), &first, hold_forward(&held));
-        let (retry, rx2) = keyed("image.open", "forward-join-probe");
+        let (retry, rx2) = keyed("image.next", "forward-join-probe");
         forward_keeping_the_key(&CallerContext::local(), &retry, hold_forward(&held));
         assert_eq!(
             held.borrow().len(),

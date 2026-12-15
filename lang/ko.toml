@@ -3568,6 +3568,24 @@ long = "서피스가 속한 페인과 트리에 남아 있는지 출력합니다
 [cli.help._root.surface.locate.arg.surface]
 help = "서피스 ID(필수)"
 
+[cli.help._root.surface.open-file]
+about = "등록한 화면 종류로 기존 화면에 파일을 엽니다"
+
+[cli.help._root.surface.open-file.arg.surface]
+help = "대상 화면 ID"
+
+[cli.help._root.surface.open-file.arg.kind]
+help = "파일을 여는 화면 종류"
+
+[cli.help._root.surface.open-file.arg.path]
+help = "파일 경로"
+
+[cli.help._root.surface.list-files]
+about = "모든 윈도우에서 지정한 종류로 열려 있는 파일을 나열합니다"
+
+[cli.help._root.surface.list-files.arg.kind]
+help = "파일을 여는 화면 종류"
+
 [cli.help._root.surface.script-gate]
 about = "html 서피스의 스크립트·원격 콘텐츠 상태 출력: 현재 문서의 감지 결과, 스크립트 실행과 원격 콘텐츠 로드 허용 여부, 안내 상태"
 long = "html 서피스의 스크립트·원격 콘텐츠 상태를 출력합니다. 현재 문서의 감지 결과, 스크립트 실행과 원격 콘텐츠 로드 허용 여부, 안내 상태를 보여 줍니다. 조회만 하므로 배너를 띄우거나 사용자가 문서를 본 것으로 기록하지 않습니다. 대상은 항상 --surface로 명시합니다. 헤드리스 빌드에서는 사용할 수 없습니다."
