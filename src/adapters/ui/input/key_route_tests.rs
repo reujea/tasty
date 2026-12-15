@@ -677,6 +677,26 @@ fn text_edit_builtin_combos() -> Vec<(Key, Modifiers)> {
     for k in [Key::ArrowLeft, Key::ArrowRight] {
         out.extend([(k, Modifiers::ALT), (k, Modifiers::ALT | Modifiers::SHIFT)]);
     }
+    #[cfg(target_os = "macos")]
+    {
+        // macOS에서 실행 취소와 다시 실행은 Command 조합이다. Ctrl+A는 줄 처음 이동이다.
+        out.retain(|(key, _)| !matches!(key, Key::Z | Key::Y));
+        let command = Modifiers::MAC_CMD | Modifiers::COMMAND;
+        for key in [Key::A, Key::Z, Key::Y, Key::Backspace, Key::Delete] {
+            out.push((key, command));
+        }
+        out.push((Key::Z, command | Modifiers::SHIFT));
+        for key in [
+            Key::ArrowLeft,
+            Key::ArrowRight,
+            Key::ArrowUp,
+            Key::ArrowDown,
+            Key::Home,
+            Key::End,
+        ] {
+            out.extend([(key, command), (key, command | Modifiers::SHIFT)]);
+        }
+    }
     out
 }
 
@@ -691,6 +711,11 @@ fn default_bindings() -> Vec<(&'static str, String, KeyLevel, Key, Modifiers)> {
         Modifiers::CTRL | Modifiers::SHIFT,
         Modifiers::ALT | Modifiers::SHIFT,
     ];
+    #[cfg(target_os = "macos")]
+    let mods = {
+        let cmd = Modifiers::MAC_CMD | Modifiers::COMMAND;
+        [mods.as_slice(), &[cmd, cmd | Modifiers::SHIFT]].concat()
+    };
     let mut out = Vec::new();
     for (field, level) in KEYBINDING_LEVELS {
         let Some(level) = level.level() else { continue };
@@ -699,7 +724,7 @@ fn default_bindings() -> Vec<(&'static str, String, KeyLevel, Key, Modifiers)> {
         };
         for binding in bindings {
             for k in Key::ALL {
-                for m in mods {
+                for &m in &mods {
                     if tasty_key_match::binding_matches_egui(
                         std::slice::from_ref(binding),
                         *k,
@@ -730,7 +755,6 @@ fn egui_surface_content_keys_overlap_surface_bindings() {
         .map(|(field, binding, level, _, _)| format!("{field}={binding}({level:?})"))
         .collect();
     assert!(!overlap.is_empty());
-    #[cfg(not(target_os = "macos"))]
     assert_eq!(overlap, MEASURED_CONTENT_OVERLAP);
     assert_eq!(EGUI_SURFACE_YIELDS_TO_ANCESTOR_BINDINGS, overlap.is_empty());
 }
@@ -745,7 +769,6 @@ fn text_edit_builtin_combos_overlap_default_bindings() {
         .filter(|(_, _, _, k, m)| builtin.contains(&(*k, *m)))
         .map(|(field, binding, level, _, _)| format!("{field}={binding}({level:?})"))
         .collect();
-    #[cfg(not(target_os = "macos"))]
     assert_eq!(overlap, MEASURED_BUILTIN_OVERLAP);
     // 덮는 팝업에서도 경로에 남는 engine·Window level의 겹침은 없다.
     assert!(
@@ -756,9 +779,10 @@ fn text_edit_builtin_combos_overlap_default_bindings() {
     );
 }
 
-/// T-11-3 (가) 측정값(Linux·Windows 기본 바인딩).
-#[cfg(not(target_os = "macos"))]
+/// T-11-3 (가) 측정값(OS별 기본 바인딩).
 const MEASURED_CONTENT_OVERLAP: &[&str] = &[
+    #[cfg(target_os = "macos")]
+    "toggle_workflow_list=alt+y(Workspace)",
     "fullscreen_stage_exit=escape(Window)",
     "code_area_cancel=escape(Surface)",
     "explorer_cursor_up=up(Surface)",
@@ -781,36 +805,77 @@ const MEASURED_CONTENT_OVERLAP: &[&str] = &[
     "explorer_clear_selection=escape(Surface)",
     "close_active=ctrl+w(Tab)",
     "select_all=ctrl+a(Surface)",
+    #[cfg(target_os = "macos")]
+    "select_all=alt+a(Surface)",
     "refresh=f5(Surface)",
     "explorer_refresh=f5(Surface)",
+    #[cfg(target_os = "macos")]
+    "explorer_go_up=alt+up(Surface)",
     "explorer_back=alt+left(Surface)",
     "explorer_forward=alt+right(Surface)",
     "explorer_new_folder=f7(Surface)",
     "explorer_new_file=shift+f4(Surface)",
     "explorer_rename=f2(Surface)",
     "explorer_trash=delete(Surface)",
+    #[cfg(target_os = "macos")]
+    "explorer_trash=alt+backspace(Surface)",
+    #[cfg(not(target_os = "macos"))]
     "explorer_undo=ctrl+z(Surface)",
+    #[cfg(target_os = "macos")]
+    "explorer_undo=alt+z(Surface)",
+    #[cfg(not(target_os = "macos"))]
     "explorer_redo=ctrl+shift+z(Surface)",
+    #[cfg(not(target_os = "macos"))]
     "explorer_redo=ctrl+y(Surface)",
+    #[cfg(target_os = "macos")]
+    "explorer_redo=alt+shift+z(Surface)",
+    #[cfg(not(target_os = "macos"))]
     "page_undo=ctrl+z(Surface)",
+    #[cfg(target_os = "macos")]
+    "page_undo=alt+z(Surface)",
+    #[cfg(not(target_os = "macos"))]
     "page_redo=ctrl+shift+z(Surface)",
+    #[cfg(not(target_os = "macos"))]
     "page_redo=ctrl+y(Surface)",
+    #[cfg(target_os = "macos")]
+    "page_redo=alt+shift+z(Surface)",
     "rename_tab=f2(Tab)",
     "rename_workspace=f3(Workspace)",
     "rename_workspace_subtitle=f4(Workspace)",
 ];
 
-/// T-11-3 (나) 측정값(Linux·Windows 기본 바인딩).
-#[cfg(not(target_os = "macos"))]
+/// T-11-3 (나) 측정값(OS별 기본 바인딩).
 const MEASURED_BUILTIN_OVERLAP: &[&str] = &[
+    #[cfg(target_os = "macos")]
+    "toggle_workflow_list=alt+y(Workspace)",
     "close_active=ctrl+w(Tab)",
     "select_all=ctrl+a(Surface)",
+    #[cfg(target_os = "macos")]
+    "select_all=alt+a(Surface)",
+    #[cfg(target_os = "macos")]
+    "explorer_go_up=alt+up(Surface)",
     "explorer_back=alt+left(Surface)",
     "explorer_forward=alt+right(Surface)",
+    #[cfg(target_os = "macos")]
+    "explorer_trash=alt+backspace(Surface)",
+    #[cfg(not(target_os = "macos"))]
     "explorer_undo=ctrl+z(Surface)",
+    #[cfg(target_os = "macos")]
+    "explorer_undo=alt+z(Surface)",
+    #[cfg(not(target_os = "macos"))]
     "explorer_redo=ctrl+shift+z(Surface)",
+    #[cfg(not(target_os = "macos"))]
     "explorer_redo=ctrl+y(Surface)",
+    #[cfg(target_os = "macos")]
+    "explorer_redo=alt+shift+z(Surface)",
+    #[cfg(not(target_os = "macos"))]
     "page_undo=ctrl+z(Surface)",
+    #[cfg(target_os = "macos")]
+    "page_undo=alt+z(Surface)",
+    #[cfg(not(target_os = "macos"))]
     "page_redo=ctrl+shift+z(Surface)",
+    #[cfg(not(target_os = "macos"))]
     "page_redo=ctrl+y(Surface)",
+    #[cfg(target_os = "macos")]
+    "page_redo=alt+shift+z(Surface)",
 ];

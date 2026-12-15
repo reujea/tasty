@@ -451,3 +451,14 @@ PTY나 별도 프로세스의 열기는 같은 범위가 아니므로 가짜 `BR
 - 합성 표본으로 판정 함수를 확인하는 양성 대조는 측정 생략과 관계없이 실행한다.
 
 주입한 지연이 실제로 흘렀는지도 단언한다. 주입이 사라지면 음성 대조는 아무것도 재지 않고 통과한다.
+
+### Xvfb에서 수식키 없이 F키 보내기
+
+전용 Xvfb에서 `xmodmap -pk`로 F6 열의 키코드를 찾는다. 키 이름을 주면 키맵에 따라 xdotool이 Alt도 누를 수 있다. F6가 72, 왼쪽 Ctrl이 37, 왼쪽 Shift가 50인 경우 아래처럼 숫자로 보낸다. 먼저 `xev -event keyboard` 창에 포커스를 주고 KeyPress에서 F6의 state가 각각 `0x0`, `0x5`인지 확인한다. `0x8` 비트가 켜져 있으면 Alt가 함께 눌렸다.
+
+```bash
+xdotool key 72
+xdotool keydown 37 keydown 50 key 72 keyup 50 keyup 37
+```
+
+같은 디스플레이에서 격리한 앱 창에 포커스를 돌리고 위 입력을 반복한다. 예를 들어 `[keybindings]`에 `toggle_left_sidebar = ["f6"]`를 지정한 경우 `debug surface-rect --surface <ID>`의 x가 바뀐다. 터미널의 `cat -v` 출력에는 키 인코딩 단계도 관여하므로 X11 수식키 판정에는 xev를 쓴다.
