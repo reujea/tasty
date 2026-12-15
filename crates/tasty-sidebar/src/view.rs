@@ -413,7 +413,7 @@ pub(super) fn draw_ghost_block_item_with(
     use crate::ItemLook;
     let full_width = ui.available_width();
     let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(full_width, btn_height(th)), egui::Sense::click());
+        ui.allocate_exact_size(egui::vec2(full_width, btn_height(th)), egui::Sense::CLICK);
     let open = dropdown.is_some_and(|tail| tail.open);
     let look = look.unwrap_or(if resp.is_pointer_button_down_on() || open {
         ItemLook::Press

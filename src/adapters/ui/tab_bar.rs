@@ -1020,17 +1020,17 @@ mod tests {
         actions
     }
 
-    /// 폭 400인 비포커스 pane 의 오른쪽 끝 두 칸(28씩) 각각의 가운데 x.
-    const EMPTY_SLOT_XS: [tasty_type_geometry::length::LogicalPx; 2] = [
-        tasty_type_geometry::length::LogicalPx(400.0 - 28.0 - 14.0),
-        tasty_type_geometry::length::LogicalPx(400.0 - 14.0),
-    ];
+    /// 폭 400인 비포커스 pane의 오른쪽 동작 영역 양쪽 절반의 중심.
+    fn empty_slot_xs() -> [tasty_type_geometry::length::LogicalPx; 2] {
+        let slot = test_theme().tab_strip_action_slot();
+        [0.75, 0.25].map(|part| tasty_type_geometry::length::LogicalPx(400.0) - slot.scaled(part))
+    }
 
     /// 비워 둔 오른쪽 두 칸의 좌클릭은 탭 줄의 다른 빈 곳처럼 탭 전환 없이 그 pane 으로 포커스를 옮긴다.
     #[test]
     fn a_left_click_on_an_empty_right_slot_focuses_the_pane() {
         let pane = mk_pane_w(7, &["server"], 0, false, 400.0);
-        for x in EMPTY_SLOT_XS {
+        for x in empty_slot_xs() {
             let actions = press_strip_at(&pane, x, egui::PointerButton::Primary);
             assert!(
                 actions.contains(&TabBarAction::FocusPane { pane_id: 7 }),
@@ -1049,7 +1049,7 @@ mod tests {
     #[test]
     fn a_right_click_on_an_empty_right_slot_opens_the_pane_menu() {
         let pane = mk_pane_w(7, &["server"], 0, false, 400.0);
-        for x in EMPTY_SLOT_XS {
+        for x in empty_slot_xs() {
             let actions = press_strip_at(&pane, x, egui::PointerButton::Secondary);
             assert!(
                 actions
@@ -1233,11 +1233,14 @@ mod tests {
         shapes
     }
 
-    /// 폭 400인 `scrolling_pane`의 두 화살표 칸 중심 x. 비워 둔 오른쪽 두 칸(28씩)을 뺀 344가
+    /// 폭 400인 `scrolling_pane`의 두 화살표 칸 중심 x. 오른쪽 동작 영역을 빼고 남은 자리가
     /// [왼쪽 화살표][viewport][오른쪽 화살표]다.
     fn arrow_centers_x() -> [f32; 2] {
         let bar_h = test_theme().tab_bar_height.value();
-        [bar_h / 2.0, 400.0 - 28.0 * 2.0 - bar_h / 2.0]
+        [
+            bar_h / 2.0,
+            400.0 - test_theme().tab_strip_action_slot().value() - bar_h / 2.0,
+        ]
     }
 
     /// 두 화살표 칸 가운데에 칠한 `tab_scroll_arrow_glyph_size` 정사각 이미지의 중심과 tint.

@@ -633,3 +633,39 @@ fn a_labelled_bar_item_shows_its_tooltip_toward_the_work_area() {
         assert!(result.tooltips.is_empty(), "{:?}", result.tooltips);
     }
 }
+
+#[test]
+fn vertical_items_and_notification_summary_skip_tab_focus() {
+    let th = theme(1.0);
+    let ctx = context(&th);
+    for shift in [false, false, true, true] {
+        let modifiers = egui::Modifiers {
+            shift,
+            ..Default::default()
+        };
+        let _frame = ctx.run(
+            egui::RawInput {
+                modifiers,
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                }],
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let item = crate::view::draw_ghost_block_item(ui, &th, None, "Tools", None);
+                    let summary = tasty_ui_widgets::notification_summary(ui, &th, &SUMMARY);
+                    for r in [item, summary] {
+                        assert!(r.sense.senses_click());
+                        assert!(!r.sense.is_focusable());
+                    }
+                });
+            },
+        );
+        assert_eq!(ctx.memory(|m| m.focused()), None);
+    }
+}

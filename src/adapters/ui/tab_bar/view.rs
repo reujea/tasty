@@ -20,7 +20,6 @@ pub fn draw_pane_tab_bars_view(
     // 탭바는 host UI zoom을 적용하지 않는 tab_bar_* 토큰을 사용한다.
     let bar_h = th.tab_bar_height.value();
     let plus_w: f32 = 28.0;
-    let icon_btn_w: f32 = 28.0;
     // 스크롤 화살표 칸은 스트립 높이와 같은 정사각이다. `tab_scroll_arrow_width()`와 같은
     // control-height-tab 토큰이지만, 스트립 높이처럼 zoom을 적용하지 않는 값을 써야 정사각이 유지된다.
     let arrow_w = bar_h;
@@ -30,7 +29,7 @@ pub fn draw_pane_tab_bars_view(
     let dimensions = StripDimensions {
         tab_width: LogicalPx(tab_w),
         plus_width: LogicalPx(plus_w),
-        icon_button_width: LogicalPx(icon_btn_w),
+        action_slot: th.tab_strip_action_slot(),
         arrow_width: LogicalPx(arrow_w),
         separator_width: LogicalPx(separator_w),
     };
@@ -268,10 +267,10 @@ pub fn draw_pane_tab_bars_view(
                             }
                         }
 
-                        // 오른쪽 끝 두 칸은 버튼 없이 비워 둔다. 폭은 `strip_geometry`가 뺀 값과 같고, 누름은
+                        // 오른쪽 끝 슬롯은 버튼 없이 비워 둔다. 폭은 `strip_geometry`가 뺀 값과 같고, 누름은
                         // 탭 줄의 다른 빈 곳과 같다.
                         let (slots, slots_resp) = ui.allocate_exact_size(
-                            egui::vec2(icon_btn_w * 2.0, bar_h),
+                            egui::vec2(dimensions.action_slot.value(), bar_h),
                             super::POINTER_CLICK,
                         );
                         empty_area_press(ui, th, info, &slots_resp, slots, &mut output);
@@ -353,7 +352,7 @@ pub fn draw_pane_tab_bars_view(
     output
 }
 
-/// 탭 줄의 빈 곳(탭 없는 viewport, 오른쪽 끝 두 칸) 누름. 좌클릭은 탭 전환 없이 pane 포커스만 바꾸고, 우클릭은 그
+/// 탭 줄의 빈 곳(탭 없는 viewport, 오른쪽 끝 슬롯) 누름. 좌클릭은 탭 전환 없이 pane 포커스만 바꾸고, 우클릭은 그
 /// pane 의 메뉴를 열며 누른 빈 곳 `ring` 에 링을 그린다. 생성 대기 pane 은 메뉴를 열지 않는다.
 fn empty_area_press(
     ui: &egui::Ui,
@@ -416,7 +415,7 @@ pub(super) fn hidden_move_side(
 struct StripDimensions {
     tab_width: LogicalPx,
     plus_width: LogicalPx,
-    icon_button_width: LogicalPx,
+    action_slot: LogicalPx,
     arrow_width: LogicalPx,
     separator_width: LogicalPx,
 }
@@ -445,7 +444,7 @@ fn strip_geometry(
         + (n.max(1) - 1) as f32 * dimensions.separator_width.value()
         + dimensions.separator_width.value()
         + dimensions.plus_width.value();
-    let avail_w = (width - dimensions.icon_button_width.value() * 2.0).max(0.0);
+    let avail_w = (width - dimensions.action_slot.value()).max(0.0);
     let needs_scroll = content_w > avail_w;
     let viewport_w = if needs_scroll {
         (avail_w - dimensions.arrow_width.value() * 2.0).max(0.0)

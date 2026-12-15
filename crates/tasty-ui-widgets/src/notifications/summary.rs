@@ -76,7 +76,7 @@ fn paint_summary(
     let preview_h = preview_height(th);
     let height = notification_summary_height(th, props);
     let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::CLICK);
     let button = rect.shrink(pad);
     if top_rule {
         ui.painter().hline(

@@ -584,9 +584,9 @@ fn the_right_tab_covers_the_end_slot_of_an_overflowing_strip_and_takes_its_press
     let tab = state.sidebar_reopen_shown[1].expect("the tab stands");
     let strip_h = th.tab_bar_height.value();
     let strip = egui::Rect::from_min_size(egui::pos2(0.0, top), egui::vec2(SCREEN.x, strip_h));
-    // 탭 줄 오른쪽 끝 빈 칸 두 개(28 × 2)와 그 왼쪽의 정사각 화살표 칸.
+    // 탭 줄 오른쪽 끝 빈 칸와 그 왼쪽의 정사각 화살표 칸.
     let slot = egui::Rect::from_min_max(
-        egui::pos2(SCREEN.x - 56.0, top),
+        egui::pos2(SCREEN.x - th.tab_strip_action_slot().value(), top),
         egui::pos2(SCREEN.x, top + strip_h),
     );
     let arrow = egui::Rect::from_min_max(
@@ -835,9 +835,9 @@ fn the_top_bar_tab_covers_only_the_empty_end_slot_of_the_strip() {
         assert!(!state.bay_layout.is_shown(tasty_bay_layout::BaySide::Top));
         let tab = state.bar_reopen_shown[0].expect("the top tab stands");
         let strip = egui::Rect::from_min_size(egui::pos2(0.0, top), egui::vec2(SCREEN.x, strip_h));
-        // 앱 탭 줄의 오른쪽 끝 빈 칸(아이콘 버튼 폭 두 개)과 그 왼쪽의 칸(넘치면 화살표, 아니면 탭·`+`).
+        // 앱 탭 줄의 오른쪽 끝 빈 칸과 그 왼쪽의 칸(넘치면 화살표, 아니면 탭·`+`).
         let slot = egui::Rect::from_min_max(
-            egui::pos2(SCREEN.x - 56.0, top),
+            egui::pos2(SCREEN.x - th.tab_strip_action_slot().value(), top),
             egui::pos2(SCREEN.x, top + strip_h),
         );
         let left_of_slot = egui::Rect::from_min_max(egui::pos2(0.0, top), slot.left_bottom());

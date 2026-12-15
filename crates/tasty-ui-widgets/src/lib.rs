@@ -143,7 +143,9 @@ mod webview_page_tile;
 mod workflow_empty;
 pub use approval_choice::approval_choice;
 pub use attach_loading::{LoadingPlacement, PendingIndicator, paint_loading_overlay};
-pub use attach_refusal::{attach_refusal_mark, attach_refusal_mark_size};
+pub use attach_refusal::{
+    attach_refusal_mark, attach_refusal_mark_size, paint_attach_refusal_mark,
+};
 pub use attach_size_sync::{
     AttachSizeSyncBannerClicks, AttachSizeSyncBannerView, attach_size_sync_banner,
     attach_size_sync_banner_content,

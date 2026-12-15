@@ -11,6 +11,7 @@ pub(crate) struct CardPaint {
     pub(crate) loading: bool,
     pub(crate) occupied_dot: Option<egui::Rect>,
     pub(crate) running_count: Option<egui::Rect>,
+    pub(crate) refusal: Option<egui::Rect>,
     pub(crate) remote_line: Option<egui::Rect>,
 }
 
@@ -138,6 +139,11 @@ pub(crate) fn show_card_tooltips(
             zone.hovered()
         })
     };
+    let on_refusal = tip(
+        card.refusal,
+        "refusal",
+        ws.attach_refusal.as_deref().unwrap_or_default(),
+    );
     let on_occupied_dot = tip(card.occupied_dot, "occupied_dot", occupied_hover);
     let on_remote_pill = tip(card.remote_line, "remote_line", mirror_hover);
     let running = card
@@ -151,7 +157,8 @@ pub(crate) fn show_card_tooltips(
     // 행 툴팁은 모든 행에서 이름을 작업 영역 쪽에 보인다. 카드 로딩(attach 응답 대기) 중에는 둘째 줄을 더한다.
     // 로딩 오버레이 자체에는 툴팁이 없다. 점유 점, 숫자 칸, REMOTE 줄에서는 그 툴팁이 뜨므로 행 툴팁을 겹쳐 띄우지
     // 않는다.
-    if !on_occupied_dot
+    if !on_refusal
+        && !on_occupied_dot
         && !on_remote_pill
         && !on_running_count
         && tasty_ui_widgets::tooltip_hover_delay_elapsed(

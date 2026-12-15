@@ -966,6 +966,20 @@ fn a_mark_tooltip_stands_above_its_mark_and_every_row_tooltip_faces_the_work_are
             busy_count: 3,
             ..workspace("busy", false)
         }];
+        let refused = [WorkspaceEntryView {
+            attach_refusal: Some("host refused".into()),
+            ..workspace("refused", false)
+        }];
+        let (tips, mark) = hover(&refused, work_area, card.with("refusal"));
+        assert_eq!(tips.len(), 1, "{work_area:?} {tips:?}");
+        assert!(
+            (tips[0].right() - mark.right()).abs() < 0.5,
+            "{tips:?} {mark:?}"
+        );
+        assert!(
+            (tips[0].bottom() - (mark.top() - theme.spacing_xs.value())).abs() < 0.5,
+            "{tips:?} {mark:?}"
+        );
         let (tips, mark) = hover(&busy, work_area, card.with("running_count"));
         assert_eq!(tips.len(), 1, "{work_area:?} {tips:?}");
         assert!(

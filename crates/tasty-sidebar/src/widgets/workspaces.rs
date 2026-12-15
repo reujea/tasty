@@ -637,6 +637,7 @@ fn draw_workspace_card(
 
     let mut dot_slot = card_status::DotSlot::default();
     let mut remote_line = None;
+    let mut refusal = None;
     let response = frame.show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         ui.horizontal(|ui| {
@@ -655,11 +656,11 @@ fn draw_workspace_card(
                     ws.needs_input_count,
                     ws.completion_count,
                 );
-                if let Some(tooltip) = &ws.attach_refusal {
+                if ws.attach_refusal.is_some() {
                     if placed {
                         ui.add_space(item_gap);
                     }
-                    tasty_ui_widgets::attach_refusal_mark(ui, th, tooltip);
+                    refusal = Some(tasty_ui_widgets::paint_attach_refusal_mark(ui, th).rect);
                     placed = true;
                 }
                 if ws.move_source {
@@ -762,5 +763,6 @@ fn draw_workspace_card(
         occupied_dot: dot_slot.occupied_dot,
         running_count: dot_slot.running_count,
         remote_line,
+        refusal,
     }
 }
