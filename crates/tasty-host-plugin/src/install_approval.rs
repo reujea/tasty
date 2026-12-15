@@ -1,6 +1,8 @@
 //! Process-local handoff between a plugin operation and its OS prompt.
 //! A reply is meaningful only to the request that created it. These types
 //! deliberately have no wire or persistence representation.
+pub mod record;
+
 use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

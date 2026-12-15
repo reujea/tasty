@@ -1,0 +1,264 @@
+//! A staged package can produce an install record only after its own prompt succeeds.
+//! The caller owns the directory swap. Persist after the swap, before enabling the plugin.
+use super::{ApprovalReply, AuthResult, Operation, Origin, Request};
+use crate::package_files::{
+    PackageFiles,
+    certificate::{self, Certification},
+};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tasty_plugin_manifest::Manifest;
+use tasty_utils::file_replace;
+
+const FORMAT: u32 = 1;
+const TARGET: &str = env!("TASTY_ARTIFACT_TARGET");
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Action {
+    Install,
+    Update,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    format: u32,
+    action: Action,
+    plugin_id: String,
+    version: String,
+    target: String,
+    certification: Certification,
+    approved_unix_seconds: u64,
+    files: PackageFiles,
+}
+
+/// The file name is independent of the filesystem's case folding and path rules.
+fn location(home: &Path, id: &str) -> PathBuf {
+    home.join("plugin-approvals").join(format!(
+        "{}.json",
+        hex::encode(Sha256::digest(id.as_bytes()))
+    ))
+}
+
+struct Staged {
+    dir: PathBuf,
+    version: String,
+    files: PackageFiles,
+    certification: Certification,
+}
+
+pub struct Review {
+    request: Request,
+    action: Action,
+    staged: BTreeMap<String, Staged>,
+}
+
+/// An item excluded before the prompt, with its staging path and diagnostic.
+#[derive(Debug)]
+pub struct Refusal {
+    pub dir: PathBuf,
+    pub reason: String,
+}
+
+impl Staged {
+    fn read(dir: &Path) -> Result<(String, Self)> {
+        let files = PackageFiles::capture(dir)?;
+        let manifest = Manifest::load_for_host(dir)?;
+        crate::official::admit_plugin_id(&manifest.id)?;
+        let certification = certificate::verify(dir)?;
+        if let crate::trust_verdict::TrustVerdict::Mismatch(reason) =
+            crate::trust_verdict::judge_signature(dir)
+        {
+            anyhow::bail!("{reason}");
+        }
+        ensure!(
+            files == PackageFiles::capture(dir)?,
+            "files changed during review"
+        );
+        Ok((
+            manifest.id,
+            Self {
+                dir: dir.to_owned(),
+                version: manifest.version,
+                files,
+                certification,
+            },
+        ))
+    }
+}
+
+impl Review {
+    /// Empty batches never yield a prompt. Rejected packages are reported individually.
+    pub fn prepare(
+        operation: Operation,
+        origin: Origin,
+        dirs: impl IntoIterator<Item = PathBuf>,
+    ) -> Result<(Option<Self>, Vec<Refusal>)> {
+        let action = match operation {
+            Operation::Install => Action::Install,
+            Operation::Update => Action::Update,
+            Operation::Remove => anyhow::bail!("removal cannot produce an installation record"),
+        };
+        let mut staged = BTreeMap::new();
+        let mut refused = Vec::new();
+        for dir in dirs {
+            match Staged::read(&dir) {
+                Ok((id, item)) => {
+                    ensure!(
+                        staged.insert(id.clone(), item).is_none(),
+                        "duplicate plugin ID: {id}"
+                    );
+                }
+                Err(err) => refused.push(Refusal {
+                    dir,
+                    reason: format!("{err:#}"),
+                }),
+            }
+        }
+        if staged.is_empty() {
+            return Ok((None, refused));
+        }
+        let packages = staged
+            .iter()
+            .map(|(id, item)| (id.clone(), item.version.clone()))
+            .collect();
+        Ok((
+            Some(Self {
+                request: Request::new(operation, origin, packages),
+                action,
+                staged,
+            }),
+            refused,
+        ))
+    }
+
+    pub fn request(&self) -> &Request {
+        &self.request
+    }
+
+    pub fn certification(&self, id: &str) -> Option<&Certification> {
+        self.staged.get(id).map(|item| &item.certification)
+    }
+
+    /// Consume this review. A retry must start with a new capture and a new OS prompt.
+    pub fn complete(self, reply: ApprovalReply) -> Result<Vec<Approved>> {
+        let result = self
+            .request
+            .accept(reply)
+            .context("approval belongs to another request")?;
+        ensure!(
+            result == AuthResult::Approved,
+            "installation not approved: {result:?}"
+        );
+        let approved_unix_seconds = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+        self.staged
+            .into_iter()
+            .map(|(id, item)| {
+                ensure!(
+                    PackageFiles::capture(&item.dir)? == item.files,
+                    "plugin {id} changed after review"
+                );
+                Ok(Approved {
+                    staged: item.dir,
+                    record: Record {
+                        format: FORMAT,
+                        action: self.action,
+                        plugin_id: id,
+                        version: item.version,
+                        target: TARGET.into(),
+                        certification: item.certification,
+                        approved_unix_seconds,
+                        files: item.files,
+                    },
+                })
+            })
+            .collect()
+    }
+}
+
+pub struct Approved {
+    staged: PathBuf,
+    record: Record,
+}
+
+impl Approved {
+    pub fn id(&self) -> &str {
+        &self.record.plugin_id
+    }
+    pub fn staged(&self) -> &Path {
+        &self.staged
+    }
+    /// Never replace a previous approval with the bytes of an unreviewed copy.
+    pub fn persist(self, home: &Path, installed: &Path) -> Result<()> {
+        let path = location(home, self.id());
+        fs::create_dir_all(path.parent().context("approval directory unavailable")?)?;
+        let _guard = file_replace::lock(&path)?;
+        ensure!(
+            PackageFiles::capture(installed)? == self.record.files,
+            "installed files differ from approved package"
+        );
+        file_replace::replace_with(
+            &path,
+            &serde_json::to_vec(&self.record)?,
+            file_replace::Options {
+                new_mode: Some(0o600),
+                sync: true,
+            },
+        )?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Status {
+    Missing,
+    Damaged,
+    Changed,
+    Approved(Certification),
+}
+
+/// A missing or malformed record is never reconstructed from the files it would approve.
+pub fn check(home: &Path, dir: &Path, id: &str) -> Status {
+    let path = location(home, id);
+    let bytes = match fs::read(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Status::Missing,
+        Err(_) => return Status::Damaged,
+        Ok(data) => data,
+    };
+    let Ok(record) = serde_json::from_slice::<Record>(&bytes) else {
+        return Status::Damaged;
+    };
+    if record.format != FORMAT
+        || record.plugin_id != id
+        || record.target != TARGET
+        || record.approved_unix_seconds == 0
+    {
+        return Status::Damaged;
+    }
+    let Ok(manifest) = Manifest::load(dir) else {
+        return Status::Changed;
+    };
+    if manifest.id != id {
+        return Status::Damaged;
+    }
+    if record.version != manifest.version
+        || !PackageFiles::capture(dir).is_ok_and(|files| files == record.files)
+    {
+        return Status::Changed;
+    }
+    match certificate::verify(dir) {
+        Ok(cert) if cert == record.certification => Status::Approved(cert),
+        _ => Status::Damaged,
+    }
+}
+
+#[cfg(test)]
+mod tests;
