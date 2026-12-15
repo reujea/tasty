@@ -7,6 +7,7 @@ mod overlay;
 mod runtime;
 mod topics;
 
+pub use callout::callout_frame;
 pub use catalog::{BASICS_STEPS, MarkerTarget, Step, Track, all_topics};
 pub use entry::PluginGuide;
 pub use overlay::{OverlayLayout, TutorialAction};

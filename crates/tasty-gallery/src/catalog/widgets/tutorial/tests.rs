@@ -307,6 +307,13 @@ fn callout_buttons_read_the_app_tutorial_keys_and_the_raised_ghost_ink() {
                 let painted = paint(|ui| {
                     super::callout(ui, &th, super::Tail::Up, step, total, "T", "B", first, &tr);
                 });
+                let shadow = th.shadow_modal().to_egui();
+                assert!(painted.shapes.iter().any(|shape| matches!(shape,
+                    egui::Shape::Rect(r) if r.stroke.color == th.border_frame().to_egui() && r.stroke.width == th.border_width.value()
+                )));
+                assert!(painted.shapes.iter().any(|shape| matches!(shape,
+                    egui::Shape::Rect(r) if r.fill == shadow.color && r.blur_width == f32::from(shadow.blur)
+                )));
                 let count = |s: &str| painted.texts.iter().filter(|p| p.text == s).count();
                 let case = format!("{code} {name} {step}/{total}");
                 assert_eq!(count(back), usize::from(!first), "{case} {back}");

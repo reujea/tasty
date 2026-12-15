@@ -436,6 +436,8 @@ impl<'a> Input<'a> {
             theme.input_border_invalid().to_egui()
         } else if focused {
             theme.input_border_focus().to_egui()
+        } else if !raised && ui.rect_contains_pointer(outer) {
+            theme.border_control_raised().to_egui()
         } else {
             box_rest_border(theme, true, false, raised).to_egui()
         };
@@ -479,6 +481,65 @@ fn paint_idle_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_editable_resting_panel_inputs_change_edge_on_hover() {
+        let file = tasty_themes::ThemeFile::parse(tasty_themes::LATTE_TOML_TEXT).unwrap();
+        let (partial, light) = file.to_partial();
+        let mut colors = tasty_themes::mocha_fallback_colors();
+        colors.apply_partial(&partial);
+        for th in [
+            tasty_themes::mocha_fallback(),
+            Theme::with_colors(colors, light.unwrap_or(true)),
+        ] {
+            for (index, expected) in [
+                th.border_control_raised(),
+                th.input_raised_border(),
+                th.input_border_focus(),
+                th.input_border_invalid(),
+                th.input_readonly_border(),
+                th.state_disabled_border(),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let ctx = egui::Context::default();
+                let rect = std::cell::Cell::new(egui::Rect::NOTHING);
+                let draw = |pos: Option<egui::Pos2>| {
+                    ctx.run(
+                        egui::RawInput {
+                            events: pos.map(egui::Event::PointerMoved).into_iter().collect(),
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            egui::CentralPanel::default().show(ctx, |ui| {
+                                let field = match index {
+                                    1 => Input::new().ground(crate::Ground::Raised),
+                                    2 => Input::new().focus_look(true),
+                                    3 => Input::new().invalid(true),
+                                    4 => Input::new().read_only(true),
+                                    5 => Input::new().enabled(false),
+                                    _ => Input::new(),
+                                };
+                                rect.set(field.show(ui, &th, &mut String::new()).rect);
+                            });
+                        },
+                    )
+                };
+                let rest = draw(None);
+                if index == 0 {
+                    assert!(strokes(&rest).contains(&th.input_border().to_egui()));
+                }
+                let pos = rect.get().center();
+                let hover = draw(Some(pos));
+                assert!(
+                    strokes(&hover).contains(&expected.to_egui()),
+                    "case {index}: {:?}",
+                    strokes(&hover)
+                );
+            }
+        }
+    }
 
     struct Frame {
         focused: bool,

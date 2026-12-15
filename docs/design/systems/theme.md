@@ -415,8 +415,8 @@ disabled 컨트롤은 opacity로 흐리게 그리지 않는다. 변형과 관계
 
 | 형태 | 토큰 | 현재 예 |
 |---|---|---|
-| 콘텐츠 위에 붙는 anchored·scrim 없는 표면 | `shadow_popover()` | 배너, tooltip, 자동완성·Select 메뉴, modifier hint, tutorial callout, tools menu·배너 더보기·search bar |
-| 화면 중앙을 차지하는 표면 | `shadow_modal()` | host·plugin popup 셸, 부팅 셸 설정, 부팅 오류 카드 |
+| 콘텐츠 위에 붙는 anchored·scrim 없는 표면 | `shadow_popover()` | 배너, tooltip, 자동완성·Select 메뉴, modifier hint, tools menu·배너 더보기·search bar |
+| 화면 중앙을 차지하는 표면 | `shadow_modal()` | host·plugin popup 셸, tutorial callout, 부팅 셸 설정, 부팅 오류 카드 |
 | 위 둘에 속하지 않음 | 없음 | 사용자가 옮기는 창 형태의 알림 패널 |
 | 불투명 모드 WebView 페이지와 겹친 팝업·드롭다운 상자 | `shadow_none()` | [WebView 위 팝업](webview.md#egui-오버레이와-native-webview)의 불투명 모드. 모서리도 `webview_opaque_radius()`(0)로 바꾸고 1px 테두리만 남긴다 |
 

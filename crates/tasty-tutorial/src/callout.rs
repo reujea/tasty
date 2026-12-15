@@ -210,6 +210,21 @@ pub fn callout_layer() -> egui::LayerId {
     egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("tutorial_callout"))
 }
 
+pub fn callout_frame(theme: &Theme) -> egui::Frame {
+    egui::Frame::new()
+        .fill(theme.surface_raised().to_egui())
+        .stroke(egui::Stroke::new(
+            theme.border_width.value(),
+            theme.border_frame().to_egui(),
+        ))
+        .corner_radius(theme.corner_radius_lg.value())
+        .shadow(theme.shadow_modal().to_egui())
+        .inner_margin(tasty_ui_widgets::margin_sym(
+            theme.spacing_lg,
+            theme.spacing_md,
+        ))
+}
+
 pub fn draw_callout(
     ctx: &egui::Context,
     theme: &Theme,
@@ -222,18 +237,7 @@ pub fn draw_callout(
         .order(layer.order)
         .fixed_pos(placement.pos)
         .show(ctx, |ui| {
-            egui::Frame::new()
-                .fill(theme.surface_raised().to_egui())
-                .stroke(egui::Stroke::new(
-                    theme.border_width.value(),
-                    theme.border_strong().to_egui(),
-                ))
-                .corner_radius(theme.corner_radius_lg.value())
-                .shadow(theme.shadow_popover().to_egui())
-                .inner_margin(tasty_ui_widgets::margin_sym(
-                    theme.spacing_lg,
-                    theme.spacing_md,
-                ))
+            callout_frame(theme)
                 .show(ui, |ui| {
                     ui.set_width(
                         (props.size.x - theme.spacing_lg.value() * 2.0)
@@ -376,7 +380,7 @@ pub fn draw_callout(
 /// tail 삼각형 — bubble 모서리에서 마커 방향으로 튀어나온다. 외곽 2변만 stroke.
 fn paint_tail(p: &egui::Painter, bubble: egui::Rect, theme: &Theme, pl: Placement) {
     let fill = theme.surface_raised().to_egui();
-    let stroke = egui::Stroke::new(theme.border_width.value(), theme.border_strong().to_egui());
+    let stroke = egui::Stroke::new(theme.border_width.value(), theme.border_frame().to_egui());
     let h = TAIL / 2.0;
     let off = pl.tail_offset;
     let (a, b, apex) = match pl.tail {
@@ -555,6 +559,15 @@ mod tests {
 
     /// 말풍선을 그려 칠해진 글자와 채움 사각형을 그린 순서로 모은다. 새 Area는 첫 프레임에 크기만
     /// 재므로 두 번 그리고, 페이드인 중간 알파가 섞이지 않게 애니메이션 시간을 0으로 둔다.
+    #[test]
+    fn the_callout_uses_the_modal_shadow_and_frame_edge() {
+        for th in [tasty_themes::mocha_fallback(), latte()] {
+            let frame = callout_frame(&th);
+            assert_eq!(frame.stroke.color, th.border_frame().to_egui());
+            assert_eq!(frame.shadow, th.shadow_modal().to_egui());
+        }
+    }
+
     fn painted_shapes(theme: &Theme) -> Vec<Drawn> {
         let ctx = egui::Context::default();
         ctx.style_mut(|s| s.animation_time = 0.0);

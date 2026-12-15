@@ -75,9 +75,9 @@ pub fn draw_preview(ui: &mut egui::Ui, theme: &Theme) {
                 theme.surface_raised().to_egui(),
             ),
             TokenChip::new(
-                "accent-primary",
+                "accent-primary-raised",
                 "changed imported value",
-                theme.accent_primary().to_egui(),
+                theme.accent_primary_raised().to_egui(),
             ),
             TokenChip::new("accent-agent", "plugin dot", theme.accent_agent().to_egui()),
             TokenChip::without_color("separator", "cell rules"),
@@ -198,11 +198,7 @@ fn diff_table(ui: &mut egui::Ui, theme: &Theme, st: &mut State) {
                     mono.clone(),
                     theme.text_muted().to_egui(),
                 );
-                let fg = if r.cur != r.next {
-                    theme.accent_primary()
-                } else {
-                    theme.text_muted()
-                };
+                let fg = imported_value_color(theme, r.cur != r.next);
                 value_cell(
                     ui,
                     rect,
@@ -210,7 +206,7 @@ fn diff_table(ui: &mut egui::Ui, theme: &Theme, st: &mut State) {
                     col_w[3] - pad_x * 2.0,
                     r.next,
                     mono,
-                    fg.to_egui(),
+                    fg,
                 );
                 ui.painter().hline(
                     rect.x_range(),
@@ -464,5 +460,27 @@ mod tests {
                 assert_eq!(color, want, "y={}", a.y);
             }
         }
+    }
+}
+
+fn imported_value_color(theme: &Theme, changed: bool) -> egui::Color32 {
+    if changed {
+        theme.accent_primary_raised()
+    } else {
+        theme.text_muted()
+    }
+    .to_egui()
+}
+#[test]
+fn only_changed_imports_use_the_raised_accent() {
+    for th in [
+        tasty_themes::mocha_fallback(),
+        crate::host_shell::latte_theme(),
+    ] {
+        assert_eq!(
+            imported_value_color(&th, true),
+            th.accent_primary_raised().to_egui()
+        );
+        assert_eq!(imported_value_color(&th, false), th.text_muted().to_egui());
     }
 }

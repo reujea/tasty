@@ -125,11 +125,7 @@ pub(super) fn diff_table(
                     mono.clone(),
                     th.text_muted().to_egui(),
                 );
-                let fg = if r.changed {
-                    th.accent_primary()
-                } else {
-                    th.text_muted()
-                };
+                let fg = imported_value_color(th, r.changed);
                 value_cell(
                     ui,
                     rect,
@@ -137,7 +133,7 @@ pub(super) fn diff_table(
                     col_w[3] - pad_x * 2.0,
                     &r.next,
                     mono,
-                    fg.to_egui(),
+                    fg,
                 );
                 ui.painter().hline(
                     rect.x_range(),
@@ -397,5 +393,24 @@ mod tests {
                 assert_eq!(color, if under_bed { strong } else { sep }, "y={}", a.y);
             }
         }
+    }
+}
+
+fn imported_value_color(theme: &Theme, changed: bool) -> egui::Color32 {
+    if changed {
+        theme.accent_primary_raised()
+    } else {
+        theme.text_muted()
+    }
+    .to_egui()
+}
+#[test]
+fn only_changed_imports_use_the_raised_accent() {
+    for th in crate::painted_test_support::themes() {
+        assert_eq!(
+            imported_value_color(&th, true),
+            th.accent_primary_raised().to_egui()
+        );
+        assert_eq!(imported_value_color(&th, false), th.text_muted().to_egui());
     }
 }
