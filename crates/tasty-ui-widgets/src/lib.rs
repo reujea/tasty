@@ -117,6 +117,11 @@ mod settings_frame_rate;
 mod settings_relation;
 mod settings_row;
 mod settings_row_stack;
+mod setup_wizard;
+pub use setup_wizard::{
+    Action as SetupAction, Panel as SetupPanel, choice as setup_choice, draw as setup_wizard_panel,
+    size as setup_wizard_size,
+};
 mod shell_setup;
 mod spacing;
 mod spinner;

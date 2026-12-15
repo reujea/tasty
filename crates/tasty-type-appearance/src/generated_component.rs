@@ -5368,6 +5368,42 @@ impl crate::theme::Theme {
         self.settings_window_width
     }
 
+    /// `component.setup-footer-pad-y` → `{semantic.space-md}` = 12px
+    #[inline]
+    pub fn setup_footer_pad_y(&self) -> LogicalPx {
+        self.spacing_md
+    }
+
+    /// `component.setup-gap` → `{semantic.space-sm}` = 8px
+    #[inline]
+    pub fn setup_gap(&self) -> LogicalPx {
+        self.spacing_sm
+    }
+
+    /// `component.setup-pad` → `{semantic.space-lg}` = 16px
+    #[inline]
+    pub fn setup_pad(&self) -> LogicalPx {
+        self.spacing_lg
+    }
+
+    /// `component.setup-rail-width` → `{primitive.size-160}` = 160px
+    #[inline]
+    pub fn setup_rail_width(&self) -> LogicalPx {
+        LogicalPx((160.0 * self.ui_zoom).round())
+    }
+
+    /// `component.setup-wizard-height` → `{primitive.size-440}` = 440px
+    #[inline]
+    pub fn setup_wizard_height(&self) -> LogicalPx {
+        LogicalPx((440.0 * self.ui_zoom).round())
+    }
+
+    /// `component.setup-wizard-width` → `{primitive.size-600}` = 600px
+    #[inline]
+    pub fn setup_wizard_width(&self) -> LogicalPx {
+        LogicalPx((600.0 * self.ui_zoom).round())
+    }
+
     /// `component.short-screen-specimen-height` → `{primitive.size-240}` = 240px
     #[inline]
     pub fn short_screen_specimen_height(&self) -> LogicalPx {

@@ -5319,6 +5319,30 @@
       "$type": "dimension",
       "$value": "{semantic.space-sm}"
     },
+    "setup-wizard-width": {
+      "$type": "dimension",
+      "$value": "{primitive.size-600}"
+    },
+    "setup-wizard-height": {
+      "$type": "dimension",
+      "$value": "{primitive.size-440}"
+    },
+    "setup-rail-width": {
+      "$type": "dimension",
+      "$value": "{primitive.size-160}"
+    },
+    "setup-pad": {
+      "$type": "dimension",
+      "$value": "{semantic.space-lg}"
+    },
+    "setup-gap": {
+      "$type": "dimension",
+      "$value": "{semantic.space-sm}"
+    },
+    "setup-footer-pad-y": {
+      "$type": "dimension",
+      "$value": "{semantic.space-md}"
+    },
     "progress-height": {
       "$type": "dimension",
       "$value": "{primitive.size-4}"

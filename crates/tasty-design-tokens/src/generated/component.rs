@@ -1948,6 +1948,28 @@ pub mod settings {
     pub const WINDOW_WIDTH: LogicalPx = crate::generated::primitive::SIZE_1100;
 }
 
+pub mod setup {
+    use tasty_type_geometry::length::LogicalPx;
+
+    /// `component.setup-footer-pad-y` → `{semantic.space-md}` = 12px
+    pub const FOOTER_PAD_Y: LogicalPx = crate::generated::semantic::SPACE_MD;
+
+    /// `component.setup-gap` → `{semantic.space-sm}` = 8px
+    pub const GAP: LogicalPx = crate::generated::semantic::SPACE_SM;
+
+    /// `component.setup-pad` → `{semantic.space-lg}` = 16px
+    pub const PAD: LogicalPx = crate::generated::semantic::SPACE_LG;
+
+    /// `component.setup-rail-width` → `{primitive.size-160}` = 160px
+    pub const RAIL_WIDTH: LogicalPx = crate::generated::primitive::SIZE_160;
+
+    /// `component.setup-wizard-height` → `{primitive.size-440}` = 440px
+    pub const WIZARD_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_440;
+
+    /// `component.setup-wizard-width` → `{primitive.size-600}` = 600px
+    pub const WIZARD_WIDTH: LogicalPx = crate::generated::primitive::SIZE_600;
+}
+
 pub mod short {
     use tasty_type_geometry::length::LogicalPx;
 

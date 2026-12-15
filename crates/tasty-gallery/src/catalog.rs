@@ -2922,6 +2922,16 @@ pub fn pages() -> Vec<Page> {
             category: Category::Chrome,
             sections: vec![
                 section(
+                    "setup-wizard",
+                    "First-run setup",
+                    vec![spec(
+                        "setup-language",
+                        tasty_i18n::t("setup.language_title"),
+                        Some("First of seven steps"),
+                        chrome_loading::draw_setup_wizard,
+                    )],
+                ),
+                section(
                     "boot-loading",
                     "Boot loading screen",
                     vec![

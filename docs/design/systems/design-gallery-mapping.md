@@ -1648,3 +1648,7 @@ Mocha·Latte는 고정 테마(`mocha_fallback`·`latte_theme`)로 위아래에 �
 낮추지 않는다. 로딩·오류에는 안내를 숨기고 확정을 막으며 경로는 `state-disabled-fg`로 그린다.
 파일 행은 hover/선택 없이 툴팁만 제공한다. 확정 대상은 선택 폴더, 선택이 없으면 현재 폴더다.
 Enter는 확정, 더블클릭/오른쪽 화살표는 진입, 재클릭/빈 곳 클릭은 선택 해제다.
+
+## 첫 실행 구성 마법사
+
+tasty-page `vendor/ui_kits/terminal/overlays/setup_wizard.jsx`의 WizardPanel과 LanguageBody는 Chrome 페이지의 `setup-language`에서 확인한다. 갤러리의 `chrome_loading::draw_setup_wizard`가 공용 `tasty_ui_widgets::setup_wizard`를 연다. 왼쪽 단계 목록은 진행 상태만 표시한다. 오른쪽 본문만 스크롤하고 하단 버튼과 승인 대기 문구는 본문 밖에 둔다.
