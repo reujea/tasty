@@ -234,6 +234,48 @@ impl ToastManager {
         held.extend(hovered.iter().copied());
         hold_hovered(&mut self.toasts, &held, now, self.lifetime);
 
+        // X11 applies the child window shape after the parent presents. Back
+        // the old hole for this one submission, excluding it from hit testing
+        // and the next shape. Clip to the page so nothing lingers beside it.
+        #[cfg(target_os = "linux")]
+        if !self.keyed_pages.is_empty() {
+            for &(id, rect) in &self.drawn_cards {
+                let Some(card) = self.toasts.iter().find(|t| t.id == id) else {
+                    continue;
+                };
+                if now.duration_since(card.spawned_at) < card.lifetime {
+                    continue;
+                }
+                for page in &self.keyed_pages {
+                    let clip = page.intersect(rect);
+                    if !clip.is_positive() {
+                        continue;
+                    }
+                    let layer =
+                        egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("toast_layer"));
+                    let mut th = theme::theme().clone();
+                    th.corner_radius = th.webview_opaque_radius();
+                    let (galley, _) = tasty_ui_widgets::toast_layout_card(
+                        ctx,
+                        &th,
+                        card.message.clone(),
+                        &card.hint,
+                        rect.width(),
+                    );
+                    tasty_ui_widgets::draw_toast_card(
+                        &ctx.layer_painter(layer).with_clip_rect(clip),
+                        &th,
+                        rect,
+                        tasty_ui_widgets::toast_card_colors(&th, card.kind, 1.0),
+                        galley,
+                        &card.hint,
+                        1.0,
+                    );
+                    ctx.request_repaint();
+                }
+            }
+        }
+
         self.toasts.retain(|t| {
             let age = now.duration_since(t.spawned_at);
             age < t.lifetime + Duration::from_millis(FADE_OUT_MS as u64)
@@ -796,6 +838,35 @@ mod tests {
         frame(ctx, mgr, None, after(t0, 100), false);
         frame(ctx, mgr, None, after(t0, 100), false);
         (id, card_of(mgr, id).center())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn closing_a_page_cutout_backs_only_the_last_submission() {
+        let ctx = egui::Context::default();
+        let mut mgr = ToastManager::new();
+        mgr.keyed_pages.push(screen());
+        let t0 = Instant::now() - Duration::from_secs(60);
+        let (id, _) = shown_card(&ctx, &mut mgr, t0);
+        let rect = card_of(&mgr, id);
+        let layout = window_layout();
+        for (ms, backed) in [(2001, true), (2010, false)] {
+            let out = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen()),
+                    ..Default::default()
+                },
+                |ctx| mgr.draw_at(ctx, &layout, false, after(t0, ms)),
+            );
+            assert!(mgr.card_rects().is_empty());
+            assert!(mgr.drawn_cards.is_empty());
+            assert_eq!(
+                out.shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.rect == rect)),
+                backed
+            );
+        }
     }
 
     /// Given 모든 카드가 붙잡혀 프레임이 쉰다, When 마지막 hover 프레임 1900ms 뒤 포인터가
