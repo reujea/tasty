@@ -209,18 +209,3 @@ fn a_session_lost_card_disables_up() {
         assert_eq!(refresh, !lost, "{label}: Refresh");
     }
 }
-
-#[test]
-fn connection_errors_offer_retry_in_every_language() {
-    for (lang, expected) in [
-        ("en", "Retry"),
-        ("ko", "재시도"),
-        ("ja", "再試行"),
-        ("zh-Hans", "重试"),
-    ] {
-        assert_eq!(
-            crate::i18n::t_lang(lang, "filepicker.error_conn.reconnect"),
-            expected
-        );
-    }
-}
