@@ -142,7 +142,6 @@ const EXPLORER: Takes = Takes::Only(&["explorer"]);
 const SURFACE_ACTIONS: &[(&str, Takes)] = &[
     ("find", Takes::Only(&["terminal", "explorer"])),
     ("convert_surface", Takes::Any),
-    ("convert_to_markdown", Takes::Any),
     ("convert_to_explorer", Takes::Any),
     ("refresh", Takes::Any),
     ("enter_copy_mode", Takes::Only(&["terminal"])),
@@ -294,9 +293,6 @@ pub(crate) fn run_surface_action(
         "convert_surface" => {
             open_convert_popup(state, sid, id);
             Ran::Done
-        }
-        "convert_to_markdown" => {
-            ran(state.enqueue_convert_input_popup(&engine.as_ref(), "markdown", Some(sid)))
         }
         "convert_to_explorer" => {
             convert_to_explorer(state, sid, id);

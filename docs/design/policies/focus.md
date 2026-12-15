@@ -319,7 +319,7 @@ Tasty에는 포커스를 주는 IPC 메서드가 없다.
     열기 항목).
   - `Intent::NewTab`: 발화 origin 이 사용자면 `true`, 아니면 `false`. 에이전트 라벨로 오는
     발화점은 origin 없는 `file_handler.dispatch` 하나이고, 그 갈래는 이제 사용자가 보던 탭을
-    바꾸지 않는다. markdown plugin 의 파일열기 팝업(사용자의 `open_markdown`)은 같은 호출에 자기
+    바꾸지 않는다. markdown plugin 의 파일열기 팝업은 같은 호출에 자기
     popup 을 실어 사용자로 도착하므로 종전대로 새 탭을 선택한다(아래 "에이전트 닫기와 포커스" 의
     파일 열기 항목 · [파일 핸들러 (File handler)](../../features/file-handler/index.md)).
 - terminal kind 는 `activate` 와 무관하게 background 다. 사용자의 새 터미널 탭은 이 인텐트가

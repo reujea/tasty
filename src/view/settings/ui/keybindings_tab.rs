@@ -152,7 +152,6 @@ const ENTRY_PLACEMENT: &[(&str, KeybindingsSubTab, Option<&str>)] = &[
     ("close_pane", KeybindingsSubTab::Pane, None),
     // Tab
     ("new_tab", KeybindingsSubTab::Tab, None),
-    ("open_markdown", KeybindingsSubTab::Tab, None),
     ("open_explorer", KeybindingsSubTab::Tab, None),
     ("next_tab", KeybindingsSubTab::Tab, None),
     ("prev_tab", KeybindingsSubTab::Tab, None),
@@ -169,7 +168,6 @@ const ENTRY_PLACEMENT: &[(&str, KeybindingsSubTab, Option<&str>)] = &[
     ("focus_surface_next", KeybindingsSubTab::Surface, None),
     ("focus_surface_prev", KeybindingsSubTab::Surface, None),
     ("convert_surface", KeybindingsSubTab::Surface, None),
-    ("convert_to_markdown", KeybindingsSubTab::Surface, None),
     ("convert_to_explorer", KeybindingsSubTab::Surface, None),
     (
         "refresh",

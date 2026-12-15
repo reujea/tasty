@@ -531,7 +531,6 @@ fn icon_for(cmd: &PaletteCommand) -> Option<icons::Icon> {
     Some(match *id {
         "new_workspace" => icons::PLUS,
         "new_tab" => icons::TERM,
-        "open_markdown" => icons::MD,
         "toggle_settings" => icons::SETTINGS,
         "split_pane_vertical" => icons::SPLIT,
         _ => icons::COMMAND,

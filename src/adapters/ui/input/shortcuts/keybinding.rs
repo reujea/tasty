@@ -412,9 +412,6 @@ impl MainView {
         t: &CommandTarget,
         commands: NodeCommands<'_>,
     ) -> bool {
-        if commands.has("open_markdown") {
-            return state.enqueue_convert_input_popup(&engine.as_ref(), "markdown", None);
-        }
         if commands.has("open_explorer") {
             Self::open_explorer_tab(state, engine, t);
             return true;
@@ -428,15 +425,6 @@ impl MainView {
             };
             super::surface_actions::open_convert_popup(state, sid, "convert_surface");
             return true;
-        }
-        if commands.has("convert_to_markdown") {
-            if super::surface_actions::held_for_draft(state, engine, t, "convert_to_markdown") {
-                return true;
-            }
-            let Some(sid) = t.surface_id() else {
-                return false;
-            };
-            return state.enqueue_convert_input_popup(&engine.as_ref(), "markdown", Some(sid));
         }
         if commands.has("convert_to_explorer") {
             if super::surface_actions::held_for_draft(state, engine, t, "convert_to_explorer") {
@@ -949,7 +937,6 @@ mod missing_target_tests {
             ("rename_workspace", KeyLevel::Workspace),
             ("rename_workspace_subtitle", KeyLevel::Workspace),
             ("convert_surface", KeyLevel::Surface),
-            ("convert_to_markdown", KeyLevel::Surface),
             ("convert_to_explorer", KeyLevel::Surface),
         ] {
             let mut kb = crate::settings::KeybindingSettings::default();

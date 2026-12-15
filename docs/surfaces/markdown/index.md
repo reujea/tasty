@@ -56,7 +56,7 @@
 
   | 열기 경로 | 동작 |
   |---|---|
-  | `convert_input_popup = "file-open"` | host가 convert 팝업, `open_markdown`·`convert_to_markdown` 단축키, context menu에서 `open_popup_instance`로 연다. |
+  | `convert_input_popup = "file-open"` | host가 convert 팝업, context menu에서 `open_popup_instance`로 연다. |
 
   **찾아보기**는 `file_picker.trigger {filters,owner_popup_instance?,start_dir?,origin_surface_id?} → {request_id}`로 host의 파일 피커를 연다. 선택 결과는 `file_picker.result` 이벤트로 비동기 도착한다. host는 고른 경로로 파일을 열거나 클립보드에 쓰지 않는다. markdown이 받은 경로를 경로 입력칸에 채우고, 열기는 사용자가 팝업에서 확정할 때 한다. 주소창 폴더 버튼은 같은 피커를 팝업 없이 열고 고른 파일로 지금 surface 를 바로 바꾼다(아래 주소창 절).
 

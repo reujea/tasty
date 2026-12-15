@@ -19,6 +19,10 @@
 
 ## [Unreleased]
 
+### Removed
+
+- (BREAK) 호스트의 `open_markdown`과 `convert_to_markdown` 단축키를 제거했다. 기존 사용자 지정 키는 자동으로 옮기지 않는다. 화면 전환 메뉴에서 Markdown을 선택하거나 플러그인이 제공하는 명령에 [단축키](docs/features/keybindings/index.md)를 지정한다.
+
 ### Fixed
 
 - 키 입력을 받는 웹페이지 위에 뜨는 알림을 모서리까지 불투명하게 그린다. [토스트](docs/design/systems/toast.md)

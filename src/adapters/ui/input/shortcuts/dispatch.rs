@@ -228,18 +228,10 @@ impl MainView {
                     surface_actions::find_on(state, engine, sid, "find");
                 }
             }
-            "open_markdown" => {
-                state.open_convert_input_for(&engine.as_ref(), "markdown", target.surface);
-            }
             "open_explorer" => Self::open_explorer_tab(state, engine, target),
             "convert_surface" => {
                 if let Some(sid) = target.surface_id() {
                     surface_actions::open_convert_popup(state, sid, "convert_surface");
-                }
-            }
-            "convert_to_markdown" => {
-                if let Some(sid) = target.surface_id() {
-                    state.enqueue_convert_input_popup(&engine.as_ref(), "markdown", Some(sid));
                 }
             }
             "convert_to_explorer" => {

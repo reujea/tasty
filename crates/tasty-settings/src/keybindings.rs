@@ -127,14 +127,10 @@ pub struct KeybindingSettings {
     pub quit_immediate: Vec<String>,
     /// Minimize to background (park state).
     pub quit_minimize: Vec<String>,
-    /// Open Markdown viewer (shows path dialog).
-    pub open_markdown: Vec<String>,
     /// Open file Explorer tab.
     pub open_explorer: Vec<String>,
     /// Open Surface type convert popup.
     pub convert_surface: Vec<String>,
-    /// Direct convert to Markdown (shows path dialog).
-    pub convert_to_markdown: Vec<String>,
     /// Direct convert to Explorer.
     pub convert_to_explorer: Vec<String>,
     /// Open a new window.

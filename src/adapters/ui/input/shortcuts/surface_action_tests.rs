@@ -657,7 +657,6 @@ fn every_input_path_asks_the_draft_first() {
     for id in [
         "find",
         "convert_surface",
-        "convert_to_markdown",
         "convert_to_explorer",
         "refresh",
         "explorer_refresh",
@@ -684,11 +683,7 @@ fn every_input_path_asks_the_draft_first() {
         "\"explorer_trash\", ] { if commands.has(id) \
          && super::surface_actions::held_for_draft(&mut self.state, engine, target, id)"
     )));
-    for id in [
-        "convert_surface",
-        "convert_to_markdown",
-        "convert_to_explorer",
-    ] {
+    for id in ["convert_surface", "convert_to_explorer"] {
         assert!(
             double_tap.contains(&format!(
                 "held_for_draft(&mutself.state,engine,&target,\"{id}\",)"

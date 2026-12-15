@@ -213,10 +213,6 @@ impl MainView {
     fn run_double_tap_open_action(&mut self, engine: &EngineRead<'_>, action: &str) -> bool {
         let target = self.state.command_target(engine);
         match action {
-            "open_markdown" => {
-                self.state
-                    .enqueue_convert_input_popup(&engine.as_ref(), "markdown", None);
-            }
             "open_explorer" => {
                 let target = self.state.command_target(engine);
                 Self::open_explorer_tab(&mut self.state, engine, &target);
@@ -236,20 +232,6 @@ impl MainView {
                         sid,
                         "convert_surface_double_tap",
                     );
-                }
-            }
-            "convert_to_markdown" => {
-                if super::surface_actions::held_for_draft(
-                    &mut self.state,
-                    engine,
-                    &target,
-                    "convert_to_markdown",
-                ) {
-                    return true;
-                }
-                if let Some(sid) = self.state.focused_surface_id(engine) {
-                    self.state
-                        .enqueue_convert_input_popup(&engine.as_ref(), "markdown", Some(sid));
                 }
             }
             "convert_to_explorer" => {

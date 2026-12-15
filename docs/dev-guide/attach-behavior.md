@@ -161,9 +161,9 @@ PendingId로 식별하며 CoreState·journal·surface 저장소에 임시 도메
 
 명령 대상 조회(`command_surface_target`)는 선택된 생성 draft를 `Pending(PendingId)`로 돌려준다.
 도구·팔레트·plugin 명령 단축키·`debug.tool.invoke`의 popup 동작과, 변환 대상 없이 연 변환 입력
-popup(`open_markdown` 등 새 탭용)은 그 draft에 걸어 둔다(`attach_pending::deferred`). 변환 입력 popup은
+popup(새 탭용)은 그 draft에 걸어 둔다(`attach_pending::deferred`). 변환 입력 popup은
 선언 범위와 관계없이 걸고, 열 때 kind를 다시 찾아 없으면 경고 로그를 남기고 버린다.
-surface 하나를 대상으로 하는 내장 액션(`find`, `refresh`, `convert_surface`, `convert_to_markdown`,
+surface 하나를 대상으로 하는 내장 액션(`find`, `refresh`, `convert_surface`,
 `convert_to_explorer`, `enter_copy_mode`, `select_all`, `copy_path`, 탐색기의 `explorer_refresh`·
 `explorer_go_up`·`explorer_back`·`explorer_forward`·`explorer_focus_address`·`explorer_toggle_preview`·
 `explorer_toggle_hidden`·`explorer_properties`·`explorer_new_folder`·`explorer_new_file`·`explorer_rename`·
