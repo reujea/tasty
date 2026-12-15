@@ -1632,7 +1632,7 @@ Mocha·Latte는 고정 테마(`mocha_fallback`·`latte_theme`)로 위아래에 �
 | 디자인 | 공용 위젯·본체 | Rust 갤러리 |
 |---|---|---|
 | `feedback/NotificationBadge`, `terminal/notification_summary` | `tasty_ui_widgets::notification_summary`, 펼친 사이드바 하단 | Layouts `notification-summary`: empty, mixed, 각 레벨, overflow, open |
-| `feedback/NotificationItem`, `terminal/overlays/notifications` | `tasty_ui_widgets::notification_panel`, notifications popup/fullscreen | Overlays notification panel 및 fullscreen stage |
+| `feedback/NotificationItem`, `terminal/overlays/notifications` | `tasty_ui_widgets::notification_panel`, notifications popup/fullscreen | Overlays `notification-sources` 352·240 폭의 다섯 출처, notification panel 및 fullscreen stage |
 
 배지는 error→warning→info 순서이고 0을 숨기며 `99+`로 제한한다. 요약의 최신 미확인 제목은 full에서만 표시한다. popup은 352×400, toolbar는 28이며 본문은 popup 2줄/fullscreen 3줄을 넘길 때 더 보기를 제공한다. 크기·색은 notification component 토큰을 사용한다. 정보 배지의 semantic 색은 completion attention과 같다. 알림 수와 surface attention 수는 합치지 않는다. 본체와 갤러리는 같은 위젯으로 행 펼치기·읽음·닫힌 출처를 표시하며 host가 읽음과 Jump를 도메인 동작으로 연결한다.
 

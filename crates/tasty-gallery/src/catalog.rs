@@ -954,6 +954,7 @@ pub fn pages() -> Vec<Page> {
         Page {
             category: Category::Overlays,
             sections: vec![
+                single("notification-sources","Notification sources","Surface, workspace, plugin, host and no source",None,components::notification_panel::draw_sources),
                 section(
                     "plugin-recovery",
                     "Plugin installation approval",

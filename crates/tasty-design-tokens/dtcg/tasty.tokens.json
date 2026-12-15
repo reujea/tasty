@@ -7871,6 +7871,42 @@
       "$type": "dimension",
       "$value": "{semantic.space-xs}"
     },
+    "capq-popup-width": {
+      "$type": "dimension",
+      "$value": "{primitive.size-440}"
+    },
+    "capq-pad": {
+      "$type": "dimension",
+      "$value": "{semantic.space-md}"
+    },
+    "capq-gap": {
+      "$type": "dimension",
+      "$value": "{semantic.space-sm}"
+    },
+    "capq-thumb-width": {
+      "$type": "dimension",
+      "$value": "{primitive.size-96}"
+    },
+    "capq-thumb-height": {
+      "$type": "dimension",
+      "$value": "{primitive.size-64}"
+    },
+    "capq-tile-pad": {
+      "$type": "dimension",
+      "$value": "{semantic.space-xs}"
+    },
+    "capq-tile-caption-height": {
+      "$type": "dimension",
+      "$value": "{primitive.size-14}"
+    },
+    "capq-drop-mark-width": {
+      "$type": "dimension",
+      "$value": "{semantic.selection-edge-width}"
+    },
+    "capq-viewer-width": {
+      "$type": "dimension",
+      "$value": "{primitive.size-440}"
+    },
     "android-tab-height": {
       "$type": "dimension",
       "$value": "{primitive.size-32}"

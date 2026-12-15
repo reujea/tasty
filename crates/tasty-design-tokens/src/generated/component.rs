@@ -318,6 +318,37 @@ pub mod button {
     pub const RADIUS: LogicalPx = crate::generated::semantic::RADIUS;
 }
 
+pub mod capq {
+    use tasty_type_geometry::length::LogicalPx;
+
+    /// `component.capq-drop-mark-width` → `{semantic.selection-edge-width}` = 2px
+    pub const DROP_MARK_WIDTH: LogicalPx = crate::generated::semantic::SELECTION_EDGE_WIDTH;
+
+    /// `component.capq-gap` → `{semantic.space-sm}` = 8px
+    pub const GAP: LogicalPx = crate::generated::semantic::SPACE_SM;
+
+    /// `component.capq-pad` → `{semantic.space-md}` = 12px
+    pub const PAD: LogicalPx = crate::generated::semantic::SPACE_MD;
+
+    /// `component.capq-popup-width` → `{primitive.size-440}` = 440px
+    pub const POPUP_WIDTH: LogicalPx = crate::generated::primitive::SIZE_440;
+
+    /// `component.capq-thumb-height` → `{primitive.size-64}` = 64px
+    pub const THUMB_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_64;
+
+    /// `component.capq-thumb-width` → `{primitive.size-96}` = 96px
+    pub const THUMB_WIDTH: LogicalPx = crate::generated::primitive::SIZE_96;
+
+    /// `component.capq-tile-caption-height` → `{primitive.size-14}` = 14px
+    pub const TILE_CAPTION_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_14;
+
+    /// `component.capq-tile-pad` → `{semantic.space-xs}` = 4px
+    pub const TILE_PAD: LogicalPx = crate::generated::semantic::SPACE_XS;
+
+    /// `component.capq-viewer-width` → `{primitive.size-440}` = 440px
+    pub const VIEWER_WIDTH: LogicalPx = crate::generated::primitive::SIZE_440;
+}
+
 pub mod capture {
     use tasty_type_geometry::length::LogicalPx;
 

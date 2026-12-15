@@ -4,8 +4,9 @@ use crate::catalog::spec::{self, StageVariant};
 use crate::i18n::t;
 use tasty_type_appearance::theme::Theme;
 use tasty_ui_widgets::{
-    NotificationAction, NotificationLabels, NotificationPanelState, NotificationRow,
-    NotificationSummary, NotificationTone, notification_panel, notification_summary,
+    NotificationAction, NotificationJump, NotificationLabels, NotificationPanelState,
+    NotificationRow, NotificationSummary, NotificationTone, notification_panel,
+    notification_summary,
 };
 
 fn level_labels() -> [&'static str; 3] {
@@ -31,7 +32,8 @@ fn labels() -> NotificationLabels<'static> {
     }
 }
 
-fn rows() -> Vec<NotificationRow<'static>> {
+const LONG_ID: &str = "com.example.enterprise.observability.structured-log-viewer";
+fn rows(plugin: &str) -> Vec<NotificationRow<'_>> {
     vec![
         NotificationRow {
             id: 1,
@@ -39,9 +41,9 @@ fn rows() -> Vec<NotificationRow<'static>> {
             unread: true,
             title: "Build failed: cargo build exited with status 101",
             body: "error[E0308]: mismatched types\n  --> src/routes/auth.rs:42:17\nExpected Token, found &str.\n\nThe agent stopped after the failed build. Three more errors were reported in src/routes/session.rs; run cargo build in the surface to see the full output.",
-            source: "api-gateway › build",
-            can_jump: true,
-            source_closed: false,
+            source: "api-gateway › #513",
+            source_tail: None,
+            jump: NotificationJump::Available,
             time: "2m",
         },
         NotificationRow {
@@ -50,9 +52,9 @@ fn rows() -> Vec<NotificationRow<'static>> {
             unread: true,
             title: "Disk usage above 85%",
             body: "The nightly ETL keeps running, but the next snapshot may not fit. Free space or move old partitions.",
-            source: "data-pipeline › ingest",
-            can_jump: true,
-            source_closed: false,
+            source: "data-pipeline",
+            source_tail: None,
+            jump: NotificationJump::Available,
             time: "9m",
         },
         NotificationRow {
@@ -61,10 +63,32 @@ fn rows() -> Vec<NotificationRow<'static>> {
             unread: true,
             title: "Deploy to staging finished",
             body: "4 services updated in 2m 31s.",
-            source: "agents-prod › deploy",
-            can_jump: true,
-            source_closed: false,
+            source: plugin,
+            source_tail: Some(LONG_ID),
+            jump: NotificationJump::Hidden,
             time: "14m",
+        },
+        NotificationRow {
+            id: 6,
+            tone: NotificationTone::Info,
+            unread: true,
+            title: "Session restored",
+            body: "Your workspaces are ready.",
+            source: t("notification_panel.source_host"),
+            source_tail: None,
+            jump: NotificationJump::Hidden,
+            time: "6m",
+        },
+        NotificationRow {
+            id: 7,
+            tone: NotificationTone::Info,
+            unread: false,
+            title: "Build complete",
+            body: "All tests passed.",
+            source: t("notification_panel.source_none"),
+            source_tail: None,
+            jump: NotificationJump::Hidden,
+            time: "8m",
         },
         NotificationRow {
             id: 5,
@@ -72,9 +96,9 @@ fn rows() -> Vec<NotificationRow<'static>> {
             unread: false,
             title: "Disk usage above 85% (read)",
             body: "The nightly ETL keeps running, but the next snapshot may not fit.",
-            source: "data-pipeline › ingest",
-            can_jump: true,
-            source_closed: false,
+            source: "data-pipeline",
+            source_tail: None,
+            jump: NotificationJump::Available,
             time: "9m",
         },
         NotificationRow {
@@ -83,9 +107,9 @@ fn rows() -> Vec<NotificationRow<'static>> {
             unread: false,
             title: "Script completed",
             body: "212 passed, 0 failed.",
-            source: "scratch › surface 2",
-            can_jump: true,
-            source_closed: true,
+            source: "scratch › #88",
+            source_tail: None,
+            jump: NotificationJump::Closed,
             time: "1h",
         },
     ]
@@ -99,7 +123,8 @@ pub(crate) fn content(ui: &mut egui::Ui, th: &Theme, empty: bool, wide: bool) {
     let mut read = ui
         .data(|d| d.get_temp::<std::collections::HashSet<u64>>(key.with("read")))
         .unwrap_or_default();
-    let mut rows = if empty { Vec::new() } else { rows() };
+    let plugin = crate::i18n::t_fmt("notification_panel.source_plugin", LONG_ID);
+    let mut rows = if empty { Vec::new() } else { rows(&plugin) };
     for row in &mut rows {
         if read.contains(&row.id) {
             row.unread = false;
@@ -118,6 +143,38 @@ pub(crate) fn content(ui: &mut egui::Ui, th: &Theme, empty: bool, wide: bool) {
         d.insert_temp(key, state);
         d.insert_temp(key.with("read"), read);
     });
+}
+
+/// The two widths and the tall list match the source examples in the design gallery.
+pub fn draw_sources(ui: &mut egui::Ui, th: &Theme) {
+    use tasty_type_geometry::length::LogicalPx;
+    const NARROW: LogicalPx = LogicalPx(240.0);
+    const TALL: LogicalPx = LogicalPx(560.0);
+    spec::stage(ui, th, StageVariant::Wrap, |ui| {
+        for (name, width) in [
+            ("Mixed sources", th.notifications_popup_width()),
+            (t("settings.bars.width_narrow"), NARROW),
+        ] {
+            spec::cluster(ui, th, name, |ui| {
+                ui.push_id(name, |ui| {
+                    popup_frame::draw_panel(
+                        ui,
+                        th,
+                        t("notification_panel.window_title"),
+                        width,
+                        TALL,
+                        TitleButtons::FULLSCREEN_AND_CLOSE,
+                        |ui| content(ui, th, false, false),
+                    );
+                });
+            });
+        }
+    });
+    spec::note(
+        ui,
+        th,
+        "Expand the plugin notification to see the full ID. Only workspaces and screens have a destination.",
+    );
 }
 
 pub fn draw(ui: &mut egui::Ui, th: &Theme) {

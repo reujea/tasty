@@ -3,8 +3,8 @@ use crate::i18n::{t, t_fmt};
 use crate::runtime::engine_read::EngineRead;
 use crate::state::MainViewState;
 use tasty_ui_widgets::{
-    NotificationAction, NotificationLabels, NotificationPanelState, NotificationRow,
-    NotificationSummary, NotificationTone,
+    NotificationAction, NotificationJump, NotificationLabels, NotificationPanelState,
+    NotificationRow, NotificationSummary, NotificationTone,
 };
 
 fn tone(level: crate::notification::NotificationLevel) -> NotificationTone {
@@ -306,8 +306,17 @@ pub(crate) fn draw_notification_content(
             title: &entry.item.title,
             body: &entry.item.body,
             source: &entry.source,
-            can_jump: entry.item.source.workspace().is_some(),
-            source_closed: entry.closed,
+            source_tail: match &entry.item.source {
+                crate::notification::NotificationSource::Plugin(id) => Some(id.as_str()),
+                _ => None,
+            },
+            jump: if entry.closed {
+                NotificationJump::Closed
+            } else if entry.item.source.workspace().is_some() {
+                NotificationJump::Available
+            } else {
+                NotificationJump::Hidden
+            },
             time: &entry.time,
         })
         .collect();

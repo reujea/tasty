@@ -112,7 +112,17 @@ pub fn notification_panel(
         .unwrap_or(LogicalPx(ui.available_width()));
     let plans: Vec<_> = rows
         .iter()
-        .map(|row| item::plan(ui, th, row, width, state.expanded == Some(row.id), wide))
+        .map(|row| {
+            item::plan(
+                ui,
+                th,
+                row,
+                labels,
+                width,
+                state.expanded == Some(row.id),
+                wide,
+            )
+        })
         .collect();
     let mut heights: Vec<_> = rows
         .iter()
@@ -144,6 +154,7 @@ pub fn notification_panel(
                 ui,
                 th,
                 row,
+                labels,
                 viewport_width,
                 state.expanded == Some(row.id),
                 wide,

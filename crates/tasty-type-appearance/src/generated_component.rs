@@ -904,6 +904,60 @@ impl crate::theme::Theme {
         self.border_strong()
     }
 
+    /// `component.capq-drop-mark-width` → `{semantic.selection-edge-width}` = 2px
+    #[inline]
+    pub fn capq_drop_mark_width(&self) -> LogicalPx {
+        self.selection_edge_width
+    }
+
+    /// `component.capq-gap` → `{semantic.space-sm}` = 8px
+    #[inline]
+    pub fn capq_gap(&self) -> LogicalPx {
+        self.spacing_sm
+    }
+
+    /// `component.capq-pad` → `{semantic.space-md}` = 12px
+    #[inline]
+    pub fn capq_pad(&self) -> LogicalPx {
+        self.spacing_md
+    }
+
+    /// `component.capq-popup-width` → `{primitive.size-440}` = 440px
+    #[inline]
+    pub fn capq_popup_width(&self) -> LogicalPx {
+        LogicalPx((440.0 * self.ui_zoom).round())
+    }
+
+    /// `component.capq-thumb-height` → `{primitive.size-64}` = 64px
+    #[inline]
+    pub fn capq_thumb_height(&self) -> LogicalPx {
+        LogicalPx((64.0 * self.ui_zoom).round())
+    }
+
+    /// `component.capq-thumb-width` → `{primitive.size-96}` = 96px
+    #[inline]
+    pub fn capq_thumb_width(&self) -> LogicalPx {
+        LogicalPx((96.0 * self.ui_zoom).round())
+    }
+
+    /// `component.capq-tile-caption-height` → `{primitive.size-14}` = 14px
+    #[inline]
+    pub fn capq_tile_caption_height(&self) -> LogicalPx {
+        LogicalPx((14.0 * self.ui_zoom).round())
+    }
+
+    /// `component.capq-tile-pad` → `{semantic.space-xs}` = 4px
+    #[inline]
+    pub fn capq_tile_pad(&self) -> LogicalPx {
+        self.spacing_xs
+    }
+
+    /// `component.capq-viewer-width` → `{primitive.size-440}` = 440px
+    #[inline]
+    pub fn capq_viewer_width(&self) -> LogicalPx {
+        LogicalPx((440.0 * self.ui_zoom).round())
+    }
+
     /// `component.capture-band-height` → `{semantic.toolbar-height}` = 32px
     #[inline]
     pub fn capture_band_height(&self) -> LogicalPx {

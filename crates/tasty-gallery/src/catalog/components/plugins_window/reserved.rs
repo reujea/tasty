@@ -6,10 +6,10 @@ use tasty_type_appearance::theme::Theme;
 use tasty_type_geometry::length::LogicalPx;
 use tasty_ui_widgets::tokens::PLUGIN_LIST_ROW_HEIGHT;
 use tasty_ui_widgets::{
-    NotificationLabels, NotificationRow, NotificationTone, PluginAttentionBarAction,
-    PluginAttentionBarView, PluginIdentityView, PluginMetaView, PluginUninstallConfirmView,
-    notification_item_expanded, paint_plugin_attention_row, plugin_attention_bar,
-    plugin_detail_desc_hidden, plugin_detail_identity, plugin_folder_path,
+    NotificationJump, NotificationLabels, NotificationRow, NotificationTone,
+    PluginAttentionBarAction, PluginAttentionBarView, PluginIdentityView, PluginMetaView,
+    PluginUninstallConfirmView, notification_item_expanded, paint_plugin_attention_row,
+    plugin_attention_bar, plugin_detail_desc_hidden, plugin_detail_identity, plugin_folder_path,
     plugin_reserved_id_banner, plugin_uninstall_confirm_bar, plugin_uninstall_confirm_bar_height,
 };
 
@@ -225,15 +225,16 @@ fn action_bar(ui: &mut egui::Ui, theme: &Theme, entry: &Entry, lang: &str, bar: 
 /// 디자인 `ReservedNotice` — 경고 수준 알림 한 건.
 fn notice(ui: &mut egui::Ui, theme: &Theme, lang: &str, id: &str) {
     let title = fill(lang, "plugin_notice.reserved_id_title", id);
+    let plugin = fill(lang, "notification_panel.source_plugin", id);
     let row = NotificationRow {
         id: 1,
         tone: NotificationTone::Warning,
         unread: true,
         title: &title,
         body: copy(lang, "plugin_notice.reserved_id_body"),
-        source: "",
-        can_jump: false,
-        source_closed: false,
+        source: &plugin,
+        source_tail: Some(id),
+        jump: NotificationJump::Hidden,
         time: "now",
     };
     let t = crate::i18n::t;

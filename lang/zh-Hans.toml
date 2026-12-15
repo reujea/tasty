@@ -995,7 +995,7 @@ pty_exited_removed_body = "PTY {} 已退出。其退出结果保留了 5 分钟�
 
 [notification_panel]
 source_plugin = "插件 {}"
-source_host = "主机"
+source_host = "Tasty"
 source_none = "无来源"
 errors = "错误"
 warnings = "警告"

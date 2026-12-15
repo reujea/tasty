@@ -3,16 +3,66 @@ use crate::{Button, ButtonVariant, ControlSize, IconButton};
 
 pub(super) struct ItemPlan {
     title: std::sync::Arc<egui::Galley>,
+    source: std::sync::Arc<egui::Galley>,
+    footer_height: f32,
     body: std::sync::Arc<egui::Galley>,
     pub height: LogicalPx,
     cut: bool,
     content_width: LogicalPx,
 }
 
+fn jump_button<'a>(labels: &NotificationLabels<'a>) -> Button<'a> {
+    Button::new(labels.jump)
+        .size(ControlSize::Sm)
+        .variant(ButtonVariant::Ghost)
+}
+
+fn source_line(
+    ui: &egui::Ui,
+    th: &Theme,
+    row: &NotificationRow<'_>,
+    width: f32,
+    expanded: bool,
+) -> std::sync::Arc<egui::Galley> {
+    let font = egui::FontId::monospace(th.font_size_micro.value());
+    let ink = th.notification_item_meta_fg().into();
+    let layout = |text: String| {
+        let mut job = egui::text::LayoutJob::simple(text, font.clone(), ink, width);
+        job.wrap.break_anywhere = true;
+        if !expanded {
+            job.wrap.max_rows = 1;
+        }
+        ui.painter().layout_job(job)
+    };
+    let full = layout(row.source.into());
+    let Some(id) = row
+        .source_tail
+        .filter(|id| !id.is_empty() && full.elided && !expanded)
+    else {
+        return full;
+    };
+    let Some((prefix, suffix)) = row.source.rsplit_once(id) else {
+        return full;
+    };
+    let mut best = layout(format!("{prefix}…{suffix}"));
+    let starts: Vec<_> = id.char_indices().map(|(i, _)| i).collect();
+    let _first_fit = starts.partition_point(|i| {
+        let candidate = layout(format!("{prefix}…{}{suffix}", &id[*i..]));
+        if candidate.elided {
+            true
+        } else {
+            best = candidate;
+            false
+        }
+    });
+    best
+}
+
 pub(super) fn plan(
     ui: &egui::Ui,
     th: &Theme,
     row: &NotificationRow<'_>,
+    labels: &NotificationLabels<'_>,
     width: LogicalPx,
     expanded: bool,
     wide: bool,
@@ -83,6 +133,28 @@ pub(super) fn plan(
     } else {
         0.0
     };
+    let gap = th.spacing_xs.value();
+    let mut source_width = content_width.value();
+    if row.unread || row.jump != NotificationJump::Hidden {
+        source_width -= jump_button(labels).desired_width(ui, th).value() + gap;
+    }
+    if row.unread {
+        source_width -= ControlSize::Sm.height(th) + gap;
+    }
+    if row.jump == NotificationJump::Closed {
+        source_width -= ui
+            .painter()
+            .layout_no_wrap(
+                labels.closed.into(),
+                egui::FontId::monospace(th.font_size_micro.value()),
+                th.notification_item_closed_fg().into(),
+            )
+            .size()
+            .x
+            + gap;
+    }
+    let source = source_line(ui, th, row, source_width.max(0.0), expanded);
+    let footer_height = th.button_height_sm().value().max(source.size().y);
     let height = LogicalPx(
         th.notification_item_pad_y().value() * 2.0
             + title
@@ -92,10 +164,12 @@ pub(super) fn plan(
             + body_h
             + more_h
             + th.notification_item_line_gap().value()
-            + th.button_height_sm().value()
+            + footer_height
             + th.border_width.value(),
     );
     ItemPlan {
+        source,
+        footer_height,
         title,
         body,
         height,
@@ -238,24 +312,31 @@ pub(super) fn draw(
     {
         action = Some(NotificationAction::Toggle(row.id));
     }
-    child.allocate_ui_with_layout(
-        egui::vec2(plan.content_width.value(), th.button_height_sm().value()),
+    let footer = child.allocate_ui_with_layout(
+        egui::vec2(plan.content_width.value(), plan.footer_height),
         egui::Layout::right_to_left(egui::Align::Center),
         |ui| {
-            if row.can_jump
-                && Button::new(labels.jump)
-                    .size(ControlSize::Sm)
-                    .variant(ButtonVariant::Ghost)
-                    .enabled(!row.source_closed)
+            ui.spacing_mut().item_spacing.x = th.spacing_xs.value();
+            let jump = jump_button(labels);
+            let closed = row.jump == NotificationJump::Closed;
+            if row.jump != NotificationJump::Hidden {
+                if jump
+                    .enabled(!closed)
                     .show(ui, th)
-                    .on_hover_text(if row.source_closed {
+                    .on_hover_text(if closed {
                         labels.source_closed
                     } else {
                         row.source
                     })
                     .clicked()
-            {
-                action = Some(NotificationAction::Jump(row.id));
+                {
+                    action = Some(NotificationAction::Jump(row.id));
+                }
+            } else if row.unread {
+                ui.allocate_space(egui::vec2(
+                    jump.desired_width(ui, th).value(),
+                    th.button_height_sm().value(),
+                ));
             }
             if row.unread
                 && IconButton::new()
@@ -271,71 +352,21 @@ pub(super) fn draw(
                 action = Some(NotificationAction::Read(row.id));
             }
             ui.allocate_ui_with_layout(
-                egui::vec2(ui.available_width(), th.button_height_sm().value()),
+                egui::vec2(ui.available_width(), plan.footer_height),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
-                    let closed_width = if row.source_closed {
-                        ui.painter()
-                            .layout_no_wrap(
-                                labels.closed.into(),
-                                egui::FontId::proportional(th.font_size_micro.value()),
-                                th.notification_item_closed_fg().into(),
-                            )
-                            .size()
-                            .x
-                            + th.spacing_xs.value()
-                    } else {
-                        0.0
-                    };
-                    let natural_width = ui
-                        .painter()
-                        .layout_no_wrap(
-                            row.source.into(),
-                            egui::FontId::monospace(th.font_size_micro.value()),
-                            th.notification_item_meta_fg().into(),
-                        )
-                        .size()
-                        .x;
-                    let (source_rect, response) = ui.allocate_exact_size(
-                        egui::vec2(
-                            (ui.available_width() - closed_width)
-                                .max(0.0)
-                                .min(natural_width),
-                            th.button_height_sm().value(),
-                        ),
-                        egui::Sense::hover(),
-                    );
-                    let source = ui.painter().layout_job(egui::text::LayoutJob {
-                        text: row.source.into(),
-                        sections: vec![egui::text::LayoutSection {
-                            leading_space: 0.0,
-                            byte_range: 0..row.source.len(),
-                            format: egui::TextFormat {
-                                font_id: egui::FontId::monospace(th.font_size_micro.value()),
-                                color: th.notification_item_meta_fg().into(),
-                                ..Default::default()
-                            },
-                        }],
-                        wrap: egui::text::TextWrapping {
-                            max_width: source_rect.width(),
-                            max_rows: 1,
-                            break_anywhere: true,
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    });
+                    let (rect, response) =
+                        ui.allocate_exact_size(plan.source.size(), egui::Sense::hover());
                     ui.painter().galley(
-                        egui::pos2(
-                            source_rect.left(),
-                            source_rect.center().y - source.size().y * 0.5,
-                        ),
-                        source,
+                        rect.min,
+                        plan.source.clone(),
                         th.notification_item_meta_fg().into(),
                     );
                     response.on_hover_text(row.source);
-                    if row.source_closed {
+                    if closed {
                         ui.label(
                             egui::RichText::new(labels.closed)
+                                .monospace()
                                 .size(th.font_size_micro.value())
                                 .color(th.notification_item_closed_fg()),
                         );
@@ -352,11 +383,14 @@ pub(super) fn draw(
             th.notification_item_separator().to_egui_premultiplied(),
         ),
     );
-    let response = response.on_hover_text(format!(
-        "{}: {}",
-        labels.levels[row.tone.index()],
-        row.title
-    ));
+    // The source and disabled Jump have their own explanations.
+    if !ui.rect_contains_pointer(footer.response.rect) {
+        response.clone().on_hover_text(format!(
+            "{}: {}",
+            labels.levels[row.tone.index()],
+            row.title
+        ));
+    }
     action.or_else(|| {
         response
             .clicked()

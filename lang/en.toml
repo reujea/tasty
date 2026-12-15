@@ -1000,7 +1000,7 @@ pty_exited_removed_body = "PTY {} had already exited. Its exit result was kept f
 
 [notification_panel]
 source_plugin = "Plugin {}"
-source_host = "Host"
+source_host = "Tasty"
 source_none = "No source"
 errors = "Errors"
 warnings = "Warnings"

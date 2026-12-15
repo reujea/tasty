@@ -74,6 +74,14 @@ pub struct NotificationLabels<'a> {
     pub less: &'a str,
 }
 
+/// The action column is reserved for unread rows even when there is no destination.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotificationJump {
+    Hidden,
+    Available,
+    Closed,
+}
+
 pub struct NotificationRow<'a> {
     pub id: u64,
     pub tone: NotificationTone,
@@ -81,8 +89,9 @@ pub struct NotificationRow<'a> {
     pub title: &'a str,
     pub body: &'a str,
     pub source: &'a str,
-    pub can_jump: bool,
-    pub source_closed: bool,
+    /// Only this part of the source can lose its leading characters.
+    pub source_tail: Option<&'a str>,
+    pub jump: NotificationJump,
     pub time: &'a str,
 }
 
@@ -94,7 +103,7 @@ pub fn notification_item_expanded(
     labels: &NotificationLabels<'_>,
 ) -> Option<NotificationAction> {
     let width = LogicalPx(ui.available_width());
-    let plan = item::plan(ui, th, row, width, true, false);
+    let plan = item::plan(ui, th, row, labels, width, true, false);
     item::draw(ui, th, row, labels, &plan, true)
 }
 
