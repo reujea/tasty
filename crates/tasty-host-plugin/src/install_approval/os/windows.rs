@@ -42,24 +42,27 @@ pub(super) fn authorize() -> AuthResult {
     info.lpFile = file.as_ptr();
     info.lpParameters = params.as_ptr();
     // SAFETY: the struct is initialized and the call completes before its strings are dropped.
-    let result = unsafe {
-        if ShellExecuteExW(&mut info) == 0 {
-            match GetLastError() {
-                ERROR_CANCELLED => AuthResult::Cancelled,
-                code => AuthResult::Unavailable(format!("runas: {code}")),
-            }
-        } else if info.hProcess.is_null() {
-            AuthResult::Failed("missing UAC process handle".into())
+    let result = if unsafe { ShellExecuteExW(&mut info) } == 0 {
+        // SAFETY: read this thread's error immediately after the failed call.
+        match unsafe { GetLastError() } {
+            ERROR_CANCELLED => AuthResult::Cancelled,
+            code => AuthResult::Unavailable(format!("runas: {code}")),
+        }
+    } else if info.hProcess.is_null() {
+        AuthResult::Failed("missing UAC process handle".into())
+    } else {
+        let mut exit = 0;
+        // SAFETY: the shell returned a non-null process handle owned by this call.
+        let waited = unsafe { WaitForSingleObject(info.hProcess, INFINITE) };
+        // SAFETY: the handle is still open and exit is writable.
+        let finished =
+            waited == WAIT_OBJECT_0 && unsafe { GetExitCodeProcess(info.hProcess, &mut exit) } != 0;
+        // SAFETY: release the handle once after the last query.
+        unsafe { CloseHandle(info.hProcess) };
+        if finished && exit == u32::from(SUCCESS) {
+            AuthResult::Approved
         } else {
-            let mut exit = 0;
-            let finished = WaitForSingleObject(info.hProcess, INFINITE) == WAIT_OBJECT_0
-                && GetExitCodeProcess(info.hProcess, &mut exit) != 0;
-            CloseHandle(info.hProcess);
-            if finished && exit == u32::from(SUCCESS) {
-                AuthResult::Approved
-            } else {
-                AuthResult::Failed("UAC probe did not complete successfully".into())
-            }
+            AuthResult::Failed("UAC probe did not complete successfully".into())
         }
     };
     // SAFETY: this thread completed CoInitializeEx successfully above.
