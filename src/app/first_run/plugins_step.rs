@@ -1,7 +1,7 @@
 //! 6단계 동봉 플러그인 설치의 상태 계약. 고른 묶음은 OS 인증 한 번으로 설치하고, 승인 전에는 설치하지
 //! 않는다. 인증 불일치 항목은 OS 인증 전에 빼고 사유를 남긴다. 고른 것이 없으면 인증을 요청하지 않는다.
 //! OS 인증과 묶음 설치는 [`BundleInstallPort`]가 맡는다. 인증은 UI 루프 밖 작업에서 돌고 결과는
-//! [`PluginsStep::on_auth_result`]로 받는다. 실제 포트 연결은 승인 설치 흐름이 들어온 뒤다.
+//! [`PluginsStep::on_auth_result`]로 받는다. 설치와 기록 저장은 bundle 모듈이 맡는다.
 //! 플러그인별 설정 초안과 그 선언 판정 결과도 이 단계가 든다. 판정은 [`SettingsDraftPort`]가 하고, 이
 //! 단계는 돌려받은 결과를 유지하기만 한다.
 
@@ -108,26 +108,29 @@ impl PluginsStep {
         &self.settings_drafts
     }
 
-    /// 플러그인 하나의 초안 값을 고치고 그 플러그인만 다시 판정한다. 판정 결과를 돌려준다.
-    pub(crate) fn edit_setting(
+    /// 기존 설정까지 포함한 현재 화면의 값으로 판정한다. 뒤로 가서 편집을 버리면
+    /// 이전 초안에만 있던 키가 다음 검토에 섞이지 않는다.
+    pub(crate) fn review_settings(
         &mut self,
         plugin_id: &str,
-        key: &str,
-        value: PluginSettingValue,
+        values: &DraftValues,
         port: &mut dyn SettingsDraftPort,
     ) -> &DraftVerdict {
-        let mut values = self
+        if self
             .settings_drafts
-            .remove(plugin_id)
-            .map(|draft| draft.values)
-            .unwrap_or_default();
-        values.insert(key.to_owned(), value);
-        let verdict = port.check(plugin_id, &values);
-        &self
-            .settings_drafts
-            .entry(plugin_id.to_owned())
-            .or_insert(SettingsDraft { values, verdict })
-            .verdict
+            .get(plugin_id)
+            .is_none_or(|draft| draft.values != *values)
+        {
+            let verdict = port.check(plugin_id, values);
+            self.settings_drafts.insert(
+                plugin_id.to_owned(),
+                SettingsDraft {
+                    values: values.clone(),
+                    verdict,
+                },
+            );
+        }
+        &self.settings_drafts[plugin_id].verdict
     }
 
     pub(crate) fn excluded(&self) -> &[(String, String)] {
@@ -438,15 +441,18 @@ mod tests {
         let mut port = FakeDeclarations::default();
         let negative =
             |key: &str| DraftVerdict::Invalid(vec![(key.to_owned(), "negative".to_owned())]);
-        let verdict = step
-            .edit_setting("a", "depth", PluginSettingValue::Integer(-1), &mut port)
-            .clone();
+        let depth = |n| DraftValues::from([("depth".into(), PluginSettingValue::Integer(n))]);
+        let verdict = step.review_settings("a", &depth(-1), &mut port).clone();
         assert_eq!(verdict, negative("depth"));
-        step.edit_setting("b", "width", PluginSettingValue::Integer(-2), &mut port);
+        step.review_settings(
+            "b",
+            &DraftValues::from([("width".into(), PluginSettingValue::Integer(-2))]),
+            &mut port,
+        );
         assert_eq!(step.settings_drafts()["a"].verdict, negative("depth"));
         assert_eq!(step.settings_drafts()["b"].verdict, negative("width"));
 
-        step.edit_setting("a", "depth", PluginSettingValue::Integer(3), &mut port);
+        step.review_settings("a", &depth(3), &mut port);
         assert_eq!(port.checks, ids(&["a", "b", "a"]));
         let a = &step.settings_drafts()["a"];
         assert_eq!(a.verdict, DraftVerdict::Valid);
@@ -454,5 +460,28 @@ mod tests {
         let b = &step.settings_drafts()["b"];
         assert_eq!(b.verdict, negative("width"));
         assert_eq!(b.values["width"], PluginSettingValue::Integer(-2));
+    }
+
+    #[test]
+    fn review_checks_unedited_values_and_drops_discarded_edits() {
+        let mut step = PluginsStep::new(packages(&["a"]), Vec::new());
+        let mut port = FakeDeclarations::default();
+        let mut values = DraftValues::from([
+            ("stored".into(), PluginSettingValue::Integer(-1)),
+            ("edited".into(), PluginSettingValue::Integer(3)),
+        ]);
+        for _ in 0..2 {
+            assert!(matches!(
+                step.review_settings("a", &values, &mut port),
+                DraftVerdict::Invalid(_)
+            ));
+        }
+        values.remove("stored");
+        assert_eq!(
+            step.review_settings("a", &values, &mut port),
+            &DraftVerdict::Valid
+        );
+        assert_eq!(port.checks, ids(&["a", "a"]));
+        assert_eq!(step.settings_drafts()["a"].values, values);
     }
 }

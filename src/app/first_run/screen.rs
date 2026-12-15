@@ -133,6 +133,19 @@ impl Screen {
         let ctx = ctx.clone();
         self.advance(None, std::sync::Arc::new(move || ctx.request_repaint()))
     }
+    fn review_valid(&self) -> bool {
+        let Some(index) = self.reviewing else {
+            return true;
+        };
+        self.bundle.as_ref().is_some_and(|bundle| {
+            bundle.pages.get(index).is_some_and(|(id, _)| {
+                bundle.step.settings_drafts().get(id).is_some_and(|draft| {
+                    matches!(draft.verdict, super::plugins_step::DraftVerdict::Valid)
+                })
+            })
+        })
+    }
+
     fn advance(
         &mut self,
         services: Option<&mut AppServices>,
@@ -188,6 +201,8 @@ impl Screen {
         if let Some(index) = self.reviewing {
             match action {
                 SetupAction::Back => self.reviewing = index.checked_sub(1),
+                // The same frame may edit a setting and activate Next.
+                SetupAction::Next if !self.review_valid() => {}
                 SetupAction::Next
                     if self
                         .bundle
@@ -224,6 +239,9 @@ impl Screen {
                 {
                     self.start_job(wake, self.bundle.is_some());
                     return None;
+                }
+                SetupStep::Plugins if self.bundle.as_ref().is_some_and(|b| !b.pages.is_empty()) => {
+                    self.reviewing = Some(0);
                 }
                 SetupStep::Done => {
                     let Some(services) = services else {

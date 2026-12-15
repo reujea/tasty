@@ -57,17 +57,7 @@ impl Screen {
             .reviewing
             .and_then(|i| self.bundle.as_ref()?.pages.get(i));
         let title = page.map(|(_, m)| t_fmt("setup.review_title", &m.name));
-        let review_valid = page.is_none_or(|(id, _)| {
-            self.bundle
-                .as_ref()
-                .and_then(|b| b.step.settings_drafts().get(id))
-                .is_none_or(|draft| {
-                    matches!(
-                        draft.verdict,
-                        super::super::plugins_step::DraftVerdict::Valid
-                    )
-                })
-        });
+        let review_valid = self.review_valid();
         let install = page.is_none()
             && step == SetupStep::Plugins
             && self
@@ -152,6 +142,9 @@ impl Screen {
                 SetupStep::Done => self.finish(ui),
             }
         });
+        if review_valid != self.review_valid() {
+            ui.ctx().request_repaint();
+        }
         if action != SetupAction::None {
             self.action = action;
         }
@@ -358,20 +351,17 @@ impl Screen {
                 self.error = Some(format!("{e:?}"));
             }
         }
-        if let Some(values) = preview.plugin_settings.get(id) {
-            for (key, value) in values {
-                if before.get(key) != Some(value) {
-                    bundle
-                        .step
-                        .edit_setting(id, key, value.clone(), &mut Rules(pages));
-                    if let Err(e) = self.wizard.edit(SetupEdit::PluginSetting {
-                        plugin_id: id.clone(),
-                        key: key.clone(),
-                        value: value.clone(),
-                    }) {
-                        self.error = Some(format!("{e:?}"));
-                    }
-                }
+        let values = preview.plugin_settings.entry(id.clone()).or_default();
+        bundle.step.review_settings(id, values, &mut Rules(pages));
+        for (key, value) in values.iter() {
+            if before.get(key) != Some(value)
+                && let Err(e) = self.wizard.edit(SetupEdit::PluginSetting {
+                    plugin_id: id.clone(),
+                    key: key.clone(),
+                    value: value.clone(),
+                })
+            {
+                self.error = Some(format!("{e:?}"));
             }
         }
     }
@@ -382,8 +372,7 @@ impl Screen {
         };
         if let Some(reason) = bundle.step.install_error() {
             ui.label(reason);
-        }
-        if let AuthState::Done(result) = bundle.step.auth() {
+        } else if let AuthState::Done(result) = bundle.step.auth() {
             match result {
                 AuthResult::Approved => {
                     ui.label(t("setup.plugins_installed_note"));
@@ -504,5 +493,93 @@ impl Screen {
         if skipped > 0 {
             ui.label(t("setup.install_later"));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::bundle::Bundle;
+    use super::*;
+    use crate::settings::{PluginSettingValue, Settings};
+
+    #[test]
+    fn returning_to_an_installed_page_checks_stored_settings_before_leaving() {
+        let home = tempfile::tempdir().unwrap();
+        let id = "org.example.review";
+        let mut bundle = Bundle::scan(home.path().to_owned(), None).unwrap();
+        let manifest = toml::from_str(
+            r#"
+manifest_version=1
+id="org.example.review"
+name="Review"
+version="1.0.0"
+api_version="1"
+[entry]
+type="process"
+command="viewer"
+[[contributes.settings_pages]]
+id="review"
+title_key="setup.review_sub"
+category="plugin"
+[[contributes.settings_pages.items]]
+id="sync"
+kind="toggle"
+label_key="setup.next"
+storage_key="enable_sync"
+default=false
+[[contributes.settings_pages.items]]
+id="online"
+kind="toggle"
+label_key="setup.back"
+storage_key="allow_online"
+default=false
+[[contributes.settings_pages.rules]]
+id="needs-online"
+message_key="setup.review_sub"
+when={item="sync",equals=true}
+require=[{item="online",equals=true}]
+"#,
+        )
+        .unwrap();
+        bundle.pages.push((id.into(), manifest));
+        let mut settings = Settings::default();
+        settings.set_plugin_setting(id, "enable_sync", PluginSettingValue::Bool(true));
+        let mut screen = Screen::new(WizardOrigin::Reopen, settings);
+        for _ in 0..5 {
+            screen.wizard.next();
+        }
+        screen.bundle = Some(bundle);
+        let ctx = egui::Context::default();
+        let advance = |s: &mut Screen, action| {
+            s.action = action;
+            assert!(s.advance_reopened(&ctx).is_none());
+        };
+        let draw = |s: &mut Screen| {
+            drop(ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| s.review(ui));
+            }));
+        };
+        advance(&mut screen, SetupAction::Next);
+        assert_eq!(screen.reviewing, Some(0));
+        draw(&mut screen);
+        assert!(!screen.review_valid());
+        advance(&mut screen, SetupAction::Next);
+        assert_eq!(screen.wizard.step(), SetupStep::Plugins);
+        advance(&mut screen, SetupAction::Back);
+        assert!(screen.reviewing.is_none());
+        advance(&mut screen, SetupAction::Next);
+        assert_eq!(screen.reviewing, Some(0));
+        screen
+            .wizard
+            .edit(SetupEdit::PluginSetting {
+                plugin_id: id.into(),
+                key: "allow_online".into(),
+                value: PluginSettingValue::Bool(true),
+            })
+            .unwrap();
+        draw(&mut screen);
+        assert!(screen.review_valid());
+        advance(&mut screen, SetupAction::Next);
+        assert_eq!(screen.wizard.step(), SetupStep::Done);
     }
 }

@@ -245,12 +245,16 @@ impl Approved {
         let path = location(home, self.id());
         fs::create_dir_all(path.parent().context("approval directory unavailable")?)?;
         let _guard = file_replace::lock(&path)?;
+        self.write_locked(&path, installed)
+    }
+
+    fn write_locked(&self, path: &Path, installed: &Path) -> Result<()> {
         ensure!(
             PackageFiles::capture(installed)? == self.record.files,
             "installed files differ from approved package"
         );
         file_replace::replace_with(
-            &path,
+            path,
             &serde_json::to_vec(&self.record)?,
             file_replace::Options {
                 new_mode: Some(0o600),
@@ -259,6 +263,52 @@ impl Approved {
         )?;
         Ok(())
     }
+}
+
+/// Publish the records of a fresh bundle while the caller holds the profile write lock.
+/// A missing install directory does not imply that its old record is missing too.
+pub fn persist_bundle(home: &Path, mut items: Vec<Approved>) -> Result<()> {
+    items.sort_by(|a, b| a.id().cmp(b.id()));
+    ensure!(
+        items.windows(2).all(|pair| pair[0].id() != pair[1].id()),
+        "duplicate bundle item"
+    );
+    let mut undo = Vec::new();
+    let result = (|| -> Result<()> {
+        for item in items {
+            let path = location(home, item.id());
+            fs::create_dir_all(path.parent().context("approval directory unavailable")?)?;
+            let guard = file_replace::lock(&path)?;
+            let old = match fs::read(&path) {
+                Ok(bytes) => Some(bytes),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e.into()),
+            };
+            item.write_locked(&path, &home.join("plugins").join(item.id()))?;
+            undo.push((path, old, guard));
+        }
+        Ok(())
+    })();
+    if let Err(mut error) = result {
+        for (path, old, _guard) in undo.into_iter().rev() {
+            let restored = match old {
+                Some(bytes) => file_replace::replace_with(
+                    &path,
+                    &bytes,
+                    file_replace::Options {
+                        new_mode: Some(0o600),
+                        sync: true,
+                    },
+                ),
+                None => file_replace::remove(&path),
+            };
+            if let Err(e) = restored {
+                error = anyhow::anyhow!("{error}; failed to restore {}: {e}", path.display());
+            }
+        }
+        return Err(error);
+    }
+    Ok(())
 }
 
 #[derive(Debug, PartialEq, Eq)]

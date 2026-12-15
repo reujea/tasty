@@ -156,22 +156,21 @@ fn commit(home: &Path, items: Vec<Approved>) -> Result<Vec<String>> {
     fs::create_dir_all(&root)?;
     let mut installed = Vec::new();
     let result = (|| -> Result<()> {
-        for item in items {
+        for item in &items {
             let id = item.id().to_owned();
             let dest = root.join(&id);
             item.verify_staged()?;
             fs::create_dir(&dest)?;
             installed.push(id);
             copy_dir_recursive(item.staged(), &dest)?;
-            item.persist(home, &dest)?;
         }
-        Ok(())
+        install_approval::record::persist_bundle(home, items)
     })();
-    if let Err(error) = result {
+    if let Err(mut error) = result {
         for id in &installed {
-            fs::remove_dir_all(root.join(id))
-                .with_context(|| format!("{error}; rollback failed for {id}"))?;
-            install_approval::record::forget(home, id)?;
+            if let Err(e) = fs::remove_dir_all(root.join(id)) {
+                error = anyhow::anyhow!("{error}; rollback failed for {id}: {e}");
+            }
         }
         return Err(error);
     }

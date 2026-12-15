@@ -129,3 +129,26 @@ fn corruption_is_isolated_and_a_mismatch_never_rewrites_history() {
         );
     }
 }
+
+#[test]
+fn a_later_bundle_failure_restores_old_records_and_removes_only_new_ones() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let mut batch = Vec::new();
+    for id in ["org.example.a", "org.example.b", "org.example.c"] {
+        let source = stage(home, id);
+        batch.extend(accept(review(&source)));
+        let dest = home.join("plugins").join(id);
+        fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        fs::rename(source, dest).unwrap();
+    }
+    let old = location(home, "org.example.a");
+    fs::create_dir_all(old.parent().unwrap()).unwrap();
+    fs::write(&old, b"unreadable old record").unwrap();
+    let blocked = location(home, "org.example.c");
+    fs::create_dir(&blocked).unwrap();
+    assert!(persist_bundle(home, batch).is_err());
+    assert_eq!(fs::read(old).unwrap(), b"unreadable old record");
+    assert!(!location(home, "org.example.b").exists());
+    assert!(blocked.is_dir());
+}
