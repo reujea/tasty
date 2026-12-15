@@ -70,6 +70,17 @@ pub(super) fn handle_overlay(
     }
     let ov = &state.webview_overlay;
     let rect = |r: egui::Rect| json!([r.min.x, r.min.y, r.width(), r.height()]);
+    // 배너는 페이지를 숨기지 않고 카드 영역만 잘라 낸다. 팝업의 모드 결정과 구별한다.
+    let cards = state.banners.shown_banners().filter_map(|banner| {
+        let card = state.banners.card_rect(&banner.scope, &banner.key())?;
+        Some(json!({
+            "kind": "banner",
+            "instance_id": banner.instance_id.0,
+            "rect": rect(card),
+            "scrim": null,
+            "clip_only": true,
+        }))
+    });
     JsonRpcResponse::success(
         id,
         json!({
@@ -83,7 +94,7 @@ pub(super) fn handle_overlay(
                 "kind": kind_name(t.kind),
                 "rect": rect(t.rect),
                 "scrim": t.scrim.map(rect),
-            })).collect::<Vec<_>>(),
+            })).chain(cards).collect::<Vec<_>>(),
             "pages": ov.pages.iter().map(|r| rect(*r)).collect::<Vec<_>>(),
             "planned_pages": ov.planned_pages.iter().map(|r| rect(*r)).collect::<Vec<_>>(),
             "painted": ov.painted.as_ref().map(|p| json!({
