@@ -4417,7 +4417,7 @@ about = "按 ID 在指定范围内显示横幅"
 help = "横幅 ID（例如 \"mouse-capture\"）"
 
 [cli.help._root.debug.banner.show.arg.scope]
-help = "目标范围令牌：view | workspace:<i> | pane:<id> | tab:<pane>:<i> | surface:<id>"
+help = "目标范围令牌：view | workspace:<id> | pane:<id> | tab:<id> | surface:<id>"
 
 [cli.help._root.debug.banner.close]
 about = "按 ID 关闭横幅（若横幅正在显示，则显示队首横幅）"
@@ -4785,23 +4785,20 @@ help = "要粘贴的文本。paste 需要非空值，copy 和 cut 不使用"
 [cli.help._root.debug.inject.egui-clipboard.arg.window_id]
 help = "目标窗口，主窗口或辅助窗口（设置、预设、插件）。省略则发送到获得焦点的主窗口"
 
-[cli.help._root.debug.plugin-banner]
-about = "绕过所属插件，强制打开或关闭插件提供的横幅。仅限调试构建——`debug banner` 则用于宿主内置横幅"
-
-[cli.help._root.debug.plugin-banner.open]
+[cli.help._root.debug.banner.open]
 about = "在 Surface 上强制打开插件提供的横幅，跳过实际插件调用方须经过的所有权检查"
 
-[cli.help._root.debug.plugin-banner.open.arg.banner_id]
+[cli.help._root.debug.banner.open.arg.banner_id]
 help = "所属插件声明的横幅 ID"
 
-[cli.help._root.debug.plugin-banner.open.arg.surface]
+[cli.help._root.debug.banner.open.arg.surface]
 help = "目标 Surface ID（默认为当前 Surface）"
 
-[cli.help._root.debug.plugin-banner.close]
+[cli.help._root.debug.banner.close-instance]
 about = "按 ID 关闭插件横幅实例"
 
-[cli.help._root.debug.plugin-banner.close.arg.instance_id]
-help = "`plugin-banner open` 返回的横幅实例 ID"
+[cli.help._root.debug.banner.close-instance.arg.instance_id]
+help = "`banner open` 返回的横幅实例 ID"
 
 [cli.help._root.debug.webview-history]
 about = "在 HTML Surface 上复现用户导航：打开地址，如同在地址栏中输入，或执行后退、前进、重新加载或停止。仅限调试构建——用于代替用户导航"

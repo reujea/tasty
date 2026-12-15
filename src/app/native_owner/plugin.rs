@@ -16,6 +16,7 @@ impl Domain {
             Some(Gated::Plugin { request, .. }) => {
                 !self.presentations.is_empty()
                     && (request.method == "popup.declare"
+                        || request.method == "banner.declare"
                         || (matches!(
                             request.method.as_str(),
                             "surface.meta.get" | "surface.meta.list"
@@ -73,6 +74,21 @@ impl Domain {
                 return;
             }
             gate::Step::Ready(Err(response)) => Handled::Now(response),
+            gate::Step::Ready(Ok(_))
+                if call.method == tasty_plugin_protocol::METHOD_BANNER_DECLARE =>
+            {
+                let result = self
+                    .plugins
+                    .as_mut()
+                    .ok_or_else(|| "plugin manager unavailable".to_string())
+                    .and_then(|mgr| {
+                        crate::app::dispatch::plugin_banner::declare_banner(mgr, &call)
+                    });
+                Handled::Now(match result {
+                    Ok(()) => JsonRpcResponse::success(id, serde_json::json!({})),
+                    Err(e) => JsonRpcResponse::error(id, -32602, format!("banner.declare: {e}")),
+                })
+            }
             gate::Step::Ready(Ok(_)) if call.method == METHOD_POPUP_DECLARE => {
                 match declare_popup(self.plugins.as_mut(), &call) {
                     Ok(()) => {

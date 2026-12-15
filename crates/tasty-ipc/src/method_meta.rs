@@ -753,6 +753,7 @@ pub const METHOD_TABLE: &[(&str, MethodMeta)] = {
         ("popup.show", plugin_only(Mutate, &[UiPopup])),
         // 플러그인 배너
         // 자기 배너를 소유 surface에 표시한다. App에서 소유권을 확인한다.
+        ("banner.declare", plugin_only(Mutate, &[UiBanner])),
         ("banner.open", plugin_only(Idempotent, &[UiBanner])),
         // 자기 배너 인스턴스를 명시적으로 닫는다.
         ("banner.close", plugin_only(Idempotent, &[UiBanner])),
@@ -937,12 +938,9 @@ pub const DEBUG_METHODS: &[(&str, MethodMeta)] = &[
         "debug.banner.set_countdown",
         local_only(MethodEffect::Idempotent),
     ),
+    ("debug.banner.open", local_only(MethodEffect::Idempotent)),
     (
-        "debug.plugin_banner.open",
-        local_only(MethodEffect::Idempotent),
-    ),
-    (
-        "debug.plugin_banner.close",
+        "debug.banner.close_instance",
         local_only(MethodEffect::Idempotent),
     ),
     // html 문서의 사용자 탐색(주소 입력·뒤로·앞으로·재로드·중지) 재현. release 미노출.

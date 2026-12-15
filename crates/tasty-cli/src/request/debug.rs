@@ -152,7 +152,6 @@ pub(super) fn debug_command_to_method_params(
             }),
         ),
         DebugCommands::Inject(sub) => inject_debug_command_to_method_params(sub),
-        DebugCommands::PluginBanner(sub) => plugin_banner_debug_command_to_method_params(sub),
         DebugCommands::WebviewHistory {
             surface,
             action,
@@ -300,6 +299,17 @@ pub(super) fn banner_debug_command_to_method_params(
 ) -> (&'static str, serde_json::Value) {
     use crate::BannerDebugCommands;
     match command {
+        BannerDebugCommands::Open { banner_id, surface } => (
+            "debug.banner.open",
+            serde_json::json!({
+                "banner_id": banner_id,
+                "surface_id": resolve_surface_id(*surface),
+            }),
+        ),
+        BannerDebugCommands::CloseInstance { instance_id } => (
+            "debug.banner.close_instance",
+            serde_json::json!({ "instance_id": instance_id }),
+        ),
         BannerDebugCommands::List => ("debug.banner.list", serde_json::json!({})),
         BannerDebugCommands::Show { banner_id, scope } => (
             "debug.banner.show",
@@ -616,26 +626,6 @@ fn pointer_params(
         "scroll_dx": scroll_dx,
         "scroll_dy": scroll_dy,
     })
-}
-
-#[cfg(debug_assertions)]
-pub(super) fn plugin_banner_debug_command_to_method_params(
-    command: &crate::PluginBannerDebugCommands,
-) -> (&'static str, serde_json::Value) {
-    use crate::PluginBannerDebugCommands;
-    match command {
-        PluginBannerDebugCommands::Open { banner_id, surface } => (
-            "debug.plugin_banner.open",
-            serde_json::json!({
-                "banner_id": banner_id,
-                "surface_id": resolve_surface_id(*surface),
-            }),
-        ),
-        PluginBannerDebugCommands::Close { instance_id } => (
-            "debug.plugin_banner.close",
-            serde_json::json!({ "instance_id": instance_id }),
-        ),
-    }
 }
 
 #[cfg(all(test, debug_assertions))]

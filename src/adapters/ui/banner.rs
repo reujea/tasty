@@ -48,9 +48,10 @@ pub enum BannerContentSource {
     PluginMesh {
         /// 소유 plugin id — set_context forward / mesh frame lookup 에 필요.
         plugin_id: String,
+        banner_id: String,
         /// host 발급 banner 인스턴스 식별자.
         instance_id: u64,
-        /// 매니페스트 size_hint.height 또는 기본값으로 정한 카드 높이. 너비는 소속 범위를 따른다.
+        /// 실행 중 선언한 size_hint.height 또는 기본값으로 정한 카드 높이. 너비는 소속 범위를 따른다.
         height: f32,
     },
     /// mirror 터미널 크기 동기화 실패. 다시 시도·닫기 버튼을 내용 안에 직접 둔다.
@@ -145,6 +146,7 @@ impl BannerState {
     pub fn plugin_mesh(
         scope: BannerScope,
         plugin_id: String,
+        banner_id: String,
         instance_id: u64,
         ttl_seconds: Option<u32>,
         height: f32,
@@ -157,6 +159,7 @@ impl BannerState {
             remaining_ms: ttl_ms.unwrap_or(0.0),
             content: BannerContentSource::PluginMesh {
                 plugin_id,
+                banner_id,
                 instance_id,
                 height,
             },
@@ -235,6 +238,8 @@ impl ScopeLane {
 
 #[derive(Default)]
 pub struct BannerManager {
+    #[cfg(debug_assertions)]
+    pub(crate) owner_window: Option<u64>,
     scopes: HashMap<BannerScope, ScopeLane>,
     /// 마지막 `draw` 시각 — TTL 의 실시간 dt 계산용. 테스트는 `advance` 직접 호출.
     last_tick: Option<Instant>,
@@ -326,6 +331,14 @@ impl BannerManager {
             return self.close_shown(&scope).is_some();
         }
         false
+    }
+
+    pub(crate) fn retain_scopes(&mut self, live: impl Fn(&BannerScope) -> bool) -> bool {
+        let before = self.scopes.len();
+        self.scopes.retain(|s, _| live(s));
+        self.card_rects
+            .retain(|(s, _), _| self.scopes.contains_key(s));
+        self.scopes.len() != before
     }
 
     pub fn plugin_instances(&self) -> impl Iterator<Item = u64> + '_ {
@@ -486,6 +499,18 @@ impl BannerManager {
         self.card_rects.values().copied()
     }
 
+    /// A higher scope intercepts pointer input where its painted card overlaps.
+    pub(crate) fn plugin_covered_at(&self, instance: u64, point: egui::Pos2) -> bool {
+        let Some(priority) = self.card_rects.keys().find_map(|(scope, key)| {
+            (*key == BannerKey::Plugin(instance)).then_some(scope.priority())
+        }) else {
+            return false;
+        };
+        self.card_rects
+            .iter()
+            .any(|((scope, _), rect)| scope.priority() > priority && rect.contains(point))
+    }
+
     /// 시험용: 배너 카드를 그 자리에 그린 것으로 둔다.
     #[cfg(test)]
     pub(crate) fn place_card_for_test(&mut self, rect: egui::Rect) {
@@ -576,6 +601,7 @@ impl BannerManager {
                     plugin_id,
                     instance_id,
                     height,
+                    ..
                 } => Some((plugin_id.clone(), *instance_id, *height)),
                 BannerContentSource::Host | BannerContentSource::AttachSizeSync { .. } => None,
             };
@@ -646,13 +672,25 @@ impl BannerManager {
                     let mut mesh_content_rect: Option<egui::Rect> = None;
                     let mut child = ui_at(area_ui, slot.zone);
                     let card_rect = banner_shell(&mut child, theme, opacity, |ui| {
-                        if let Some((_, _, height)) = &slot.mesh {
+                        if let Some((_, instance, height)) = &slot.mesh {
                             // 우측 제어 버튼 영역을 빼고 플러그인 mesh의 합성 영역을 확보한다.
                             let aff = theme.item_height_interactive.value();
                             let w = (ui.available_width() - aff).max(1.0);
                             let (rect, _) = ui
                                 .allocate_exact_size(egui::vec2(w, *height), egui::Sense::hover());
                             mesh_content_rect = Some(rect);
+                            ui.painter().add(egui::Shape::Callback(egui::PaintCallback {
+                                rect,
+                                callback: std::sync::Arc::new(
+                                    crate::plugin_bridge::banner_render::BannerMeshPaint {
+                                        instance: *instance,
+                                        region: crate::plugin_bridge::mesh_region_of(
+                                            rect,
+                                            ctx.pixels_per_point(),
+                                        ),
+                                    },
+                                ),
+                            }));
                         } else if let Some((anchor, names, retrying)) = &slot.size_sync {
                             let names: Vec<&str> = names.iter().map(String::as_str).collect();
                             let clicks = attach_size_sync_banner_content(
@@ -815,8 +853,8 @@ impl BannerManager {
         let margin = theme.spacing_sm.value();
         let base = match scope {
             BannerScope::View => view_placeholder?,
-            BannerScope::Workspace(ws_idx) => {
-                if *ws_idx != draw_ctx.active_workspace {
+            BannerScope::Workspace(id) => {
+                if *id != draw_ctx.active_workspace_id {
                     return None;
                 }
                 // 워크스페이스 콘텐츠 = 보이는 pane 전체. 사이드바·제목 표시줄을 덮지 않고 탭 바 아래에 둔다.
@@ -841,23 +879,16 @@ impl BannerManager {
                     rect.max,
                 )
             }
-            BannerScope::Tab(pane_id, tab_idx) => {
-                let active = draw_ctx
-                    .active_tabs
+            BannerScope::Tab(tab_id) => {
+                let (pane_id, _) = draw_ctx
+                    .active_tab_ids
                     .iter()
-                    .any(|(pid, idx)| pid == pane_id && idx == tab_idx);
-                if !active {
-                    return None;
-                }
-                let rect = draw_ctx
-                    .pane_rects
+                    .find(|(_, id)| id == tab_id)?;
+                draw_ctx
+                    .tab_content_rects
                     .iter()
-                    .find(|(id, _)| id == pane_id)
-                    .map(|(_, r)| *r)?;
-                egui::Rect::from_min_max(
-                    egui::pos2(rect.left(), rect.top() + theme.tab_bar_height.value()),
-                    rect.max,
-                )
+                    .find(|(id, _)| id == pane_id)?
+                    .1
             }
             BannerScope::Surface(surface_id) => draw_ctx
                 .surface_rects
@@ -1285,7 +1316,14 @@ mod tests {
     }
 
     fn plugin_mesh(instance_id: u64, scope: BannerScope, ttl: Option<u32>) -> BannerState {
-        BannerState::plugin_mesh(scope, "com.example.p".to_string(), instance_id, ttl, 64.0)
+        BannerState::plugin_mesh(
+            scope,
+            "com.example.p".to_string(),
+            "notice".into(),
+            instance_id,
+            ttl,
+            64.0,
+        )
     }
 
     #[test]
@@ -1298,6 +1336,21 @@ mod tests {
             a.key(),
             BannerState::persistent("x", BannerScope::Surface(9)).key()
         );
+    }
+
+    #[test]
+    fn higher_scope_only_intercepts_the_overlapping_part_of_a_plugin_card() {
+        let mut mgr = BannerManager::new();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 50.0));
+        mgr.card_rects
+            .insert((BannerScope::Tab(10), BannerKey::Plugin(1)), rect);
+        mgr.card_rects.insert(
+            (BannerScope::Workspace(2), BannerKey::Plugin(2)),
+            rect.translate(egui::vec2(50.0, 0.0)),
+        );
+        assert!(mgr.plugin_covered_at(1, egui::pos2(65.0, 20.0)));
+        assert!(!mgr.plugin_covered_at(1, egui::pos2(25.0, 20.0)));
+        assert!(!mgr.plugin_covered_at(2, egui::pos2(65.0, 20.0)));
     }
 
     #[test]
@@ -1375,7 +1428,6 @@ mod tests {
             active_workspace_id: 0,
             pane_rects: Vec::new(),
             surface_rects: vec![(42, surface)],
-            active_tabs: Vec::new(),
             active_tab_ids: Vec::new(),
             workspace_rect: None,
             surface_owners: Vec::new(),

@@ -29,7 +29,6 @@ fn layout() -> LayoutContext {
             (2, rect(600.0, 0.0, 120.0, 80.0)),
             (3, rect(600.0, 100.0, 600.0, 600.0)),
         ],
-        active_tabs: vec![],
         active_tab_ids: vec![],
         workspace_rect: None,
         surface_owners: Vec::new(),

@@ -39,8 +39,8 @@ pub use completion_strategy::CompletionStrategyCommands;
 pub use debug::{
     BannerDebugCommands, DebugCommands, EventBusCommands, ExtensionDebugCommands,
     FullscreenDebugCommands, HostPopupDebugCommands, InjectDebugCommands, LuaDebugCommands,
-    ModalDebugCommands, ModifierHintDebugCommands, PluginBannerDebugCommands, PopupDebugCommands,
-    RemoteDownloadDebugCommands, SettingsDebugCommands, ToolDebugCommands,
+    ModalDebugCommands, ModifierHintDebugCommands, PopupDebugCommands, RemoteDownloadDebugCommands,
+    SettingsDebugCommands, ToolDebugCommands,
 };
 pub use events::EventsCommands;
 pub use file_handler::FileHandlerCommands;

@@ -542,9 +542,6 @@ pub struct Contributes {
     /// 플러그인이 선언하는 별도 창 정의.
     #[serde(default)]
     pub window: Vec<WindowContribute>,
-    /// 플러그인은 배너 내용만 그린다. 배치·쌓기·닫기는 호스트가 맡으며 IPC로 연다.
-    #[serde(default)]
-    pub banner: Vec<BannerContribute>,
     /// 새 감지기 또는 기존 감지기에 추가할 규칙과 메타데이터.
     /// 호스트 타입에 의존하지 않도록 JSON으로 보관하고 설치 때 구체 형식을 검사한다.
     #[serde(default)]
@@ -923,65 +920,6 @@ pub enum PopupAnchor {
     ScreenCenter,
     ActiveSurfaceCenter,
     Cursor,
-}
-
-/// 배너 선언. 플러그인은 내용만 그리고 배치·쌓기·닫기는 호스트가 맡는다.
-///
-/// - id: 플러그인 안에서 고유하며 전역에서는 플러그인 ID를 붙인다.
-/// - trigger: IPC 호출로 연다.
-/// - scope: 플러그인 소유 surface만 허용한다.
-/// - ttl_seconds: 있으면 시간이 지난 뒤 닫고, 없으면 사용자가 닫을 때까지 유지한다.
-///   호스트는 두 경우 모두 닫기 버튼을 표시한다.
-/// - size_hint: LogicalPx 높이 힌트. 너비는 대상 영역에 맞춘다.
-#[derive(Debug, Clone, Deserialize)]
-pub struct BannerContribute {
-    pub id: String,
-    pub trigger: BannerTrigger,
-    #[serde(default = "default_banner_scope")]
-    pub scope: BannerScopeDecl,
-    #[serde(default)]
-    pub ttl_seconds: Option<u32>,
-    #[serde(default)]
-    pub size_hint: Option<BannerSizeHint>,
-    /// 배너는 egui-mesh로 그린다.
-    #[serde(default)]
-    pub rendering: BannerRendering,
-}
-
-/// 배너 렌더링 방식. egui-mesh만 지원한다.
-#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum BannerRendering {
-    /// 플러그인의 egui mesh를 호스트가 합성한다. 열 때 플러그인의 API 버전을 검사한다.
-    #[default]
-    #[serde(rename = "egui-mesh")]
-    EguiMesh,
-}
-
-/// 배너는 banner.open IPC로 연다.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum BannerTrigger {
-    /// plugin 이 host IPC `banner.open` 을 호출해 명시적으로 연다.
-    Ipc,
-}
-
-/// 플러그인 배너는 자기 surface에만 놓을 수 있다. 다른 범위는 호스트 전용이다.
-#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum BannerScopeDecl {
-    #[default]
-    Surface,
-}
-
-/// banner 높이 힌트(LogicalPx). 너비는 스코프 폭 도킹이라 높이만 둔다.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-pub struct BannerSizeHint {
-    pub height: u32,
-}
-
-fn default_banner_scope() -> BannerScopeDecl {
-    BannerScopeDecl::Surface
 }
 
 /// 사이드바 도구 메뉴 항목. plugin이 자기 동작을 사용자 진입점으로 노출하는 방식.

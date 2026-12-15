@@ -15,11 +15,11 @@ pub enum BannerScope {
     /// 위치에 유지된다. Modal(Settings/Quit/Plugins) 도 View 의 한 형태라 이 스코프.
     View,
     /// 지정된 워크스페이스가 활성일 때만 표시 (콘텐츠 영역 폭 100%).
-    Workspace(usize),
+    Workspace(u32),
     /// 지정된 pane 이 보일 때만 표시 (pane 영역 폭 100%, 탭바 바로 아래).
     Pane(u32),
-    /// 지정된 pane 의 지정된 tab 이 활성일 때만 표시 (pane 영역 폭 100%).
-    Tab(u32, usize),
+    /// 지정된 ID의 tab 이 활성일 때만 표시 (pane 영역 폭 100%).
+    Tab(u32),
     /// 지정된 surface 가 보일 때만 표시 (surface 영역 폭 100%).
     Surface(u32),
 }
@@ -31,38 +31,37 @@ impl BannerScope {
             BannerScope::View => 4,
             BannerScope::Workspace(_) => 3,
             BannerScope::Pane(_) => 2,
-            BannerScope::Tab(_, _) => 1,
+            BannerScope::Tab(_) => 1,
             BannerScope::Surface(_) => 0,
         }
     }
 
     /// IPC/CLI 직렬화용 토큰. 사람이 입력·로깅하기 쉬운 콜론 구분 형식.
     ///
-    /// `view` / `workspace:<i>` / `pane:<id>` / `tab:<pane>:<i>` / `surface:<id>`.
+    /// `view` / `workspace:<id>` / `pane:<id>` / `tab:<id>` / `surface:<id>`.
     /// [`Self::from_token`] 의 역연산. (GUI 비의존이라 model 에 둔다.)
     pub fn to_token(&self) -> String {
         match self {
             BannerScope::View => "view".to_string(),
             BannerScope::Workspace(i) => format!("workspace:{i}"),
             BannerScope::Pane(id) => format!("pane:{id}"),
-            BannerScope::Tab(pane, i) => format!("tab:{pane}:{i}"),
+            BannerScope::Tab(id) => format!("tab:{id}"),
             BannerScope::Surface(id) => format!("surface:{id}"),
         }
     }
 
     /// [`Self::to_token`] 토큰을 파싱한다. 형식 불일치/숫자 파싱 실패 시 `None`.
     pub fn from_token(token: &str) -> Option<Self> {
-        let mut parts = token.split(':');
-        match parts.next()? {
-            "view" => Some(BannerScope::View),
-            "workspace" => Some(BannerScope::Workspace(parts.next()?.parse().ok()?)),
-            "pane" => Some(BannerScope::Pane(parts.next()?.parse().ok()?)),
-            "tab" => {
-                let pane = parts.next()?.parse().ok()?;
-                let idx = parts.next()?.parse().ok()?;
-                Some(BannerScope::Tab(pane, idx))
-            }
-            "surface" => Some(BannerScope::Surface(parts.next()?.parse().ok()?)),
+        if token == "view" {
+            return Some(Self::View);
+        }
+        let (kind, id) = token.split_once(':')?;
+        let id = id.parse().ok()?;
+        match kind {
+            "workspace" => Some(Self::Workspace(id)),
+            "pane" => Some(Self::Pane(id)),
+            "tab" => Some(Self::Tab(id)),
+            "surface" => Some(Self::Surface(id)),
             _ => None,
         }
     }
@@ -76,15 +75,15 @@ mod tests {
     fn priority_orders_view_above_surface() {
         assert!(BannerScope::View.priority() > BannerScope::Workspace(0).priority());
         assert!(BannerScope::Workspace(0).priority() > BannerScope::Pane(1).priority());
-        assert!(BannerScope::Pane(1).priority() > BannerScope::Tab(1, 0).priority());
-        assert!(BannerScope::Tab(1, 0).priority() > BannerScope::Surface(2).priority());
+        assert!(BannerScope::Pane(1).priority() > BannerScope::Tab(1).priority());
+        assert!(BannerScope::Tab(1).priority() > BannerScope::Surface(2).priority());
     }
 
     #[test]
     fn scope_equality_distinguishes_targets() {
         assert_eq!(BannerScope::Pane(1), BannerScope::Pane(1));
         assert_ne!(BannerScope::Pane(1), BannerScope::Pane(2));
-        assert_ne!(BannerScope::Tab(1, 0), BannerScope::Tab(1, 1));
+        assert_ne!(BannerScope::Tab(1), BannerScope::Tab(2));
     }
 
     #[test]
@@ -93,7 +92,7 @@ mod tests {
             BannerScope::View,
             BannerScope::Workspace(2),
             BannerScope::Pane(7),
-            BannerScope::Tab(7, 3),
+            BannerScope::Tab(7),
             BannerScope::Surface(42),
         ];
         for scope in cases {
@@ -111,6 +110,6 @@ mod tests {
         assert_eq!(BannerScope::from_token("nope"), None);
         assert_eq!(BannerScope::from_token("workspace"), None);
         assert_eq!(BannerScope::from_token("pane:abc"), None);
-        assert_eq!(BannerScope::from_token("tab:1"), None);
+        assert_eq!(BannerScope::from_token("tab:1:2"), None);
     }
 }

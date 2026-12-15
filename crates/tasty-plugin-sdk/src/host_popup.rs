@@ -10,6 +10,42 @@ use super::HostHandle;
 use crate::error::PluginError;
 
 impl HostHandle {
+    /// Register a process-local mesh banner, normally in on_start.
+    pub fn declare_banner(
+        &self,
+        banner_id: impl Into<String>,
+        decl: crate::BannerDecl,
+    ) -> Result<(), PluginError> {
+        let params = serde_json::to_value(tasty_plugin_protocol::BannerDeclareParams {
+            banner_id: banner_id.into(),
+            decl,
+        })?;
+        self.call(tasty_plugin_protocol::METHOD_BANNER_DECLARE, params)
+            .map(|_| ())
+    }
+
+    pub fn show_banner(
+        &self,
+        banner_id: impl Into<String>,
+        target: crate::BannerTarget,
+    ) -> Result<u64, PluginError> {
+        let params = serde_json::to_value(tasty_plugin_protocol::BannerShowParams {
+            banner_id: banner_id.into(),
+            target,
+        })?;
+        let result: PopupShowResult =
+            serde_json::from_value(self.call(tasty_plugin_protocol::METHOD_BANNER_OPEN, params)?)?;
+        Ok(result.instance_id)
+    }
+
+    pub fn close_banner(&self, instance_id: u64) -> Result<(), PluginError> {
+        self.call(
+            "banner.close",
+            serde_json::json!({"instance_id":instance_id}),
+        )
+        .map(|_| ())
+    }
+
     /// 팝업을 선언한다. 같은 id면 바꾸고, 이미 열린 인스턴스는 연 때의 선언을 유지한다.
     ///
     /// 선언은 프로세스가 끝나면 지워지므로 [`crate::Plugin::on_start`]에서 선언한다.
@@ -100,6 +136,44 @@ mod tests {
             HostHandle::new(Arc::new(Mutex::new(stream)), pending),
             seen_rx,
         )
+    }
+
+    #[test]
+    fn banner_calls_carry_the_decl_and_typed_target() {
+        let (handle, seen) = handle_answering(Ok(json!({})));
+        handle
+            .declare_banner(
+                "notice",
+                crate::BannerDecl {
+                    scope_kind: crate::BannerScopeKind::Tab,
+                    ttl_seconds: std::num::NonZeroU32::new(7),
+                    size_hint: None,
+                },
+            )
+            .unwrap();
+        let (method, params) = seen.recv().unwrap();
+        assert_eq!(method, "banner.declare");
+        assert_eq!(params["decl"]["ttl_seconds"], 7);
+        let (handle, seen) = handle_answering(Ok(json!({"instance_id":45})));
+        assert_eq!(
+            handle
+                .show_banner("notice", crate::BannerTarget::Tab(77))
+                .unwrap(),
+            45
+        );
+        assert_eq!(
+            seen.recv().unwrap(),
+            (
+                "banner.open".into(),
+                json!({"banner_id":"notice","target":{"kind":"tab","id":77}})
+            )
+        );
+        let (handle, seen) = handle_answering(Ok(json!({})));
+        handle.close_banner(45).unwrap();
+        assert_eq!(
+            seen.recv().unwrap(),
+            ("banner.close".into(), json!({"instance_id":45}))
+        );
     }
 
     #[test]

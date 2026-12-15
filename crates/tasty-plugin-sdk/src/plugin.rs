@@ -131,7 +131,8 @@ pub struct PopupClosedCtx {
 /// `banner.open` 콜백 컨텍스트(A3).
 #[derive(Debug, Clone)]
 pub struct BannerOpenCtx {
-    /// 매니페스트 `[[contributes.banner]]`의 `id` (plugin 내 로컬 id).
+    pub target: tasty_plugin_protocol::BannerTarget,
+    /// 실행 중 선언한 배너 ID.
     pub banner_id: String,
     /// 호스트가 발급한 banner 인스턴스 식별자.
     pub instance_id: u64,

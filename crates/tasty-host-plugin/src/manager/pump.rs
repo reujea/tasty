@@ -692,6 +692,7 @@ impl PluginManager {
             self.forget_copied_texts(dead);
             self.forget_edit_requests(dead);
             self.forget_popup_decls(dead);
+            self.forget_banners(dead);
             self.egui_mesh_frames.retain(|_, f| &f.plugin_id != dead);
             self.popup_mesh_frames.retain(|_, f| &f.plugin_id != dead);
             self.banner_mesh_frames.retain(|_, f| &f.plugin_id != dead);
@@ -895,7 +896,6 @@ impl PluginManager {
             self.popup_mesh_frames.retain(|_, f| f.plugin_id != id);
             self.banner_mesh_frames.retain(|_, f| f.plugin_id != id);
             self.forget_fresh_frames_without_a_frame();
-            self.banner_instances.retain(|_, inst| inst.plugin_id != id);
             if !retired
                 && let Some(pkg) = self.packages.iter().find(|p| p.manifest.id == id).cloned()
             {

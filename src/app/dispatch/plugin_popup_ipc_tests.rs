@@ -391,6 +391,94 @@ mod app_level {
     }
 
     #[test]
+    fn banner_declarations_bind_to_layout_ids_and_retire_once() {
+        use winit::platform::pump_events::EventLoopExtPumpEvents;
+        if crate::test_support::rerun_alone(
+            module_path!(),
+            "banner_declarations_bind_to_layout_ids_and_retire_once",
+        ) {
+            return;
+        }
+        let _home = crate::test_support::IsolatedHome::new();
+        let mut events = crate::x11_test_loop::x11_event_loop();
+        let mut app = app(&events);
+        let stub = app
+            .plugin_manager
+            .as_mut()
+            .unwrap()
+            .attach_caller_stub_for_test(PLUGIN);
+        let mut ran = false;
+        #[allow(deprecated)]
+        events.pump_events(Some(std::time::Duration::ZERO), |event, active| {
+            if ran || !matches!(event, winit::event::Event::Resumed) {
+                return;
+            }
+            ran = true;
+            let window = crate::app::auto_attach::test_rig::restore_hidden_window(&mut app, active);
+            let mut ids = Vec::new();
+            for (kind, id) in [("workspace", 1), ("pane", 10), ("tab", 102)] {
+                let decl = json!({"banner_id":kind,"decl":{"scope_kind":kind}});
+                assert_eq!(
+                    call(&mut app, &stub, 1, "banner.declare", decl)["result"],
+                    json!({})
+                );
+                let open = json!({"banner_id":kind,"target":{"kind":kind,"id":id}});
+                let reply = call(&mut app, &stub, 2, "banner.open", open.clone());
+                let iid = reply["result"]["instance_id"].as_u64().expect("instance");
+                assert_eq!(
+                    call(&mut app, &stub, 3, "banner.open", open)["result"]["instance_id"],
+                    iid
+                );
+                ids.push(iid);
+            }
+            for target in [
+                json!({"kind":"view","id":1}),
+                json!({"kind":"pane","id":10}),
+                json!({"kind":"tab","id":98765}),
+            ] {
+                assert!(
+                    call(
+                        &mut app,
+                        &stub,
+                        4,
+                        "banner.open",
+                        json!({"banner_id":"tab","target":target})
+                    )["error"]
+                        .is_string()
+                );
+            }
+            app.dispatch_plugin_popup_events();
+            assert_eq!(
+                app.view.views[&window]
+                    .as_main()
+                    .unwrap()
+                    .state
+                    .banners
+                    .plugin_instances()
+                    .count(),
+                3
+            );
+            let (state, _) = crate::state::tests::test_state();
+            assert!(app.engines.park(window, state).is_some());
+            app.dispatch_plugin_popup_events();
+            app.dispatch_plugin_popup_events();
+            let mut closed = stub
+                .drain_requests()
+                .into_iter()
+                .filter_map(|(method, p)| {
+                    if method != "banner.closed" {
+                        return None;
+                    }
+                    assert_eq!(p["reason"], "scope_gone");
+                    p["instance_id"].as_u64()
+                })
+                .collect::<Vec<_>>();
+            closed.sort_unstable();
+            assert_eq!(closed, ids);
+        });
+        assert!(ran);
+    }
+    #[test]
     fn layout_popups_mount_on_the_requested_node_and_reuse_their_first_instance() {
         use crate::adapters::ui::popup::PopupScope;
         use winit::platform::pump_events::EventLoopExtPumpEvents;

@@ -8,16 +8,7 @@ use tasty_plugin_protocol::popup_decl::{
 use super::PluginManager;
 
 impl PluginManager {
-    /// 실행 중인 plugin의 팝업 선언을 등록한다. 같은 id가 있으면 바꾼다.
-    ///
-    /// 이미 열린 인스턴스는 연 때의 선언을 유지하고, 새 선언은 다음 열기부터 쓴다.
-    /// 실행 중 선언은 egui-mesh로 그리므로 매니페스트 `api_version`이 host와 같아야 한다.
-    pub fn declare_popup(
-        &mut self,
-        plugin_id: &str,
-        popup_id: &str,
-        decl: PopupDecl,
-    ) -> Result<(), String> {
+    pub(super) fn check_ui_declaration_owner(&self, plugin_id: &str) -> Result<(), String> {
         if !self.processes.contains_key(plugin_id) {
             return Err(format!("plugin '{plugin_id}' is not running"));
         }
@@ -33,6 +24,20 @@ impl PluginManager {
                 tasty_plugin_manifest::HOST_API_VERSION
             ));
         }
+        Ok(())
+    }
+
+    /// 실행 중인 plugin의 팝업 선언을 등록한다. 같은 id가 있으면 바꾼다.
+    ///
+    /// 이미 열린 인스턴스는 연 때의 선언을 유지하고, 새 선언은 다음 열기부터 쓴다.
+    /// 실행 중 선언은 egui-mesh로 그리므로 매니페스트 `api_version`이 host와 같아야 한다.
+    pub fn declare_popup(
+        &mut self,
+        plugin_id: &str,
+        popup_id: &str,
+        decl: PopupDecl,
+    ) -> Result<(), String> {
+        self.check_ui_declaration_owner(plugin_id)?;
         tasty_plugin_manifest::validate_popup_decl(popup_id, &decl)?;
         self.popup_decls
             .insert((plugin_id.to_string(), popup_id.to_string()), decl);

@@ -69,7 +69,6 @@ pub(super) fn layout() -> LayoutContext {
             (PANE_R, pane_rect(HALF)),
         ],
         surface_rects: vec![(SURFACE_L, surface_rect_l()), (SURFACE_R, surface_rect_r())],
-        active_tabs: vec![(PANE_L, 0), (PANE_R, 0)],
         active_tab_ids: vec![(PANE_L, SURFACE_L), (PANE_R, SURFACE_R)],
         workspace_rect: Some(workspace_rect()),
         surface_owners: vec![
@@ -310,7 +309,6 @@ fn one_tab_split_in_two() -> LayoutContext {
         (SURFACE_R, to_egui(rect(HALF, TAB_BAR, HALF, body))),
     ];
     split.tab_content_rects = vec![(PANE_L, to_egui(rect(LogicalPx(0.0), TAB_BAR, WIDTH, body)))];
-    split.active_tabs = vec![(PANE_L, 0)];
     split.active_tab_ids = vec![(PANE_L, TAB)];
     split.surface_owners = [SURFACE_L, SURFACE_R]
         .into_iter()

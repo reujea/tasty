@@ -333,7 +333,11 @@ const DEBUG_NOT_IN_HEADLESS: &[(&str, &str)] = &[
         "렌더의 close 큐를 통해 자식 파일 선택기까지 정리해야 한다(docs/design/systems/popup.md). enqueue_plugin_popup_close는 GUI dispatch에 있다.",
     ),
     (
-        "debug.plugin_banner.",
+        "debug.banner.open",
+        "플러그인 배너를 설치할 소유 창이 없다.",
+    ),
+    (
+        "debug.banner.close_instance",
         "소유 view 의 BannerManager 와 host 매니저를 함께 다룬다 — `open`·`close` 둘 다 \
          `self.view.views` 를 순회한다. view 가 없다",
     ),

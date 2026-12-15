@@ -70,9 +70,6 @@ impl WindowLayers for Canvas {
             self.ui.free_texture(id);
         }
     }
-    fn banners(&mut self, _: &wgpu::TextureView) {
-        self.layers.push("banners");
-    }
     fn capture_and_present(&mut self, texture: Self::Image, _: bool) {
         self.layers.push("present");
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -192,15 +189,7 @@ fn main_window_composes_detached_terminal_and_egui_pixels() {
     for (regions, expected) in [
         (
             Some(vec![region]),
-            vec![
-                "terminals",
-                "meshes",
-                "egui",
-                "overlay",
-                "free",
-                "banners",
-                "present",
-            ],
+            vec!["terminals", "meshes", "egui", "overlay", "free", "present"],
         ),
         (None, vec!["stage", "free", "present"]),
     ] {

@@ -187,12 +187,14 @@ impl PluginManager {
             failed_popup_opens: Vec::new(),
             popup_keys: Default::default(),
             popup_decls: HashMap::new(),
+            banner_decls: HashMap::new(),
             banner_instances: HashMap::new(),
             next_banner_instance_id: 1,
             banner_mesh_frames: HashMap::new(),
             invalidated_surfaces: Vec::new(),
             fresh_frame_surfaces: std::collections::HashSet::new(),
             invalidated_popups: Vec::new(),
+            retired_banners: Vec::new(),
             invalidated_banners: Vec::new(),
             copied_texts: std::collections::VecDeque::new(),
             edit_outcomes: Default::default(),
@@ -820,6 +822,7 @@ impl PluginManager {
         self.settings_pages.unregister_plugin(plugin_id);
         // 새 프로세스는 시작할 때 팝업을 다시 선언한다.
         self.forget_popup_decls(plugin_id);
+        self.forget_banners(plugin_id);
         // 다음 hello에서 권한과 설정 페이지 등을 다시 등록할 수 있게 한다.
         self.registered_plugins.remove(plugin_id);
     }

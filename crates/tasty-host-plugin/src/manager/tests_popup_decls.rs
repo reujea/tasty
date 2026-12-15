@@ -329,3 +329,57 @@ fn an_error_answer_to_popup_open_removes_the_instance() {
     assert_eq!(mgr.take_failed_popup_opens(), [iid]);
     assert!(mgr.take_failed_popup_opens().is_empty(), "한 번만 알린다");
 }
+
+#[test]
+fn runtime_banner_declarations_are_local_to_the_process_and_snapshot_on_open() {
+    use tasty_plugin_protocol::{BannerDecl, BannerTarget};
+    let (mut mgr, _tap) = manager();
+    let decl: BannerDecl =
+        serde_json::from_value(json!({"scope_kind":"pane","ttl_seconds":3})).unwrap();
+    assert!(mgr.declare_banner(PLUGIN, "Bad_Id", decl).is_err());
+    assert!(mgr.declare_banner("other", "notice", decl).is_err());
+    mgr.declare_banner(PLUGIN, "notice", decl).unwrap();
+    let open =
+        |m: &mut PluginManager, t, w| m.open_banner_instance(PLUGIN, "notice", t, w, json!(null));
+    assert!(open(&mut mgr, BannerTarget::Tab(10), 1).is_none());
+    let id = open(&mut mgr, BannerTarget::Pane(10), 1).unwrap();
+    mgr.declare_banner(
+        PLUGIN,
+        "notice",
+        BannerDecl {
+            ttl_seconds: None,
+            ..decl
+        },
+    )
+    .unwrap();
+    assert_eq!(open(&mut mgr, BannerTarget::Pane(10), 1), Some(id));
+    assert_eq!(mgr.banner_instances[&id].contribute, decl);
+    let other = open(&mut mgr, BannerTarget::Pane(10), 2).unwrap();
+    assert_ne!(id, other);
+    assert_eq!(mgr.banner_instances[&other].contribute.ttl_seconds, None);
+    mgr.forget_plugin_runtime(PLUGIN, "stopped");
+    assert!(mgr.banner_instances.is_empty());
+    assert!(open(&mut mgr, BannerTarget::Pane(10), 1).is_none());
+}
+
+#[test]
+fn banner_rejects_invalid_dimensions_or_window_scope_and_failed_sends() {
+    use tasty_plugin_protocol::{BannerDecl, BannerTarget};
+    for value in [
+        json!({"scope_kind":"view"}),
+        json!({"scope_kind":"window"}),
+        json!({"scope_kind":"surface","ttl_seconds":0}),
+        json!({"scope_kind":"tab","size_hint":{"height":0}}),
+    ] {
+        assert!(serde_json::from_value::<BannerDecl>(value).is_err());
+    }
+    let (mut mgr, tap) = manager();
+    let decl = serde_json::from_value(json!({"scope_kind":"workspace"})).unwrap();
+    mgr.declare_banner(PLUGIN, "notice", decl).unwrap();
+    drop(tap);
+    assert!(
+        mgr.open_banner_instance(PLUGIN, "notice", BannerTarget::Workspace(2), 1, json!(null))
+            .is_none()
+    );
+    assert_eq!(mgr.banner_instances().count(), 0);
+}

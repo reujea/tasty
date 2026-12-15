@@ -464,6 +464,7 @@ pub struct PluginManager {
     /// plugin이 실행 중에 `popup.declare`로 등록한 팝업 선언. 키는 (plugin id, popup id).
     /// 프로세스가 끝나면 지운다.
     pub(super) popup_decls: HashMap<(String, String), tasty_plugin_protocol::popup_decl::PopupDecl>,
+    pub(super) banner_decls: HashMap<(String, String), tasty_plugin_protocol::BannerDecl>,
     /// 현재 열려 있는 banner 인스턴스(A3). host가 발급한 `instance_id`를 키로 사용.
     pub(super) banner_instances: HashMap<u64, BannerInstance>,
     /// 다음 banner `instance_id`. popup 과 별도 카운터, 1부터 단조 증가.
@@ -480,6 +481,7 @@ pub struct PluginManager {
     /// 입력 없이도 재그리기가 필요한 popup의 요청. pump가 넣고 take_invalidated_popups가 가져간다.
     pub(super) invalidated_popups: Vec<u64>,
     /// 입력 없이도 재그리기가 필요한 banner의 요청. pump가 넣고 take_invalidated_banners가 가져간다.
+    pub(super) retired_banners: Vec<(u64, u64)>,
     pub(super) invalidated_banners: Vec<u64>,
     /// 플러그인 egui의 복사 결과. pump가 넣고 take_copied_texts가 꺼낸다. 덮어쓰지 않는 일회성 큐다.
     pub(super) copied_texts: VecDeque<PluginCopiedText>,
@@ -534,15 +536,14 @@ pub struct PopupInstance {
 
 /// 호스트가 추적 중인 banner 인스턴스 한 건(A3). plugin process가 죽으면 함께 제거된다.
 ///
-/// popup 과 달리 초기 tree 가 없다 — egui-mesh 채널로만 콘텐츠를 그린다. `surface_id`
-/// 는 banner 가 도킹된 스코프 surface(D1: plugin 이 소유한 surface 로만 host 가 허용).
+/// 열린 시점의 선언과 대상을 보관한다.
 #[derive(Debug, Clone)]
 pub struct BannerInstance {
     pub plugin_id: String,
     pub banner_id: String,
-    pub contribute: tasty_plugin_manifest::BannerContribute,
-    /// banner 가 도킹된 surface scope 의 host surface id.
-    pub surface_id: u32,
+    pub contribute: tasty_plugin_protocol::BannerDecl,
+    pub target: tasty_plugin_protocol::BannerTarget,
+    pub window: u64,
 }
 
 /// 회신을 송신 큐에 넣지 못한 이유.

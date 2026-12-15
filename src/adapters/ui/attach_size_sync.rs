@@ -30,22 +30,22 @@ impl AttachSizeSyncs {
         true
     }
 
-    /// 활성 워크스페이스(이 창의 인덱스와 ID)에 맞춰 배너를 표시하거나 거둔다.
+    /// 활성 워크스페이스(ID)에 맞춰 배너를 표시하거나 거둔다.
     /// `name`은 로컬 surface의 탭 제목이다. 포커스와 선택은 바꾸지 않는다.
     pub(crate) fn sync_banner(
         &self,
         banners: &mut BannerManager,
-        active: Option<(usize, u32)>,
+        active: Option<u32>,
         name: impl Fn(u32) -> Option<String>,
     ) {
-        let desired = active.and_then(|(index, id)| {
+        let desired = active.and_then(|id| {
             let failure = self.by_workspace.get(&id)?;
             let names: Vec<String> = failure.surfaces.iter().filter_map(|&s| name(s)).collect();
             if names.is_empty() {
                 return None;
             }
             Some(BannerState::attach_size_sync(
-                BannerScope::Workspace(index),
+                BannerScope::Workspace(id),
                 id,
                 names,
                 failure.retrying,
@@ -77,20 +77,20 @@ mod tests {
     fn the_banner_follows_the_active_mirror_with_a_failure() {
         let s = syncs(vec![3, 4], false);
         let mut banners = BannerManager::new();
-        s.sync_banner(&mut banners, Some((2, 7)), name);
+        s.sync_banner(&mut banners, Some(7), name);
         let banner = shown(&banners);
         assert_eq!(banner.len(), 1);
         assert_eq!(
             banner[0],
             BannerState::attach_size_sync(
-                BannerScope::Workspace(2),
+                BannerScope::Workspace(7),
                 7,
                 vec!["tab-3".into(), "tab-4".into()],
                 false
             )
         );
 
-        s.sync_banner(&mut banners, Some((0, 3)), name);
+        s.sync_banner(&mut banners, Some(3), name);
         assert!(shown(&banners).is_empty());
     }
 
@@ -98,7 +98,7 @@ mod tests {
     fn a_changed_retry_state_replaces_the_banner_and_an_unnamed_failure_shows_none() {
         let mut s = syncs(vec![3], false);
         let mut banners = BannerManager::new();
-        s.sync_banner(&mut banners, Some((2, 7)), name);
+        s.sync_banner(&mut banners, Some(7), name);
         assert!(!s.replace(HashMap::from([(
             7,
             SizeSyncFailure {
@@ -113,16 +113,16 @@ mod tests {
                 retrying: true
             }
         )])));
-        s.sync_banner(&mut banners, Some((2, 7)), name);
+        s.sync_banner(&mut banners, Some(7), name);
         let banner = shown(&banners);
         assert_eq!(banner.len(), 1);
         assert_eq!(
             banner[0],
-            BannerState::attach_size_sync(BannerScope::Workspace(2), 7, vec!["tab-3".into()], true)
+            BannerState::attach_size_sync(BannerScope::Workspace(7), 7, vec!["tab-3".into()], true)
         );
 
         let s = syncs(vec![99], false);
-        s.sync_banner(&mut banners, Some((2, 7)), name);
+        s.sync_banner(&mut banners, Some(7), name);
         assert!(
             shown(&banners).is_empty(),
             "이름을 찾지 못한 surface만 남으면 거둔다"

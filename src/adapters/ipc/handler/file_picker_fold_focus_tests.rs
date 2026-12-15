@@ -67,7 +67,6 @@ impl Scene {
             active_workspace_id: 0,
             pane_rects: vec![],
             surface_rects: vec![(sid, narrow)],
-            active_tabs: vec![],
             active_tab_ids: vec![],
             workspace_rect: None,
             surface_owners: Vec::new(),

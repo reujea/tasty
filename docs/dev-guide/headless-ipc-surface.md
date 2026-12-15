@@ -387,7 +387,7 @@ event bus 두 건은 매니저를 **메타데이터 층까지만** 세운다 —
 | `debug.banner.*` (4) · `debug.host_popup.*` (3) · `debug.modifier_hint.*` (2) | host 위젯의 표시 상태다. 그릴 창이 없으면 상태 자체가 없다 |
 | `debug.tool.list` · `debug.tool.invoke` | 도구 메뉴는 창의 위젯이다 |
 | `debug.fullscreen.open` · `close` · `state` (3) | 무대는 **창 단위**라 `pick_debug_window` 로 `self.view.views` 에서 창을 지목한다 |
-| `debug.plugin_banner.*` (2) | 소유 view 의 BannerManager 와 host 매니저를 함께 다룬다 — `open` 도 `close` 도 `self.view.views` 를 순회한다. 두 메서드 모두 같은 창 의존성이 있다 |
+| `debug.banner.open` · `debug.banner.close_instance` (2) | 소유 view 의 BannerManager 와 host 매니저를 함께 다룬다 — `open` 도 `close` 도 `self.view.views` 를 순회한다. 두 메서드 모두 같은 창 의존성이 있다 |
 | `debug.inject_mouse` · `debug.inject_key` · `debug.inject_window_mouse` · `debug.inject_egui_mouse` · `debug.inject_egui_key` · `debug.inject_egui_text` · `debug.inject_egui_clipboard` (7) | 사용자 입력 재현이다. 앞 둘은 대상 surface 의 PTY 로, 뒤 다섯은 winit·egui 입력 큐로 들어간다 — 그 큐가 창에 딸려 있다 |
 | `debug.popup.open` | 매니저만 읽어 **답은 정의된다.** 그런데 헤드리스에는 그 인스턴스를 **닫는 경로가 하나도 없다** — debug close 도, plugin 자신의 release `popup.close` 도 gui 게이트 안의 `app::dispatch` 에 산다. 여는 것만 열면 그 빌드에서 닫을 수 없는 상태가 남는다 |
 | `debug.popup.close` | 렌더가 수집하는 close 큐로 합류해야 `cancel_child_file_picker` 연쇄 정리가 돈다([내부 팝업 시스템](../design/systems/popup.md)). 그 glue 가 gui 게이트 안이다 |

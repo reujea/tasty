@@ -299,6 +299,19 @@ pub(super) fn handle_debug_banner_list(
         .banners
         .shown_banners()
         .map(|b| {
+            let identity = |entry: &crate::adapters::ui::BannerState| match &entry.content {
+                crate::adapters::ui::banner::BannerContentSource::PluginMesh {
+                    plugin_id, banner_id,
+                    instance_id,
+                    ..
+                } => json!({"kind":"plugin","banner_id":banner_id,"plugin_id":plugin_id,"instance_id":instance_id}),
+                _ => json!({"kind":"host","banner_id":entry.id}),
+            };
+            let queued_instances: Vec<_> = state
+                .banners
+                .queued_banners(&b.scope)
+                .map(identity)
+                .collect();
             let queued: Vec<&str> = state
                 .banners
                 .queued_banners(&b.scope)
@@ -329,6 +342,9 @@ pub(super) fn handle_debug_banner_list(
             };
             json!({
                 "id": b.id,
+                "instance":identity(b),
+                "queued_instances":queued_instances,
+                "window_id":state.banners.owner_window,
                 "scope": b.scope.to_token(),
                 "remaining_seconds": b.remaining_seconds(),
                 "queued": queued,

@@ -50,8 +50,10 @@ pub use tasty_plugin_protocol::popup_decl::{
     PopupOutsideClick, PopupScopeKind, PopupSize,
 };
 pub use tasty_plugin_protocol::{
+    BannerDecl, BannerScopeKind, BannerSizeHint, BannerTarget, PopupDeclSpec, PopupShowTarget,
+};
+pub use tasty_plugin_protocol::{
     EventEnvelope, EventMeta, EventOrigin, EventScope, ExtensionHookKind, ExtensionHookMode,
     ExtensionHookPhase, LifecycleReason, PixelRect, PluginEvent, SharedBufferId,
 };
-pub use tasty_plugin_protocol::{PopupDeclSpec, PopupShowTarget};
 pub use tasty_type_geometry::length::LogicalPx;

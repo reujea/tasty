@@ -57,6 +57,8 @@ pub const METHOD_POPUP_CLOSED: &str = "popup.closed";
 /// tessellate 한 mesh 를 [`PluginEvent::PopupPaintFrame`] 로 비동기 회신한다.
 /// fire-and-forget. params 에 [`PopupSetContextParams`].
 pub const METHOD_POPUP_SET_CONTEXT: &str = "popup.set_context";
+/// Plugin → host. Declarations live only for this process.
+pub const METHOD_BANNER_DECLARE: &str = "banner.declare";
 /// host → plugin: plugin이 contribute한 banner의 인스턴스가 열림(A3). banner 는
 /// popup 과 달리 scrim/포커스 없는 non-modal 공지라, plugin 은 mesh 콘텐츠만 그리고
 /// 셸/스택/위치/dismiss 타이밍은 host 소유([`BannerSetContextParams`] 참고). plugin 은
@@ -778,12 +780,75 @@ pub enum PopupCloseReason {
 
 // ── Banner wire types (A3) ──
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BannerScopeKind {
+    Workspace,
+    Pane,
+    Tab,
+    Surface,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(
+    tag = "kind",
+    content = "id",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum BannerTarget {
+    Workspace(u32),
+    Pane(u32),
+    Tab(u32),
+    Surface(u32),
+}
+
+impl BannerTarget {
+    pub fn scope_kind(self) -> BannerScopeKind {
+        match self {
+            Self::Workspace(_) => BannerScopeKind::Workspace,
+            Self::Pane(_) => BannerScopeKind::Pane,
+            Self::Tab(_) => BannerScopeKind::Tab,
+            Self::Surface(_) => BannerScopeKind::Surface,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct BannerSizeHint {
+    pub height: std::num::NonZeroU32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct BannerDecl {
+    pub scope_kind: BannerScopeKind,
+    pub ttl_seconds: Option<std::num::NonZeroU32>,
+    pub size_hint: Option<BannerSizeHint>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct BannerDeclareParams {
+    pub banner_id: String,
+    pub decl: BannerDecl,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct BannerShowParams {
+    pub banner_id: String,
+    pub target: BannerTarget,
+}
+
 /// `banner.open` params — 호스트가 plugin 에게 banner 인스턴스를 열도록 요청.
 ///
 /// [`PopupOpenParams`] 의 banner 대응. `instance_id` 는 호스트가 발급한 인스턴스
-/// 식별자로, 같은 (plugin_id, banner_id) 의 중복 인스턴스를 host 가 dedup 한다.
+/// 식별자로, 같은 (plugin_id, banner_id, target) 의 중복 인스턴스를 host 가 dedup 한다.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct BannerOpenParams {
+    pub target: BannerTarget,
     pub banner_id: String,
     pub instance_id: u64,
     /// 호스트가 trigger 시점에 알 수 있던 컨텍스트. 없으면 Null.
@@ -842,6 +907,8 @@ pub struct BannerSetContextParams {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BannerCloseReason {
+    /// The layout node no longer belongs to the opening window.
+    ScopeGone,
     /// TTL 카운트다운이 0 에 도달해 자동 소멸.
     Ttl,
     /// 사용자가 셸 우상단 close X 를 눌렀음.

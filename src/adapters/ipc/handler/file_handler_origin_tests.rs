@@ -981,7 +981,6 @@ fn a_press_on_a_passive_picker_hidden_by_its_scope_keeps_the_proof_and_the_other
         active_workspace_id: picker_workspace + 1,
         pane_rects: vec![],
         surface_rects: vec![],
-        active_tabs: vec![],
         active_tab_ids: vec![],
         workspace_rect: None,
         surface_owners: Vec::new(),

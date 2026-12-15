@@ -841,25 +841,24 @@ plugin banner 는 host `BannerManager` 의 **같은 큐/TTL/z-order 단일 지�
 - **dismiss**: outside-click/Esc 없음. TTL 자동 소멸 + host 셸 우상단 close X + plugin 의
   `banner.close` IPC. persistent(TTL 없음)도 close X 는 항상 노출(무한 배너 금지).
 - **TTL 작성 지침**: [배너의 자동 닫힘](../principles/feedback-and-recovery.md#배너의-생명주기와-자동-닫힘)
-  원칙에 따라 배너 안에 사용자가 고를 동작(버튼 등, close X 제외)이 없으면 manifest
+  원칙에 따라 배너 안에 사용자가 고를 동작(버튼 등, close X 제외)이 없으면 실행 중 선언에
   `ttl_seconds` 를 주고, 동작이 있으면 주지 않는다. 배너를 띄운 이유가 사라지면 plugin 이
   `banner.close` 로 닫는다. host 는 mesh 내용을 볼 수 없어 동작 유무를 판정하지 못하므로 이
   조합을 검증·거부하지 않으며, 원칙의 예외는 plugin 작성자가 정한다.
-- **높이 고정**: 너비는 스코프 폭 도킹, 높이는 manifest `size_hint.height`(없으면 기본값)
+- **높이 고정**: 너비는 스코프 폭 도킹, 높이는 실행 중 선언의 `size_hint.height`(없으면 기본값)
   로 host 가 셸을 고정하고 그 안을 content_rect 로 예약한다.
 
 ### 데이터 흐름 (popup 대비 차이만)
 
 ```text
-[host]  banner.open { banner_id, instance_id, surface_id }   (open_banner_instance)
+[host]  banner.open { banner_id, instance_id, target, context }   (open_banner_instance)
 [host]  banner.set_context { instance_id, width_px, height_px, ppp, raw_input, theme }
           │  draw_plugin_banners(src/plugin_bridge/banner_render.rs)가 BannerManager 가
           │  그린 content_rect 슬롯을 받아 forward. geom/입력/theme 변경 + bootstrap 시만.
           ▼
 [plugin] EguiMeshBanner::paint(&ctx.host, &ctx.params, |ctx| { ... })
           ▼  PluginEvent::BannerPaintFrame { instance_id, buffer_id, generation, body_cut }
-[host]  banner_mesh_frames[instance_id] 갱신 → render_egui_mesh_banners 가 host egui pass
-        *후* content_rect 에 mesh 를 합성(셸/affordance 위에 clip).
+[host]  banner_mesh_frames[instance_id] 갱신 → 셸의 그리기 순서에 맞춰 render_banner_body로 합성한다.
         body_cut 이 있으면 draw_plugin_banners 가 배너 카드 아래에 전문 툴팁을 그린다.
 ```
 
@@ -883,40 +882,47 @@ plugin 본문 위젯 `tasty_ui_widgets::plugin_banner_body`가 말줄임한 fram
 
 TTL 만료·close X 는 `BannerManager` 가 감지해 `closed_plugin_banners` 로 실어내고,
 `draw_plugin_banners` 가 `state.plugin_banner_closes` 에 적재 → 메인 루프가
-`close_banner_instance`(→ `banner.closed`)로 전파한다. plugin 이 죽어 mgr 에서 사라진 배너는
-`draw_plugin_banners` 가 host UI 에서 제거(양방향 reconcile).
+`close_banner_instance`(→ `banner.closed`)로 전파한다. 플러그인 종료 때는 매니저가 인스턴스 ID와 창 ID를 한 번씩 전달한다. 소유 창이 해당 배너와 다시 그리기 요청을 제거한다.
 
 <a id="개방-정책--scope-소유권-d1"></a>
 
 ### 개방 정책 · scope 소유권
 
-surface/popup 과 동일하게 plugin ID 와 무관한 api_version 게이트다(`open_banner_instance`). 트리거는 **IPC 전용**
-(`banner.open`). scope 는 `surface` 만 — host 는 그 plugin 이 **소유한**
-surface 에만 배너를 허용한다(`open_plugin_banner` 가 surface→plugin 매핑으로 검증). 단일
-인스턴스 가드로 같은 `(plugin_id, banner_id)` 는 하나만 연다.
+플러그인은 시작할 때 `banner.declare`로 배너를 등록한다. 호스트와 플러그인의 API 버전이 같아야 한다. 이름은 영문 소문자로 시작하고 소문자·숫자·붙임표를 합해 64자까지 쓸 수 있다. 같은 이름을 다시 등록해도 이미 열린 배너는 처음 선언을 유지한다. 프로세스가 끝나면 선언과 인스턴스를 지운다.
+
+```json
+{"banner_id":"notice","decl":{"scope_kind":"tab","ttl_seconds":5,"size_hint":{"height":64}}}
+```
+
+`ttl_seconds`와 `size_hint`는 생략할 수 있다. 값이 있으면 초와 높이는 모두 양의 정수다. `banner.open`은 아래처럼 선언과 같은 종류의 노드 ID를 받는다.
+
+```json
+{"banner_id":"notice","target":{"kind":"tab","id":514}}
+```
+
+종류는 `workspace`, `pane`, `tab`, `surface`다. 창 범위, 사라진 대상, 한 창으로 확정할 수 없는 대상은 거절한다. 화면을 직접 지정하면 현재 화면 인스턴스의 소유 플러그인도 확인한다. 플러그인·선언 ID·창·대상이 모두 같으면 이미 발급한 인스턴스 ID를 돌려준다. 다른 탭을 선택해도 유지하며 대상이 소유 창에서 사라지면 `banner.closed`에 `scope_gone`을 실어 보낸다.
 
 ### 구성 요소
 
 | 조각 | 위치 |
 |------|------|
 | 프로토콜 (banner.set_context / BannerPaintFrame·BannerBodyCutWire / open·closed) | `crates/tasty-plugin-protocol/src/protocol.rs` |
-| manifest banner 기여 | `crates/tasty-plugin-manifest/src/types.rs` (`BannerContribute` / `BannerRendering`) |
+| 실행 중 선언 | `crates/tasty-plugin-protocol/src/protocol.rs` (`BannerDecl` / `BannerTarget`) |
 | plugin SDK 헬퍼 | `crates/tasty-plugin-sdk/src/egui_surface.rs` (`EguiMeshBanner`) |
 | host 라우팅 (banner_mesh_frames / set_context 송신) | `crates/tasty-host-plugin/src/manager/{pump,events,buffer,banner}.rs` |
 | host 셸·큐·content 분기 | `src/adapters/ui/banner.rs` (`BannerContentSource` / `BannerKey`) |
-| host 입력 forward + 영역 수집 + reconcile + 잘린 본문 툴팁 | `src/plugin_bridge/banner_render.rs` |
+| host 입력 forward + 영역 수집 + 잘린 본문 툴팁 | `src/plugin_bridge/banner_render.rs` |
 | host open/close 처리와 소유 검증 | `src/app/dispatch/plugin_banner.rs` |
-| host 합성 (decode + 전용 Renderer) | `src/gfx/gpu/egui_mesh_prepare.rs` (`render_egui_mesh_banners`) |
+| host 합성 (decode + 전용 Renderer) | `src/gfx/gpu/egui_mesh_prepare.rs` (`render_banner_body`) |
 | 소비자 | 없음 |
 
 ### plugin 작성
 
-`tasty-plugin.toml` 의 `[[contributes.banner]]` 에 `rendering = "egui-mesh"` + `scope =
-"surface"` 를 선언하고, `Plugin::paint_banner` 에서
+시작할 때 `HostHandle::declare_banner`로 등록한다. `Plugin::paint_banner`에서
 `EguiMeshBanner::paint(&ctx.host, &ctx.params, |egui_ctx| { ... })` 를 호출한다.
 `open_banner`/`on_banner_closed` 로 인스턴스별 상태를 초기화/정리한다. plugin 은
-`banner.open { banner_id, surface_id }`(자기 소유 surface) 로 띄우고 `banner.close
-{ instance_id }` 로 닫는다. 이 채널을 쓰는 번들 플러그인은 아직 없다. debug 검증은 `debug.plugin_banner.open/close`.
+
+`HostHandle::show_banner`로 열고 반환된 ID를 `HostHandle::close_banner`에 넘겨 닫는다. 디버그 빌드에서는 `debug.banner.open`과 `debug.banner.close_instance`로 재현한다.
 
 배너 콘텐츠는 항상 배너 문맥 안에서 그려진다. `EguiMeshBanner::run_frame`이 프레임 전체를
 `tasty_ui_widgets::banner_surface_ctx`로 감싸므로 작성자는 아무것도 감싸지 않는다. 공용

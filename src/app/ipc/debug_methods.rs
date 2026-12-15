@@ -154,11 +154,14 @@ impl App {
         }
         // 배너는 매니저와 소유 창 상태를 함께 갱신한다.
         #[cfg(feature = "gui")]
-        if cmd.request.method.starts_with("debug.plugin_banner.") {
+        if matches!(
+            cmd.request.method.as_str(),
+            "debug.banner.open" | "debug.banner.close_instance"
+        ) {
             let id = cmd.request.id.clone().unwrap_or(serde_json::Value::Null);
             let params = &cmd.request.params;
             let response = match cmd.request.method.as_str() {
-                "debug.plugin_banner.open" => {
+                "debug.banner.open" => {
                     // 범위 밖 값을 잘라 다른 surface ID로 바꾸지 않는다.
                     let sid = match params::read_u32(params, "surface_id") {
                         Ok(v) => v,
@@ -174,7 +177,11 @@ impl App {
                         (Some(bid), Some(sid)) => {
                             let bid = bid.to_string();
                             // debug 요청은 소유자 검사를 생략하되 실제 소유 플러그인으로 연다.
-                            match self.open_plugin_banner(None, &bid, sid) {
+                            match self.open_plugin_banner(
+                                None,
+                                &bid,
+                                tasty_plugin_protocol::BannerTarget::Surface(sid),
+                            ) {
                                 Ok(iid) => host_ipc::protocol::JsonRpcResponse::success(
                                     id,
                                     serde_json::json!({ "instance_id": iid }),
@@ -188,24 +195,25 @@ impl App {
                         ),
                     }
                 }
-                "debug.plugin_banner.close" => match params::read_int::<u64>(params, "instance_id")
-                {
-                    Err(msg) => host_ipc::protocol::JsonRpcResponse::invalid_params(id, &msg),
-                    Ok(Some(iid)) => {
-                        let closed = self.close_plugin_banner(
-                            iid,
-                            tasty_plugin_protocol::BannerCloseReason::PluginRequest,
-                        );
-                        host_ipc::protocol::JsonRpcResponse::success(
+                "debug.banner.close_instance" => {
+                    match params::read_int::<u64>(params, "instance_id") {
+                        Err(msg) => host_ipc::protocol::JsonRpcResponse::invalid_params(id, &msg),
+                        Ok(Some(iid)) => {
+                            let closed = self.close_plugin_banner(
+                                iid,
+                                tasty_plugin_protocol::BannerCloseReason::PluginRequest,
+                            );
+                            host_ipc::protocol::JsonRpcResponse::success(
+                                id,
+                                serde_json::json!({ "closed": closed }),
+                            )
+                        }
+                        Ok(None) => host_ipc::protocol::JsonRpcResponse::invalid_params(
                             id,
-                            serde_json::json!({ "closed": closed }),
-                        )
+                            "Missing 'instance_id'",
+                        ),
                     }
-                    Ok(None) => host_ipc::protocol::JsonRpcResponse::invalid_params(
-                        id,
-                        "Missing 'instance_id'",
-                    ),
-                },
+                }
                 other => host_ipc::protocol::JsonRpcResponse::method_not_found(id, other),
             };
             send_response(&cmd.response_tx, response);

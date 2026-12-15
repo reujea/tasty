@@ -4269,7 +4269,7 @@ about = "IDで指定範囲にバナーを表示"
 help = "バナーID（例：\"mouse-capture\"）"
 
 [cli.help._root.debug.banner.show.arg.scope]
-help = "対象範囲トークン：view | workspace:<i> | pane:<id> | tab:<pane>:<i> | surface:<id>"
+help = "対象範囲トークン：view | workspace:<id> | pane:<id> | tab:<id> | surface:<id>"
 
 [cli.help._root.debug.banner.close]
 about = "ID でバナーを閉じます。表示中のバナーを閉じると、待機列の次のバナーを表示します。"
@@ -4637,23 +4637,20 @@ help = "貼り付けるテキスト。paste では空でない値が必要で、
 [cli.help._root.debug.inject.egui-clipboard.arg.window_id]
 help = "対象ウィンドウ。メインまたは補助ウィンドウ（設定、プリセット、プラグイン）。省略するとフォーカス中のメインウィンドウに送ります"
 
-[cli.help._root.debug.plugin-banner]
-about = "プラグインを経由せず、そのプラグインのバナーを直接開閉します (debug ビルド専用)。ホストの組み込みバナーには `debug banner` を使います。"
-
-[cli.help._root.debug.plugin-banner.open]
+[cli.help._root.debug.banner.open]
 about = "実際のプラグイン呼び出しで行う所有権検査を省略し、サーフェスにプラグインのバナーを開きます。"
 
-[cli.help._root.debug.plugin-banner.open.arg.banner_id]
+[cli.help._root.debug.banner.open.arg.banner_id]
 help = "プラグインが宣言したバナー ID"
 
-[cli.help._root.debug.plugin-banner.open.arg.surface]
+[cli.help._root.debug.banner.open.arg.surface]
 help = "対象サーフェスID（既定値：現在のサーフェス）"
 
-[cli.help._root.debug.plugin-banner.close]
+[cli.help._root.debug.banner.close-instance]
 about = "ID で指定したプラグインのバナーを閉じる"
 
-[cli.help._root.debug.plugin-banner.close.arg.instance_id]
-help = "`plugin-banner open` が返したバナーインスタンスID"
+[cli.help._root.debug.banner.close-instance.arg.instance_id]
+help = "`banner open` が返したバナーインスタンスID"
 
 [cli.help._root.debug.webview-history]
 about = "html サーフェスでユーザーのページ移動を再現します。アドレスバーに入力したようにアドレスを開くか、戻る・進む・再読み込み・停止を行います (debug ビルド専用)。"

@@ -1,5 +1,5 @@
 //! 플러그인 배너의 콘텐츠 영역과 입력을 전달하고 GPU 합성 영역을 기록한다.
-//! 호스트 배너를 그린 뒤 호출하며, 실제 mesh는 호스트 egui 렌더 뒤에 합성한다.
+//! 호스트 배너를 그린 뒤 호출하며, 실제 mesh는 셸의 그리기 순서에 맞춰 합성한다.
 //! 배너에는 키보드 포커스를 주지 않고 포인터·스크롤만 전달한다.
 
 use egui::{Context, Event, Pos2, Rect};
@@ -14,7 +14,13 @@ use crate::model::LogicalPx;
 use crate::plugin_bridge::wire_scroll;
 use crate::state::RequestContext;
 
-/// 호스트에서 닫힌 배너와 플러그인 매니저에서 사라진 배너를 양쪽에 반영한다.
+/// The mesh must be composited at the shell's position in egui paint order.
+pub(crate) struct BannerMeshPaint {
+    pub(crate) instance: u64,
+    pub(crate) region: crate::model::PhysicalRect,
+}
+
+/// 호스트에서 닫힌 배너를 매니저에 전달하고 표시 중인 본문에 입력을 보낸다.
 pub fn draw_plugin_banners(
     ctx: &Context,
     state: &mut RequestContext,
@@ -38,17 +44,6 @@ pub fn draw_plugin_banners(
             PluginBannerCloseKind::UserClose => BannerCloseReason::UserClose,
         };
         state.plugin_banner_closes.push((instance_id, reason));
-    }
-
-    let live_in_mgr: std::collections::HashSet<u64> =
-        mgr.banner_instances().map(|(iid, _)| iid).collect();
-    let orphan_ui: Vec<u64> = state
-        .banners
-        .plugin_instances()
-        .filter(|iid| !live_in_mgr.contains(iid))
-        .collect();
-    for iid in orphan_ui {
-        state.banners.close_by_instance(iid);
     }
 
     let live_slots: std::collections::HashSet<u64> = slots.iter().map(|s| s.instance_id).collect();
@@ -83,7 +78,10 @@ pub fn draw_plugin_banners(
             ctx,
             content_rect,
             pointer_pos,
-            &|p| state.pointer_layer(Some(p), false, false).is_popup(),
+            &|p| {
+                state.pointer_layer(Some(p), false, false).is_popup()
+                    || state.banners.plugin_covered_at(slot.instance_id, p)
+            },
             &mut route,
         );
 
@@ -160,8 +158,10 @@ fn show_body_cut_tooltip(
     pointer_pos: Option<Pos2>,
     state: &crate::state::MainViewState,
 ) {
-    let pointer_pos =
-        pointer_pos.filter(|p| !state.pointer_layer(Some(*p), false, false).is_popup());
+    let pointer_pos = pointer_pos.filter(|p| {
+        !state.pointer_layer(Some(*p), false, false).is_popup()
+            && !state.banners.plugin_covered_at(slot.instance_id, *p)
+    });
     let id = egui::Id::new(("plugin_banner_body_tooltip", slot.instance_id));
     let theme = crate::theme::theme();
     let Some(cut) = cut else {

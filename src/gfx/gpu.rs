@@ -715,12 +715,10 @@ impl GpuState {
         self.apply_platform_output(window, platform, ime_allowed);
         timing.platform_output_ms = start.elapsed().as_secs_f64() * 1000.0;
         let mut surfaces = surfaces;
-        let banners = if let Some(meshes) = meshes {
+        if let Some(meshes) = meshes {
             self.prepare_plugin_surfaces(&meshes.surfaces);
-            self.prepare_plugin_banners(&state.plugin_mesh_banner_regions, &meshes.banners)
-        } else {
-            Vec::new()
-        };
+            self.prepare_plugin_banners(&state.plugin_mesh_banner_regions, &meshes.banners);
+        }
         let regions = surfaces
             .as_mut()
             .map(|surfaces| std::mem::take(&mut surfaces.terminals));
@@ -728,7 +726,6 @@ impl GpuState {
             gpu: self,
             state,
             surfaces: surfaces.as_ref(),
-            banners: &banners,
             selection,
             vi_cursor,
             preedit,

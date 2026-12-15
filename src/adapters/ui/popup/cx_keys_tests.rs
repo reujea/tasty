@@ -17,7 +17,6 @@ fn layout_showing(surfaces: &[u32]) -> LayoutContext {
         active_workspace_id: 0,
         pane_rects: vec![],
         surface_rects: surfaces.iter().map(|&s| (s, full)).collect(),
-        active_tabs: vec![],
         active_tab_ids: vec![],
         workspace_rect: None,
         surface_owners: Vec::new(),

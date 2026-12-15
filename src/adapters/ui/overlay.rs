@@ -39,7 +39,7 @@ pub(crate) fn draw_overlays(
     let active_workspace = engine
         .core
         .workspace_at(draw_ctx.active_workspace)
-        .map(|ws| (draw_ctx.active_workspace, ws.id));
+        .map(|ws| ws.id);
     let tab_name = |surface: u32| {
         let layout = engine
             .core

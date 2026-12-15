@@ -19,6 +19,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- (BREAK) 플러그인 배너를 프로세스 시작 시 `banner.declare`로 등록한다. 기존 매니페스트 선언은 무시한다. 열 때 [대상 종류와 ID](docs/dev-guide/egui-mesh-channel.md#개방-정책--scope-소유권-d1)를 보낸다. 디버그 명령은 `debug banner open`과 `debug banner close-instance`로 옮겼다. 작업 공간과 탭 범위에는 순번 대신 ID를 쓴다.
+
 ### Removed
 
 - (BREAK) 호스트의 `open_markdown`과 `convert_to_markdown` 단축키를 제거했다. 기존 사용자 지정 키는 자동으로 옮기지 않는다. 화면 전환 메뉴에서 Markdown을 선택하거나 플러그인이 제공하는 명령에 [단축키](docs/features/keybindings/index.md)를 지정한다.

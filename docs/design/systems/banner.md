@@ -61,7 +61,7 @@ Popup은 독립 기능, Banner는 안내와 조치, Toast는 짧은 정보 표�
 ### 본문 줄 수
 
 - Tasty 고정 문구의 배너(크기 동기화 실패, 마우스 캡처, 셸 통합 누락, HTML 스크립트 차단)는 제목과 본문의 줄 수를 제한하지 않는다. 문구가 길거나 스코프가 좁으면 카드가 늘어난다.
-- plugin이 제공한 본문의 줄 수는 min(3, 콘텐츠 높이에 들어가는 줄 수)이다. 넘치면 마지막으로 보이는 줄 끝을 말줄임한다. 매니페스트 `size_hint`로 고정한 높이가 세 줄을 담지 못하면 담기는 줄까지만 보인다. 한 줄도 담지 못해도 한 줄은 그린다. plugin은 배너 콘텐츠를 자기 mesh로 그리므로 호스트가 이 규칙을 강제하지 못한다. 공용 위젯 `tasty_ui_widgets::plugin_banner_body`(상한 `PLUGIN_BANNER_BODY_MAX_ROWS` = 3, 디자인 규칙 상수이며 토큰 없음)를 쓰면 규칙을 따른다.
+- plugin이 제공한 본문의 줄 수는 min(3, 콘텐츠 높이에 들어가는 줄 수)이다. 넘치면 마지막으로 보이는 줄 끝을 말줄임한다. 실행 중 선언한 `size_hint`로 고정한 높이가 세 줄을 담지 못하면 담기는 줄까지만 보인다. 한 줄도 담지 못해도 한 줄은 그린다. plugin은 배너 콘텐츠를 자기 mesh로 그리므로 호스트가 이 규칙을 강제하지 못한다. 공용 위젯 `tasty_ui_widgets::plugin_banner_body`(상한 `PLUGIN_BANNER_BODY_MAX_ROWS` = 3, 디자인 규칙 상수이며 토큰 없음)를 쓰면 규칙을 따른다.
 - 잘린 plugin 본문의 전문은 호스트가 툴팁으로 보인다. 포인터가 본문 위에 `tooltip_delay()`만큼 머물면 배너 카드 아래 `tooltip_offset()`(4)에, 왼쪽을 본문 왼쪽에 맞춰 공용 Tooltip(`tooltip_max_width` 240)을 그린다. plugin mesh 밖에 그리므로 콘텐츠 영역에 잘리지 않고 포인터를 덮지 않는다. 전달 경로는 [egui-mesh 채널](../../dev-guide/egui-mesh-channel.md#잘린-본문의-툴팁--호스트가-그린다)에 있다.
 - 호스트 채널 밖에서 위젯을 쓰면 위젯이 본문 아래에 툴팁을 띄우고 위로는 띄우지 않는다. 화면 맨 위의 본문에서 위로 띄운 버블이 화면 안으로 당겨지면 포인터를 덮어 hover가 끊기기 때문이다.
 - HTML 스크립트 차단 배너가 늘어나면 inset 배치라 WebView 자리가 그만큼 아래로 밀린다. 액션 버튼은 줄을 바꾸지 않는다.
@@ -260,7 +260,7 @@ mirror 가 서버의 이름을 아직 받지 못했거나 이름을 보내지 �
   - `debug.banner.show` (`show --banner-id <id> --scope <token>`) — 배너 발생. `outcome`(`Shown`/`Queued`/`ResetCountdown`/`Ignored`) 반환.
   - `debug.banner.close` (`close --banner-id <id>`) — id 로 닫기(표시 중이면 큐 head 승격).
   - `debug.banner.set_countdown` (`set-countdown --scope <token> --seconds <n>`) — 표시 중 TTL 배너 남은 시간 강제 설정.
-  - `scope` 토큰: `view` / `workspace:<i>` / `pane:<id>` / `tab:<pane>:<i>` / `surface:<id>` ([`BannerScope::from_token`]). 반환은 별도 구조 없이 "호출 함수 정보 + 인자값" 수준.
+  - `scope` 토큰: `view` / `workspace:<id>` / `pane:<id>` / `tab:<id>` / `surface:<id>` ([`BannerScope::from_token`]). 반환은 별도 구조 없이 "호출 함수 정보 + 인자값" 수준.
 
 ## 구조
 
@@ -273,6 +273,8 @@ mirror 가 서버의 이름을 아직 받지 못했거나 이름을 보내지 �
 | `BannerContentSource` | Host의 `content_fn`과 PluginMesh의 egui-mesh 콘텐츠 구분 |
 | `BannerKey` | `Host(id)`·`Plugin(instance_id)`로 정적 배너와 동적 plugin 배너를 같은 큐에서 구분 |
 | `BannerManager` | 스코프당 1개 표시·최대 5개 대기, TTL·배치·겹침·디밍·마우스 입력 관리 |
+
+워크스페이스와 탭은 순번이 바뀌어도 ID로 추적한다. 배너의 대상이 사라지면 그 범위에서 표시 중이거나 대기 중인 배너를 함께 닫는다. WebView 위에 배너가 있으면 그린 카드 영역만 페이지의 그림과 포인터 입력에서 뺀다.
 
 큐와 TTL 처리인 `push`·`close_shown`·`advance`는 egui 없이 단위 테스트로 확인한다. plugin 배너도 같은 수명 관리를 사용하며 채널 규칙은 [egui-mesh 가이드](../../dev-guide/egui-mesh-channel.md)의 banner 절을 따른다.
 

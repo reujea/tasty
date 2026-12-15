@@ -7,8 +7,6 @@ pub struct LayoutContext {
     pub pane_rects: Vec<(u32, egui::Rect)>,
     /// (surface_id, rect) for all visible surfaces.
     pub surface_rects: Vec<(u32, egui::Rect)>,
-    /// (pane_id, active_tab_index) for each pane.
-    pub active_tabs: Vec<(u32, usize)>,
     /// (pane_id, active_tab_id) for each pane.
     pub active_tab_ids: Vec<(u32, u32)>,
     /// 활성 workspace 의 콘텐츠 영역(탭 바와 pane). 사이드바·상단바·하단바·상태바는 들어가지 않는다.
@@ -37,7 +35,6 @@ impl LayoutContext {
             active_workspace_id: 0,
             pane_rects: Vec::new(),
             surface_rects: Vec::new(),
-            active_tabs: Vec::new(),
             active_tab_ids: Vec::new(),
             workspace_rect: None,
             surface_owners: Vec::new(),
@@ -61,15 +58,13 @@ pub(crate) fn build_layout_context(
         .map(|(id, r)| (*id, crate::adapters::ui::to_egui_rect(*r, scale_factor)))
         .collect();
 
-    let mut active_tabs = Vec::new();
     let mut active_tab_ids = Vec::new();
     let ws = state.active_workspace(engine);
     for &pid in &ws.pane_layout().all_pane_ids() {
-        if let Some(pane) = ws.pane_layout().find_pane(pid) {
-            active_tabs.push((pid, state.navigation.tab_index(pane)));
-            if let Some(tab) = pane.tabs.get(state.navigation.tab_index(pane)) {
-                active_tab_ids.push((pid, tab.id));
-            }
+        if let Some(pane) = ws.pane_layout().find_pane(pid)
+            && let Some(tab) = pane.tabs.get(state.navigation.tab_index(pane))
+        {
+            active_tab_ids.push((pid, tab.id));
         }
     }
 
@@ -108,7 +103,6 @@ pub(crate) fn build_layout_context(
         active_workspace_id: ws.id,
         pane_rects: pane_rects_logical,
         surface_rects,
-        active_tabs,
         active_tab_ids,
         workspace_rect: Some(crate::adapters::ui::to_egui_rect(
             terminal_rect,

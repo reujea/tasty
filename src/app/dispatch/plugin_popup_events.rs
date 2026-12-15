@@ -310,6 +310,7 @@ impl App {
     }
 
     pub(crate) fn dispatch_plugin_popup_events(&mut self) {
+        self.close_gone_plugin_banners();
         drain_plugin_popup_events(
             crate::app::window_access::engines_mut!(self)
                 .sessions()

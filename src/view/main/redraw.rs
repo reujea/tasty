@@ -305,6 +305,10 @@ impl MainView {
             return None;
         };
         self.state.ensure_frame_key_focus(engine);
+        #[cfg(debug_assertions)]
+        {
+            self.state.banners.owner_window = Some(self.base.winit.id().into());
+        }
         self.state.toasts.keyed_pages.clear();
         if self.state.toasts.has_cards() && !self.webviews.is_empty() {
             let scale = self.base.gpu.scale_factor();

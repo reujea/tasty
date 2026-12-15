@@ -80,17 +80,29 @@ impl GpuState {
             let egui::epaint::Primitive::Callback(callback) = &job.primitive else {
                 continue;
             };
-            let Some(body) = callback
+            let popup = callback
                 .callback
-                .downcast_ref::<crate::plugin_bridge::popup_render::PopupMeshPaint>()
-            else {
+                .downcast_ref::<crate::plugin_bridge::popup_render::PopupMeshPaint>();
+            let banner = callback
+                .callback
+                .downcast_ref::<crate::plugin_bridge::banner_render::BannerMeshPaint>();
+            if popup.is_none() && banner.is_none() {
                 continue;
-            };
+            }
             if start < i || !textures.set.is_empty() {
                 self.render_egui_pass(view, textures, &paint_jobs[start..i], screen_descriptor);
                 textures = &empty;
             }
-            self.render_popup_body(view, body, screen_descriptor.size_in_pixels, job.clip_rect);
+            if let Some(body) = popup {
+                self.render_popup_body(view, body, screen_descriptor.size_in_pixels, job.clip_rect);
+            } else if let Some(body) = banner {
+                self.render_banner_body(
+                    view,
+                    body,
+                    screen_descriptor.size_in_pixels,
+                    job.clip_rect,
+                );
+            }
             start = i + 1;
         }
         if start < paint_jobs.len() || !textures.set.is_empty() {

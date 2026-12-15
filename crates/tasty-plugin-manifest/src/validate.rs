@@ -298,7 +298,6 @@ impl Manifest {
         self.validate_contributed_cli(&seen_prefixes)?;
         self.validate_contributed_tools()?;
         self.validate_contributed_commands()?;
-        self.validate_contributed_banners()?;
         self.validate_contributed_windows()?;
         self.validate_contributed_settings_pages()?;
         self.validate_contributed_detectors()?;
@@ -696,44 +695,6 @@ impl Manifest {
         }
         if let Some(action) = &cmd.action {
             Self::validate_action("contributes.commands", &cmd.id, action, surface_kinds)?;
-        }
-        Ok(())
-    }
-
-    fn validate_contributed_banners(&self) -> anyhow::Result<()> {
-        if !self.contributes.banner.is_empty() {
-            let mut seen_banner_ids = HashSet::new();
-            for banner in &self.contributes.banner {
-                if !is_valid_tool_id(&banner.id) {
-                    anyhow::bail!(
-                        "invalid contributes.banner id '{}': must be lowercase ascii + digits + '-', \
-                         start with a letter, length ≤ 64",
-                        banner.id
-                    );
-                }
-                if !seen_banner_ids.insert(banner.id.clone()) {
-                    anyhow::bail!(
-                        "contributes.banner id '{}' declared twice in this manifest",
-                        banner.id
-                    );
-                }
-                if let Some(sz) = &banner.size_hint
-                    && sz.height == 0
-                {
-                    anyhow::bail!(
-                        "contributes.banner '{}': size_hint height must be > 0",
-                        banner.id
-                    );
-                }
-                if let Some(ttl) = banner.ttl_seconds
-                    && ttl == 0
-                {
-                    anyhow::bail!(
-                        "contributes.banner '{}': ttl_seconds must be > 0 (omit for a persistent banner)",
-                        banner.id
-                    );
-                }
-            }
         }
         Ok(())
     }

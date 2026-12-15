@@ -8,20 +8,48 @@ use crate::protocol;
 use super::{BannerInstance, PendingRequestKind, PluginManager};
 
 impl PluginManager {
-    /// Plugin 이 contribute 한 banner 의 새 인스턴스를 연다. plugin process 에
-    /// `banner.open` IPC 를 보내고 host 발급 `instance_id` 를 돌려준다.
-    ///
-    /// surface_id는 호스트가 소유권을 확인한 대상이다. 이 크레이트는 surface 소유자를 조회하지 않는다.
-    /// debug 전용 트리거는 해당 검사를 우회할 수 있다.
-    ///
-    /// 같은 surface에 같은 (plugin_id, banner_id) 인스턴스가 이미 열려 있으면 새로 열지 않고 기존
-    /// instance_id 를 돌려준다(단일 인스턴스 dedup — host 소유 정책).
-    /// plugin 이 실행 중이 아니거나 banner contribute 가 없으면 `None`.
+    pub fn declare_banner(
+        &mut self,
+        plugin_id: &str,
+        banner_id: &str,
+        decl: tasty_plugin_protocol::BannerDecl,
+    ) -> Result<(), String> {
+        self.check_ui_declaration_owner(plugin_id)?;
+        if !tasty_plugin_manifest::is_valid_banner_id(banner_id) {
+            return Err(format!("invalid banner id '{banner_id}'"));
+        }
+        self.banner_decls
+            .insert((plugin_id.into(), banner_id.into()), decl);
+        Ok(())
+    }
+
+    pub(super) fn forget_banners(&mut self, plugin_id: &str) {
+        self.banner_decls.retain(|(owner, _), _| owner != plugin_id);
+        self.banner_instances.retain(|id, inst| {
+            if inst.plugin_id != plugin_id {
+                return true;
+            }
+            self.retired_banners.push((inst.window, *id));
+            false
+        });
+        self.banner_mesh_frames
+            .retain(|_, frame| frame.plugin_id != plugin_id);
+        self.invalidated_banners
+            .retain(|id| self.banner_instances.contains_key(id));
+    }
+
+    /// Removed process-owned instances, drained once by the owner of the UI.
+    pub fn take_retired_banners(&mut self) -> Vec<(u64, u64)> {
+        std::mem::take(&mut self.retired_banners)
+    }
+
+    /// Host has already resolved the target in exactly one owning window.
     pub fn open_banner_instance(
         &mut self,
         plugin_id: &str,
         banner_id: &str,
-        surface_id: u32,
+        target: tasty_plugin_protocol::BannerTarget,
+        window: u64,
         context: serde_json::Value,
     ) -> Option<u64> {
         if !self.processes.contains_key(plugin_id) {
@@ -30,10 +58,16 @@ impl PluginManager {
             );
             return None;
         }
-        if let Some(existing) = self.find_open_banner_instance(plugin_id, banner_id, surface_id) {
+        if let Some(existing) = self.find_open_banner_instance(plugin_id, banner_id, target, window)
+        {
             return Some(existing);
         }
-        let contribute = self.resolve_open_banner_contribute(plugin_id, banner_id)?;
+        let contribute = *self
+            .banner_decls
+            .get(&(plugin_id.into(), banner_id.into()))?;
+        if target.scope_kind() != contribute.scope_kind {
+            return None;
+        }
         let instance_id = self.next_banner_instance_id;
         self.next_banner_instance_id = self.next_banner_instance_id.wrapping_add(1);
         self.banner_instances.insert(
@@ -42,20 +76,26 @@ impl PluginManager {
                 plugin_id: plugin_id.to_string(),
                 banner_id: banner_id.to_string(),
                 contribute,
-                surface_id,
+                target,
+                window,
             },
         );
-        self.send_surface_request(
+        let sent = self.send_owned_surface_request(
             plugin_id,
             protocol::METHOD_BANNER_OPEN,
             json!({
                 "banner_id": banner_id,
                 "instance_id": instance_id,
+                "target":target,
                 "context": context,
             }),
             // banner.open 응답(BannerOpenResult)은 빈 결과 — 무시한다.
             PendingRequestKind::Other,
         );
+        if matches!(sent, super::RemotePublication::NeverSent) {
+            self.banner_instances.remove(&instance_id);
+            return None;
+        }
         Some(instance_id)
     }
 
@@ -64,10 +104,12 @@ impl PluginManager {
         &self,
         plugin_id: &str,
         banner_id: &str,
-        surface_id: u32,
+        target: tasty_plugin_protocol::BannerTarget,
+        window: u64,
     ) -> Option<u64> {
         let (existing, _) = self.banner_instances.iter().find(|(_, inst)| {
-            inst.surface_id == surface_id
+            inst.target == target
+                && inst.window == window
                 && inst.plugin_id == plugin_id
                 && inst.banner_id == banner_id
         })?;
@@ -75,34 +117,6 @@ impl PluginManager {
             "banner.open: '{plugin_id}/{banner_id}' already open (instance {existing}); dedup"
         );
         Some(*existing)
-    }
-
-    /// 매니페스트에 banner가 있고 mesh API 버전이 호환되면 정의를 반환한다.
-    fn resolve_open_banner_contribute(
-        &self,
-        plugin_id: &str,
-        banner_id: &str,
-    ) -> Option<tasty_plugin_manifest::BannerContribute> {
-        let pkg = self.packages.iter().find(|p| p.manifest.id == plugin_id)?;
-        let contribute = pkg
-            .manifest
-            .contributes
-            .banner
-            .iter()
-            .find(|b| b.id == banner_id)
-            .cloned()?;
-        if contribute.rendering == tasty_plugin_manifest::BannerRendering::EguiMesh
-            && pkg.manifest.api_version != tasty_plugin_manifest::HOST_API_VERSION
-        {
-            tracing::warn!(
-                "banner.open: egui-mesh banner '{plugin_id}/{banner_id}' has api_version '{}' \
-                 incompatible with host '{}'; ignoring",
-                pkg.manifest.api_version,
-                tasty_plugin_manifest::HOST_API_VERSION
-            );
-            return None;
-        }
-        Some(contribute)
     }
 
     /// banner 인스턴스를 닫는다. plugin 에 `banner.closed` fire-and-forget IPC 를 보내고
@@ -149,39 +163,38 @@ mod tests {
         let mut manager = PluginManager::new(std::sync::Arc::new(
             tasty_terminal::waker_factory::NoopWakerFactory,
         ));
+        use tasty_plugin_protocol::BannerTarget::Surface;
         for (id, surface_id) in [(1, 10), (2, 20)] {
             manager.banner_instances.insert(
                 id,
                 BannerInstance {
                     plugin_id: "sample".into(),
                     banner_id: "notice".into(),
-                    surface_id,
-                    contribute: serde_json::from_value(
-                        json!({"id":"notice","trigger":{"kind":"ipc"}}),
-                    )
-                    .unwrap(),
+                    target: Surface(surface_id),
+                    window: 9,
+                    contribute: serde_json::from_value(json!({"scope_kind":"surface"})).unwrap(),
                 },
             );
         }
         assert_eq!(
-            manager.find_open_banner_instance("sample", "notice", 10),
+            manager.find_open_banner_instance("sample", "notice", Surface(10), 9),
             Some(1)
         );
         assert_eq!(
-            manager.find_open_banner_instance("sample", "notice", 20),
+            manager.find_open_banner_instance("sample", "notice", Surface(20), 9),
             Some(2)
         );
         assert_eq!(
-            manager.find_open_banner_instance("sample", "notice", 30),
+            manager.find_open_banner_instance("sample", "notice", Surface(30), 9),
             None
         );
         manager.close_banner_instance(1, tasty_plugin_protocol::BannerCloseReason::PluginRequest);
         assert_eq!(
-            manager.find_open_banner_instance("sample", "notice", 10),
+            manager.find_open_banner_instance("sample", "notice", Surface(10), 9),
             None
         );
         assert_eq!(
-            manager.find_open_banner_instance("sample", "notice", 20),
+            manager.find_open_banner_instance("sample", "notice", Surface(20), 9),
             Some(2)
         );
     }

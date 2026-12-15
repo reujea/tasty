@@ -1,7 +1,7 @@
 //! Borrowed plugin presentation data and instance-bound render outputs.
 use crate::adapters::ui::popup::{PopupManager, PopupScope};
 use crate::plugin::PluginManager;
-use crate::plugin::manager::{BannerInstance, EguiMeshFrame, PopupInstance};
+use crate::plugin::manager::{EguiMeshFrame, PopupInstance};
 use tasty_plugin_protocol::{BannerSetContextParams, PopupSetContextParams};
 
 #[derive(Clone, Copy)]
@@ -28,9 +28,6 @@ impl<'a> PluginDisplay<'a> {
             let (scope, rank) = owner.plugin_scope_and_rank(id)?;
             Some((id, self.manager.popup_instance(id)?, scope, rank))
         })
-    }
-    pub(crate) fn banner_instances(self) -> impl Iterator<Item = (u64, &'a BannerInstance)> {
-        self.manager.banner_instances()
     }
     pub(crate) fn needs_egui_mesh_bootstrap(
         self,

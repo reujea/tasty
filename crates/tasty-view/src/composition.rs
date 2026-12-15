@@ -37,7 +37,6 @@ pub trait WindowLayers {
     fn egui(&mut self, view: &wgpu::TextureView, paint: &WindowPaint<'_>, stage: bool);
     fn overlay(&mut self, pixels_per_point: f32);
     fn free_textures(&mut self, textures: &egui::TexturesDelta);
-    fn banners(&mut self, view: &wgpu::TextureView);
     fn capture_and_present(&mut self, output: Self::Image, stage: bool);
 }
 
@@ -76,7 +75,6 @@ impl MainView {
         let egui_ms = start.elapsed().as_secs_f64() * 1000.;
         layers.overlay(paint.screen.pixels_per_point);
         layers.free_textures(paint.textures);
-        layers.banners(&view);
         let start = Instant::now();
         layers.capture_and_present(output, false);
         Some(PaintCost {

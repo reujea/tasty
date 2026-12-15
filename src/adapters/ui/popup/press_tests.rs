@@ -29,7 +29,6 @@ fn layout() -> LayoutContext {
         active_workspace_id: 1,
         pane_rects: vec![(10, l_rect()), (20, r_rect())],
         surface_rects: vec![(L, l_rect()), (R, r_rect())],
-        active_tabs: vec![],
         active_tab_ids: vec![(10, 100), (20, 200)],
         workspace_rect: Some(screen()),
         surface_owners: vec![

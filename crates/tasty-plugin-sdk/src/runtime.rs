@@ -807,6 +807,7 @@ pub(crate) fn dispatch<P: Plugin>(
                 DispatchError::with_code(format!("invalid banner.open params: {e}"), -32602)
             })?;
             plugin.open_banner(crate::plugin::BannerOpenCtx {
+                target: parsed.target,
                 banner_id: parsed.banner_id,
                 instance_id: parsed.instance_id,
                 context: parsed.context,

@@ -1958,84 +1958,9 @@ fn banner_skeleton(extra: &str) -> String {
 }
 
 #[test]
-fn banner_ipc_trigger_parses_with_defaults() {
-    let s = banner_skeleton(
-        r#"
-            [[contributes.banner]]
-            id = "sync-status"
-            trigger = { kind = "ipc" }
-        "#,
-    );
-    let m = parse(&s).expect("banner with ipc trigger should parse");
-    assert_eq!(m.contributes.banner.len(), 1);
-    let b = &m.contributes.banner[0];
-    assert_eq!(b.id, "sync-status");
-    assert!(matches!(b.trigger, BannerTrigger::Ipc));
-    assert_eq!(b.scope, BannerScopeDecl::Surface);
-    assert_eq!(b.rendering, BannerRendering::EguiMesh);
-    assert!(b.ttl_seconds.is_none());
-    assert!(b.size_hint.is_none());
-}
-
-#[test]
-fn banner_with_ttl_and_size_hint() {
-    let s = banner_skeleton(
-        r#"
-            [[contributes.banner]]
-            id = "sync-status"
-            trigger = { kind = "ipc" }
-            ttl_seconds = 6
-            size_hint = { height = 64 }
-        "#,
-    );
-    let m = parse(&s).expect("banner with ttl/size should parse");
-    let b = &m.contributes.banner[0];
-    assert_eq!(b.ttl_seconds, Some(6));
-    assert_eq!(b.size_hint.expect("size_hint set").height, 64);
-}
-
-#[test]
-fn banner_id_must_be_unique() {
-    let s = banner_skeleton(
-        r#"
-            [[contributes.banner]]
-            id = "dup"
-            trigger = { kind = "ipc" }
-            [[contributes.banner]]
-            id = "dup"
-            trigger = { kind = "ipc" }
-        "#,
-    );
-    let err = parse(&s).unwrap_err().to_string();
-    assert!(err.contains("declared twice"), "got: {err}");
-}
-
-#[test]
-fn banner_zero_ttl_rejected() {
-    let s = banner_skeleton(
-        r#"
-            [[contributes.banner]]
-            id = "sync-status"
-            trigger = { kind = "ipc" }
-            ttl_seconds = 0
-        "#,
-    );
-    let err = parse(&s).unwrap_err().to_string();
-    assert!(err.contains("ttl_seconds"), "got: {err}");
-}
-
-#[test]
-fn banner_zero_height_rejected() {
-    let s = banner_skeleton(
-        r#"
-            [[contributes.banner]]
-            id = "sync-status"
-            trigger = { kind = "ipc" }
-            size_hint = { height = 0 }
-        "#,
-    );
-    let err = parse(&s).unwrap_err().to_string();
-    assert!(err.contains("height"), "got: {err}");
+fn legacy_banner_blocks_are_ignored_like_unknown_contributions() {
+    let s = banner_skeleton("[[contributes.banner]]\nid='old'\nttl_seconds=0");
+    parse(&s).expect("runtime declarations are independent of the old block");
 }
 
 #[test]

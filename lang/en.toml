@@ -4357,7 +4357,7 @@ about = "Fire a banner by id into a scope"
 help = "Banner id (e.g. \"mouse-capture\")"
 
 [cli.help._root.debug.banner.show.arg.scope]
-help = "Target scope token: view | workspace:<i> | pane:<id> | tab:<pane>:<i> | surface:<id>"
+help = "Target scope token: view | workspace:<id> | pane:<id> | tab:<id> | surface:<id>"
 
 [cli.help._root.debug.banner.close]
 about = "Close a banner by id (promotes the queue head if it was shown)"
@@ -4725,23 +4725,20 @@ help = "Text to paste. Required for paste and not empty; not used by copy or cut
 [cli.help._root.debug.inject.egui-clipboard.arg.window_id]
 help = "Target window, main or auxiliary (Settings, Preset, Plugins). Omit to send to the focused main window"
 
-[cli.help._root.debug.plugin-banner]
-about = "Plugin-contributed banner force-open/close, bypassing the owning plugin. Debug builds only — `debug banner` is the host built-in banner instead"
-
-[cli.help._root.debug.plugin-banner.open]
+[cli.help._root.debug.banner.open]
 about = "Force-open a plugin-contributed banner on a surface, skipping the ownership check that a real plugin caller would go through"
 
-[cli.help._root.debug.plugin-banner.open.arg.banner_id]
+[cli.help._root.debug.banner.open.arg.banner_id]
 help = "Banner id declared by the owning plugin"
 
-[cli.help._root.debug.plugin-banner.open.arg.surface]
+[cli.help._root.debug.banner.open.arg.surface]
 help = "Target surface id (defaults to the current surface)"
 
-[cli.help._root.debug.plugin-banner.close]
+[cli.help._root.debug.banner.close-instance]
 about = "Close a plugin banner instance by id"
 
-[cli.help._root.debug.plugin-banner.close.arg.instance_id]
-help = "Banner instance id returned by `plugin-banner open`"
+[cli.help._root.debug.banner.close-instance.arg.instance_id]
+help = "Banner instance id returned by `banner open`"
 
 [cli.help._root.debug.webview-history]
 about = "Reproduce a user navigation on an html surface: open an address as if typed into the address bar, or go back, forward, reload or stop. Debug builds only — it stands in for user navigation"

@@ -141,6 +141,21 @@ impl App {
             self.handle_ipc_popup_show(&call);
             return;
         }
+        if call.method == tasty_plugin_protocol::METHOD_BANNER_DECLARE {
+            if let Some(mgr) = self.plugin_manager.as_mut() {
+                let result = super::plugin_banner::declare_banner(mgr, &call);
+                match result {
+                    Ok(()) => mgr.send_plugin_call_result(&call, Some(json!({})), None, None),
+                    Err(e) => mgr.send_plugin_call_result(
+                        &call,
+                        None,
+                        Some(format!("banner.declare: {e}")),
+                        Some(-32602),
+                    ),
+                }
+            }
+            return;
+        }
         if call.method == "banner.open" {
             self.handle_ipc_banner_open(&call);
             return;
@@ -322,28 +337,19 @@ impl App {
 
     /// 권한은 진입부 게이트, surface 소유권은 open_plugin_banner에서 검사한다.
     fn handle_ipc_banner_open(&mut self, call: &PendingPluginCall) {
-        let (result, error) = {
-            let banner_id = call.params.get("banner_id").and_then(|v| v.as_str());
-            // 범위를 넘는 ID를 잘라 다른 surface ID로 바꾸지 않는다.
-            let surface_id =
-                crate::adapters::ipc::handler::params::read_u32(&call.params, "surface_id");
-            match (banner_id, surface_id) {
-                (Some(bid), Ok(Some(sid))) => {
-                    let bid = bid.to_string();
-                    match self.open_plugin_banner(Some(&call.plugin_id), &bid, sid) {
-                        Ok(iid) => (Some(json!({ "instance_id": iid })), None),
-                        Err(e) => (None, Some(e)),
-                    }
-                }
-                (_, Err(msg)) => (None, Some(format!("banner.open: {msg}"))),
-                _ => (
-                    None,
-                    Some("banner.open: missing 'banner_id' or 'surface_id'".to_string()),
-                ),
-            }
-        };
+        let result =
+            serde_json::from_value::<tasty_plugin_protocol::BannerShowParams>(call.params.clone())
+                .map_err(|e| format!("banner.open: {e}"))
+                .and_then(|p| {
+                    self.open_plugin_banner(Some(&call.plugin_id), &p.banner_id, p.target)
+                });
         if let Some(mgr) = self.plugin_manager.as_mut() {
-            mgr.send_plugin_call_result(call, result, error, None);
+            match result {
+                Ok(iid) => {
+                    mgr.send_plugin_call_result(call, Some(json!({"instance_id":iid})), None, None)
+                }
+                Err(e) => mgr.send_plugin_call_result(call, None, Some(e), Some(-32602)),
+            }
         }
     }
 

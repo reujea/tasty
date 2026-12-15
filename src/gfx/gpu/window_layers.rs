@@ -1,6 +1,5 @@
 use super::{
-    GpuState, ImePreeditState, MainViewState, PhysicalRect, stall_watchdog,
-    surface_frame::SurfaceFrame,
+    GpuState, ImePreeditState, MainViewState, stall_watchdog, surface_frame::SurfaceFrame,
 };
 use tasty_view::composition::{WindowLayers, WindowPaint};
 use tasty_view::terminal_pass::{TerminalPaintRegion, TerminalPassCost};
@@ -9,7 +8,6 @@ pub(super) struct MainWindowLayers<'a> {
     pub gpu: &'a mut GpuState,
     pub state: &'a mut MainViewState,
     pub surfaces: Option<&'a SurfaceFrame>,
-    pub banners: &'a [(u64, PhysicalRect)],
     pub selection: Option<&'a tasty_selection::TextSelection>,
     pub vi_cursor: Option<(u32, tasty_selection::SelectionPoint)>,
     pub preedit: Option<&'a ImePreeditState>,
@@ -75,9 +73,6 @@ impl WindowLayers for MainWindowLayers<'_> {
     }
     fn free_textures(&mut self, textures: &egui::TexturesDelta) {
         self.gpu.free_egui_textures(textures);
-    }
-    fn banners(&mut self, view: &wgpu::TextureView) {
-        self.gpu.render_egui_mesh_banners(view, self.banners);
     }
     fn capture_and_present(&mut self, output: Self::Image, _stage: bool) {
         if let Some(path) = self.gpu.pending_screenshot.take() {

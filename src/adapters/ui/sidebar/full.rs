@@ -479,6 +479,7 @@ pub(crate) fn webview_notice_cards(
         .quiet_popup_rects()
         .into_iter()
         .chain(webview_holes(state))
+        .chain(state.banners.card_rects())
         .map(|r| {
             crate::model::LogicalRect {
                 x: crate::model::LogicalPx(r.min.x),

@@ -296,10 +296,6 @@ pub enum DebugCommands {
     /// (input reproduction has no release surface).
     #[command(subcommand)]
     Inject(InjectDebugCommands),
-    /// Plugin-contributed banner force-open/close, bypassing the owning plugin.
-    /// Debug builds only — `debug banner` is the host built-in banner instead.
-    #[command(subcommand)]
-    PluginBanner(PluginBannerDebugCommands),
     /// Reproduce a user navigation on an html surface: open an address as if
     /// typed into the address bar, or go back, forward, reload or stop.
     /// Debug builds only — it stands in for user navigation.
@@ -498,6 +494,22 @@ pub enum RemoteDownloadDebugCommands {
 #[cfg(debug_assertions)]
 #[derive(Subcommand)]
 pub enum BannerDebugCommands {
+    /// Force-open a plugin-contributed banner on a surface, skipping the
+    /// ownership check that a real plugin caller would go through.
+    Open {
+        /// Banner id declared by the owning plugin.
+        #[arg(long)]
+        banner_id: String,
+        /// Target surface id (defaults to the current surface).
+        #[arg(long)]
+        surface: Option<u32>,
+    },
+    /// Close a plugin banner instance by id.
+    CloseInstance {
+        /// Banner instance id returned by `banner open`.
+        #[arg(long)]
+        instance_id: u64,
+    },
     /// List built-in banner definitions + current shown/queued state
     List,
     /// Fire a banner by id into a scope
@@ -505,7 +517,7 @@ pub enum BannerDebugCommands {
         /// Banner id (e.g. "mouse-capture")
         #[arg(long)]
         banner_id: String,
-        /// Target scope token: view | workspace:<i> | pane:<id> | tab:<pane>:<i> | surface:<id>
+        /// Target scope token: view | workspace:<id> | pane:<id> | tab:<id> | surface:<id>
         #[arg(long)]
         scope: String,
     },
@@ -787,26 +799,5 @@ pub enum InjectDebugCommands {
         /// Target window, main or auxiliary (Settings, Preset, Plugins). Omit to send to the focused main window
         #[arg(long)]
         window_id: Option<u64>,
-    },
-}
-
-#[cfg(debug_assertions)]
-#[derive(Subcommand)]
-pub enum PluginBannerDebugCommands {
-    /// Force-open a plugin-contributed banner on a surface, skipping the
-    /// ownership check that a real plugin caller would go through.
-    Open {
-        /// Banner id declared by the owning plugin.
-        #[arg(long)]
-        banner_id: String,
-        /// Target surface id (defaults to the current surface).
-        #[arg(long)]
-        surface: Option<u32>,
-    },
-    /// Close a plugin banner instance by id.
-    Close {
-        /// Banner instance id returned by `plugin-banner open`.
-        #[arg(long)]
-        instance_id: u64,
     },
 }

@@ -29,13 +29,14 @@ pub use popup_spec::{
 };
 pub use protocol::{
     AuthAck, AuthAckEnvelope, AuthMessage, BannerBodyCutWire, BannerCloseReason,
-    BannerClosedParams, BannerOpenParams, BannerOpenResult, BannerSetContextParams,
+    BannerClosedParams, BannerDecl, BannerDeclareParams, BannerOpenParams, BannerOpenResult,
+    BannerScopeKind, BannerSetContextParams, BannerShowParams, BannerSizeHint, BannerTarget,
     CommandInvokeParams, CopyTargetWire, EventDispatchParams, ExtensionHookInvokeParams,
     ExtensionHookKind, ExtensionHookMode, ExtensionHookPhase, ExtensionHookResult,
-    HandleChannelMessage, ImeCursorWire, ImeWire, IpcCallResult, ModifiersWire, PixelRect,
-    PluginEvent, PluginRequest, PluginResponse, PointerButtonWire, PopupCloseReason,
-    PopupClosedParams, PopupOpenParams, PopupOpenResult, PopupSetContextParams, RawInputEventWire,
-    RawInputWire, RectWire, SharedBufferCreateParams, SharedBufferCreateResult,
+    HandleChannelMessage, ImeCursorWire, ImeWire, IpcCallResult, METHOD_BANNER_DECLARE,
+    ModifiersWire, PixelRect, PluginEvent, PluginRequest, PluginResponse, PointerButtonWire,
+    PopupCloseReason, PopupClosedParams, PopupOpenParams, PopupOpenResult, PopupSetContextParams,
+    RawInputEventWire, RawInputWire, RectWire, SharedBufferCreateParams, SharedBufferCreateResult,
     SharedBufferDirtyParams, SharedBufferId, SurfaceResult, SurfaceSetContextParams, ThemeWire,
     WebviewNavigationAttemptParams,
 };

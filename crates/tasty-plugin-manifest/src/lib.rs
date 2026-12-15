@@ -34,6 +34,11 @@ pub use host_version::{
 };
 pub use kind_capabilities::SurfaceKindCapabilityDecl;
 pub use package::PluginPackage;
+/// Runtime plugin UI declarations share the same local id grammar.
+pub fn is_valid_banner_id(id: &str) -> bool {
+    validators::is_valid_tool_id(id)
+}
+
 pub use popup::{DEFAULT_POPUP_SIZE, PopupLayout, is_valid_popup_id, validate_popup_decl};
 pub use remote_attach::RemoteAttachDecl;
 pub use settings_rule::{
@@ -41,8 +46,7 @@ pub use settings_rule::{
     SettingValue, TypedInteger, conform_pages, judge_relations, keep_integer_chars,
 };
 pub use types::{
-    AutoWaitDecl, BannerContribute, BannerRendering, BannerScopeDecl, BannerSizeHint,
-    BannerTrigger, BindingMode, CliArg, CliArgGroup, CliArgType, CliCommandDecl, CliOutputDecl,
+    AutoWaitDecl, BindingMode, CliArg, CliArgGroup, CliArgType, CliCommandDecl, CliOutputDecl,
     CliSubcommandDecl, CommandDecl, CommandScope, CompletionStrategyDecl, Contributes, Entry,
     EnvValuePrefixDecl, EventEmittedDecl, EventHookDecl, EventStability, ExtendsDecl,
     HOOK_TIMEOUT_MS_MAX, HOST_API_VERSION, HookEventDecl, HookMode, IpcHookDecl, IpcNamespaceDecl,

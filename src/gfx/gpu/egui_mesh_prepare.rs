@@ -941,17 +941,18 @@ impl GpuState {
         }
     }
 
-    /// Decode the published banners and remember which instances can draw this frame.
+    /// Decode the published banners before egui visits their paint markers.
     pub(super) fn prepare_plugin_banners(
         &mut self,
         regions: &[(u64, PhysicalRect)],
         frames: &HashMap<u64, MeshFrame>,
-    ) -> Vec<(u64, PhysicalRect)> {
+    ) {
         if !prune_mesh_targets(&mut self.egui_mesh_banner_targets, regions) {
-            return Vec::new();
+            return;
         }
-        let mut visible = Vec::with_capacity(regions.len());
-        for (iid, rect) in regions {
+        self.egui_mesh_banner_targets
+            .retain(|id, _| frames.contains_key(id));
+        for (iid, _) in regions {
             let Some(packet) = frames.get(iid) else {
                 continue;
             };
@@ -1012,30 +1013,26 @@ impl GpuState {
             } else if awaiting {
                 self.egui_mesh_banner_full_requests.insert(*iid);
             }
-
-            visible.push((*iid, *rect));
         }
-        visible
     }
 
-    pub(super) fn render_egui_mesh_banners(
+    pub(super) fn render_banner_body(
         &mut self,
         view: &wgpu::TextureView,
-        regions: &[(u64, PhysicalRect)],
+        body: &crate::plugin_bridge::banner_render::BannerMeshPaint,
+        size: [u32; 2],
+        clip: egui::Rect,
     ) {
-        let size_in_pixels = [self.size.width, self.size.height];
-        for (iid, rect) in regions {
-            if let Some(t) = self.egui_mesh_banner_targets.get_mut(iid) {
-                composite_mesh_target(
-                    &self.device,
-                    &self.queue,
-                    t,
-                    view,
-                    *rect,
-                    size_in_pixels,
-                    None,
-                );
-            }
+        if let Some(target) = self.egui_mesh_banner_targets.get_mut(&body.instance) {
+            composite_mesh_target(
+                &self.device,
+                &self.queue,
+                target,
+                view,
+                body.region,
+                size,
+                Some(std::slice::from_ref(&clip)),
+            );
         }
     }
 }
