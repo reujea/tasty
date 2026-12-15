@@ -816,16 +816,19 @@ impl App {
             );
             return;
         };
+        let origin = belonging.origin(ws_id, surface_id, &source);
+        let attention = origin.surface();
         let created_id = merge.add(
             &mut engine.live.notifications,
-            ws_id,
-            surface_id,
+            origin,
             title.clone(),
             body.clone(),
             level,
         );
         if let Some(nid) = created_id {
-            engine.raise_attention(surface_id, AttentionKind::Completion);
+            if let Some(sid) = attention {
+                engine.raise_attention(sid, AttentionKind::Completion);
+            }
             // attach client 몫의 소리는 client가 낸다. 저장·attention·훅은 서버에 그대로 남는다.
             // 소리 없는 알림(벨 알림)은 어느 쪽에서도 소리를 내지 않는다.
             let client_plays = sound

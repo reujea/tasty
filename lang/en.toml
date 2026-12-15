@@ -982,6 +982,9 @@ pty_exited_removed_title = "Exited headless PTYs removed"
 pty_exited_removed_body = "PTY {} had already exited. Its exit result was kept for 5 minutes and has been removed."
 
 [notification_panel]
+source_plugin = "Plugin {}"
+source_host = "Host"
+source_none = "No source"
 errors = "Errors"
 warnings = "Warnings"
 info = "Info"

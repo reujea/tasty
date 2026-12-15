@@ -15,6 +15,7 @@ fn row(id: u64, title: &'static str) -> NotificationRow<'static> {
         unread: true,
         body: "A body that wraps inside the narrow popup and can be expanded.",
         source: "workspace",
+        can_jump: true,
         source_closed: false,
         time: "1m",
     }

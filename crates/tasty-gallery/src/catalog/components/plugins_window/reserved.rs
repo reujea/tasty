@@ -232,6 +232,7 @@ fn notice(ui: &mut egui::Ui, theme: &Theme, lang: &str, id: &str) {
         title: &title,
         body: copy(lang, "plugin_notice.reserved_id_body"),
         source: "",
+        can_jump: false,
         source_closed: false,
         time: "now",
     };

@@ -153,9 +153,9 @@ fn many_starts_with_the_same_text_are_all_kept() {
     assert!(found.iter().all(|w| w == &found[0]), "{found:?}");
 }
 
-/// 받을 workspace 가 없으면 경고를 남겨 두고, 생긴 뒤에 옮긴다. 바꾼 값이 없는 기동은 경고가 없다.
+/// 경고는 플러그인 출처로 남긴다. 바꾼 값이 없는 기동은 경고가 없다.
 #[test]
-fn warnings_wait_until_a_workspace_exists() {
+fn warnings_belong_to_the_plugin() {
     crate::i18n::init("en");
     let mut notices = PluginSettingsNotices::default();
     let mut unchanged = one_start();
@@ -165,11 +165,19 @@ fn warnings_wait_until_a_workspace_exists() {
     notices.replaced(&[one_start()]);
     let mut session = crate::state::tests::test_state().1;
     let mut engine = session.borrow_mut();
-    assert_eq!(notices.deliver_to(&mut engine, None), 0);
-    assert!(notices.has_pending());
-    assert!(warnings(&engine).is_empty());
     assert_eq!(notices.deliver(&mut engine), 1);
     assert_eq!(warnings(&engine).len(), 1);
+    assert_eq!(
+        engine
+            .live
+            .notifications
+            .all()
+            .next()
+            .unwrap()
+            .source
+            .plugin_id(),
+        Some(one_start().plugin_id.as_str())
+    );
 }
 
 /// 바꾼 값의 경고는 알림 패널이 그리는 본문에만 전 값·새 값을 싣는다. 다른 플러그인이 읽는 IPC 두 곳(`notification.list`
@@ -201,6 +209,10 @@ fn replaced_values_stay_out_of_the_ipc_list_and_event() {
     let rows = list.as_array().expect("list rows");
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["body"], "");
+    assert_eq!(rows[0]["source_kind"], "plugin");
+    assert_eq!(rows[0]["plugin_id"], one_start().plugin_id);
+    assert_eq!(rows[0]["workspace_id"], serde_json::Value::Null);
+    assert_eq!(rows[0]["surface_id"], serde_json::Value::Null);
     let listed = list.to_string();
     for value in values {
         assert!(

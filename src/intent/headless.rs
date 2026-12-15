@@ -254,13 +254,22 @@ fn handle_core_event(core: &mut AppServices, engine: &mut EngineMut<'_>, event: 
             title,
             body,
             // 헤드리스에서는 알림음을 재생하지 않는다. 대상을 점유한 attach client가 있으면 넘긴다.
-            source: _,
+            source,
             merge,
             terminal_event: _,
             belonging,
             sound,
         } => {
-            if push_notification(engine, ws_id, surface_id, title, body, level, merge) && sound {
+            if push_notification(
+                engine,
+                ws_id,
+                belonging.origin(ws_id, surface_id, &source),
+                title,
+                body,
+                level,
+                merge,
+            ) && sound
+            {
                 engine.hand_notification_sound_to_attach_client(ws_id, surface_id, belonging);
             }
         }
@@ -384,7 +393,7 @@ fn system_notice_placement(
 fn push_notification(
     engine: &mut EngineMut<'_>,
     ws_id: u32,
-    surface_id: u32,
+    origin: crate::notification::NotificationSource,
     title: String,
     body: String,
     level: crate::notification::NotificationLevel,
@@ -394,17 +403,11 @@ fn push_notification(
         tracing::warn!(ws_id, "NotificationPushRequested: workspace not found");
         return false;
     }
+    let attention = origin.surface();
     let created = merge
-        .add(
-            &mut engine.live.notifications,
-            ws_id,
-            surface_id,
-            title,
-            body,
-            level,
-        )
+        .add(&mut engine.live.notifications, origin, title, body, level)
         .is_some();
-    if created {
+    if created && let Some(surface_id) = attention {
         // 기존 알림에 합친 경우에는 attention을 다시 올리지 않는다.
         engine.raise_attention(surface_id, AttentionKind::Completion);
     }
@@ -632,8 +635,8 @@ mod tests {
     }
 
     /// Given workspace를 점유하고 효과를 선언한 client, When headless drain이 알림을 저장한다, Then
-    /// 놓였을 뿐인 알림은 저장만 되고 소리 프레임이 없으며 속한 알림은 프레임 하나다. 놓인 알림이
-    /// 먼저 만든 항목에 속한 알림이 합쳐지면 항목 하나에 프레임이 없다.
+    /// 놓였을 뿐인 알림은 저장만 되고 소리 프레임이 없으며 속한 알림은 프레임 하나다. 출처가
+    /// 다른 알림은 나누고 같은 출처의 반복만 병합한다.
     #[test]
     fn headless_hands_only_sounds_of_notifications_that_belong_to_the_workspace() {
         use crate::app::command::NotificationBelonging::{self, Placed, Workspace};
@@ -697,12 +700,22 @@ mod tests {
         drain_pending_intents(&mut core, &mut state, &mut engine);
         assert_eq!((unread(&engine), sounds()), (2, 1), "속한 알림");
 
-        // 같은 레벨의 속한 알림은 먼저 놓인 항목(info)에 합쳐져 소리를 만들지 않는다.
+        // 같은 레벨이어도 출처가 다르면 독립적으로 알린다.
+        let items = engine.live.notifications.all().count();
+        push(&mut state, info, NotificationMerge::Coalesce, Workspace);
+        drain_pending_intents(&mut core, &mut state, &mut engine);
+        assert_eq!(engine.live.notifications.all().count(), items + 1);
+        assert_eq!(sounds(), 1);
+        assert_eq!(
+            engine.live.notifications.unread_counts(Some(ws_id)).total(),
+            2
+        );
+
         let items = engine.live.notifications.all().count();
         push(&mut state, info, NotificationMerge::Coalesce, Workspace);
         drain_pending_intents(&mut core, &mut state, &mut engine);
         assert_eq!(engine.live.notifications.all().count(), items);
-        assert_eq!(sounds(), 0, "놓인 항목에 합쳐진 알림");
+        assert_eq!(sounds(), 0, "같은 출처에 합쳐진 알림");
 
         // 별도 저장한 시스템 사건은 뒤에 오는 워크스페이스 알림의 소리를 막지 않는다.
         push(&mut state, error, NotificationMerge::Separate, Placed);

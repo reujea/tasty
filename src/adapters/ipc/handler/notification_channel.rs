@@ -45,7 +45,7 @@ pub(crate) fn acknowledge(engine: &mut EngineMut<'_>, selection: &Selection) -> 
             n.id == id
                 && selection
                     .workspace
-                    .is_none_or(|ws| n.source_workspace == ws)
+                    .is_none_or(|ws| n.source.workspace() == Some(ws))
         })
     });
     let ids: Vec<_> = engine
@@ -57,7 +57,7 @@ pub(crate) fn acknowledge(engine: &mut EngineMut<'_>, selection: &Selection) -> 
                 && selection.id.is_none_or(|id| n.id == id)
                 && selection
                     .workspace
-                    .is_none_or(|ws| n.source_workspace == ws)
+                    .is_none_or(|ws| n.source.workspace() == Some(ws))
         })
         .map(|n| n.id)
         .collect();

@@ -1,8 +1,6 @@
 //! 플러그인 매니저의 기동·연결 실패, 자동 비활성화, 예약 id 거부를 알림으로 남긴다. GUI와 헤드리스가 같이 쓴다.
 //!
-//! 매니저는 실패 보고를 쌓아 두고 호스트가 꺼낸다. 알림을 남길 workspace가 없으면 꺼내지 않으므로
-//! 첫 창·워크스페이스가 준비되기 전 부팅 중 실패도 버려지지 않는다. 사용자가 끈 plugin은 기동하지
-//! 않으므로 보고가 생기지 않는다. 묶음 기준은 매니저(`start_status`)가 정한다.
+//! 알림 저장소가 준비되면 작업 공간과 무관하게 보고를 옮긴다.
 
 use tasty_host_plugin::manager::{FailureKind, FailureReport};
 
@@ -15,30 +13,26 @@ pub(crate) fn report_plugin_failures(mgr: &mut PluginManager, engine: &mut Engin
     if !mgr.has_failure_reports() {
         return 0;
     }
-    let ws_id = engine.workspace_at(0).map(|ws| ws.id);
-    deliver(mgr, engine, ws_id)
-}
-
-fn deliver(mgr: &mut PluginManager, engine: &mut EngineMut<'_>, ws_id: Option<u32>) -> usize {
-    let Some(ws_id) = ws_id else {
-        // 알림 저장소의 출처가 없다. 보고는 매니저에 남겨 다음 pump 에서 옮긴다.
-        return 0;
-    };
     let reports = mgr.take_failure_reports();
     let count = reports.len();
     for report in reports {
         let (level, title, body) = notice(&report);
-        post_plugin_notice(engine, ws_id, level, title, body, None);
+        let plugin_id = match report {
+            FailureReport::Failed { plugin_id, .. }
+            | FailureReport::ReservedId { plugin_id }
+            | FailureReport::AutoDisabled { plugin_id, .. } => plugin_id,
+        };
+        post_plugin_notice(engine, plugin_id, level, title, body, None);
     }
     count
 }
 
-/// 플러그인 알림 하나를 이 engine 의 workspace 에 남긴다. 서로 다른 plugin 의 실패나 같은 plugin 의 실패와 자동
+/// 플러그인 알림 하나를 플러그인 ID와 함께 남긴다. 서로 다른 plugin 의 실패나 같은 plugin 의 실패와 자동
 /// 비활성화는 각각 다른 사건이다. 병합 창 안에 이어 나와도 합치지 않아 제목과 본문을 잃지 않는다.
 /// `ipc_body`가 있으면 알림 목록 IPC와 `NotificationCreated` 이벤트에는 `body` 대신 그것을 싣는다.
 pub(crate) fn post_plugin_notice(
     engine: &mut EngineMut<'_>,
-    ws_id: u32,
+    plugin_id: String,
     level: NotificationLevel,
     title: String,
     body: String,
@@ -46,8 +40,7 @@ pub(crate) fn post_plugin_notice(
 ) {
     let event_body = ipc_body.clone().unwrap_or_else(|| body.clone());
     let id = engine.live.notifications.add_separate_with_ipc_body(
-        ws_id,
-        0,
+        crate::notification::NotificationSource::Plugin(plugin_id),
         title.clone(),
         body,
         ipc_body,

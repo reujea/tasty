@@ -6,7 +6,7 @@
 //! 두고(플러그인·페이지·규칙마다 그 규칙에 든 값의 사본), 다음 판정에서 규칙이 성립하면 지운다. 그래서 값이
 //! A→B→A 로 돌아와 다시 어긋나면 다시 알린다. 같은 문장을 쓰는 다른 규칙은 서로 다른 기록이다.
 //!
-//! 맞춤은 workspace 가 없을 때(첫 창 부팅 중)도 일어나므로 경고는 이 보류 목록에 쌓았다가 받을 workspace 가 생기면
+//! 맞춤은 workspace 가 없을 때(첫 창 부팅 중)도 일어나므로 경고는 이 보류 목록에 쌓았다가 알림 저장소가 준비되면
 //! 옮긴다. 보류 목록에는 상한과 되풀이 억제가 없다: 시작 때 많은 플러그인이 바뀌어도, 서로 다른 기동의 경고가 같은
 //! 문구여도 하나도 버리지 않는다. 옮기는 길은 다른 플러그인 알림(`plugin_failure_notice`)과 같다.
 
@@ -21,6 +21,7 @@ use crate::runtime::engine_access::EngineMut;
 /// 옮기기를 기다리는 경고 하나.
 #[derive(Debug, Clone, PartialEq)]
 struct PendingNotice {
+    plugin_id: String,
     title: String,
     body: String,
     /// IPC(알림 목록, `notification.created`)에 싣는 본문. `None`이면 `body`다.
@@ -80,6 +81,7 @@ impl PluginSettingsNotices {
             return;
         }
         self.pending.push(PendingNotice {
+            plugin_id: plugin.plugin_id.clone(),
             title: crate::i18n::t_fmt("plugin_notice.settings_mismatch_title", &plugin.plugin_id),
             body: tasty_i18n::t_args(
                 "plugin_notice.settings_mismatch_body",
@@ -113,6 +115,7 @@ impl PluginSettingsNotices {
                 })
                 .collect();
             self.pending.push(PendingNotice {
+                plugin_id: plugin.plugin_id.clone(),
                 title: crate::i18n::t_fmt(
                     "plugin_notice.settings_changed_title",
                     &plugin.plugin_id,
@@ -133,25 +136,17 @@ impl PluginSettingsNotices {
         !self.pending.is_empty()
     }
 
-    /// 쌓인 경고를 이 engine 의 첫 workspace 에 옮긴다. workspace 가 없으면 남겨 둔다. 옮긴 건수를 돌려준다.
+    /// 쌓인 경고를 이 engine 의 알림 저장소에 옮긴다. 옮긴 건수를 돌려준다.
     pub(crate) fn deliver(&mut self, engine: &mut EngineMut<'_>) -> usize {
         if self.pending.is_empty() {
             return 0;
         }
-        let ws_id = engine.workspace_at(0).map(|ws| ws.id);
-        self.deliver_to(engine, ws_id)
-    }
-
-    fn deliver_to(&mut self, engine: &mut EngineMut<'_>, ws_id: Option<u32>) -> usize {
-        let Some(ws_id) = ws_id else {
-            return 0;
-        };
         let pending = std::mem::take(&mut self.pending);
         let count = pending.len();
         for notice in pending {
             crate::app::plugin_failure_notice::post_plugin_notice(
                 engine,
-                ws_id,
+                notice.plugin_id,
                 NotificationLevel::Warning,
                 notice.title,
                 notice.body,

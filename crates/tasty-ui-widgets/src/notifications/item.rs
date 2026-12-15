@@ -242,17 +242,18 @@ pub(super) fn draw(
         egui::vec2(plan.content_width.value(), th.button_height_sm().value()),
         egui::Layout::right_to_left(egui::Align::Center),
         |ui| {
-            if Button::new(labels.jump)
-                .size(ControlSize::Sm)
-                .variant(ButtonVariant::Ghost)
-                .enabled(!row.source_closed)
-                .show(ui, th)
-                .on_hover_text(if row.source_closed {
-                    labels.source_closed
-                } else {
-                    row.source
-                })
-                .clicked()
+            if row.can_jump
+                && Button::new(labels.jump)
+                    .size(ControlSize::Sm)
+                    .variant(ButtonVariant::Ghost)
+                    .enabled(!row.source_closed)
+                    .show(ui, th)
+                    .on_hover_text(if row.source_closed {
+                        labels.source_closed
+                    } else {
+                        row.source
+                    })
+                    .clicked()
             {
                 action = Some(NotificationAction::Jump(row.id));
             }

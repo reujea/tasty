@@ -696,29 +696,20 @@ fn dispatch_headless_event(
     std::ops::ControlFlow::Continue(())
 }
 
-/// 복원·저장 알림을 엔진의 첫 workspace에 넣는다. workspace가 생기기 전이면 다음 차례로 미룬다.
+/// 복원·저장 알림을 엔진에 호스트 출처로 남긴다.
 #[cfg(not(feature = "gui"))]
 fn deliver_headless_recovery_notices(
     app: &mut crate::app::App,
     session: &mut crate::runtime::engine_session::EngineSession,
 ) {
     let notices = app.journal.take_notices();
-    let Some(workspace) = session
-        .core_state
-        .local_workspaces()
-        .first()
-        .map(|ws| ws.id)
-    else {
-        app.journal.defer_notices(notices);
-        return;
-    };
     for notice in crate::app::journal::notices::merge_same_level(notices) {
         tracing::warn!("{}: {}", notice.title, notice.body);
-        session.live.notifications.add_separate(
-            workspace,
-            0,
+        session.live.notifications.add_separate_with_ipc_body(
+            crate::notification::NotificationSource::Host,
             notice.title,
             notice.body,
+            None,
             notice.level,
         );
     }

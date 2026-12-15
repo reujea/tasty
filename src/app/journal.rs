@@ -412,14 +412,6 @@ impl JournalApplication {
         std::mem::take(&mut self.notices)
     }
 
-    /// 아직 받을 곳이 없어 전달하지 못한 알림을 다시 넣는다.
-    #[cfg(not(feature = "gui"))]
-    pub(crate) fn defer_notices(&mut self, notices: Vec<notices::RecoveryNotice>) {
-        let mut later = notices;
-        later.append(&mut self.notices);
-        self.notices = later;
-    }
-
     /// 복원하지 못한 surface를 경고 알림으로 옮긴다. 그 surface는 빈 상태로 다시 시작한다.
     fn report_payload_failures(&mut self) {
         for failure in self.restorations.take_failures() {

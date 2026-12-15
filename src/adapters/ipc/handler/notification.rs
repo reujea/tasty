@@ -18,8 +18,10 @@ pub fn handle_notification_list(
                 "level": n.level,
                 "title": n.title,
                 "body": n.ipc_body(),
-                "workspace_id": n.source_workspace,
-                "surface_id": n.source_surface,
+                "source_kind": n.source.kind(),
+                "plugin_id": n.source.plugin_id(),
+                "workspace_id": n.source.workspace(),
+                "surface_id": n.source.surface(),
                 "read": n.read,
             })
         })

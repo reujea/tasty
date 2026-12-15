@@ -61,20 +61,37 @@ pub(crate) enum NotificationMerge {
     Separate,
 }
 
+impl NotificationBelonging {
+    pub(crate) fn origin(
+        self,
+        ws: u32,
+        surface: u32,
+        producer: &str,
+    ) -> crate::notification::NotificationSource {
+        use crate::notification::NotificationSource;
+        match self {
+            Self::Workspace => NotificationSource::target(ws, surface),
+            Self::Placed if producer == "host" => NotificationSource::None,
+            Self::Placed => NotificationSource::Host,
+        }
+    }
+}
+
 impl NotificationMerge {
     /// 새 항목을 만들었으면 그 ID를, 앞 항목에 합쳤으면 `None`을 돌려준다.
     pub(crate) fn add(
         self,
         store: &mut crate::notification::NotificationStore,
-        ws_id: u32,
-        surface_id: u32,
+        source: crate::notification::NotificationSource,
         title: String,
         body: String,
         level: crate::notification::NotificationLevel,
     ) -> Option<u64> {
         match self {
-            Self::Coalesce => store.add_with_level(ws_id, surface_id, title, body, level),
-            Self::Separate => Some(store.add_separate(ws_id, surface_id, title, body, level)),
+            Self::Coalesce => store.add_from(source, title, body, level),
+            Self::Separate => {
+                Some(store.add_separate_with_ipc_body(source, title, body, None, level))
+            }
         }
     }
 }

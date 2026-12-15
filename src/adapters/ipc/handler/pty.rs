@@ -955,7 +955,7 @@ pub(crate) mod tests {
         isolate_shell(&mut session);
         let mut e = session.borrow_mut();
         let (mut c, _home) = core();
-        let ws = e.workspace_at(0).expect("fixture workspace").id;
+
         // spawn and list sweep against the real clock from the fake clock's fixed start, so the
         // limit must be out of reach of real time. The reclaim below alone decides the expiry:
         // last_activity is not later than now, so now + limit is at least the limit past it.
@@ -990,7 +990,7 @@ pub(crate) mod tests {
             notice.level,
             crate::notification::NotificationLevel::Warning
         );
-        assert_eq!(notice.source_workspace, ws);
+        assert_eq!(notice.source, crate::notification::NotificationSource::Host);
         assert_eq!(
             notice.title,
             crate::i18n::t("notification.pty_idle_timeout_title")

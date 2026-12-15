@@ -21,6 +21,8 @@
 
 ### Fixed
 
+- 알림 목록에 플러그인과 호스트 출처를 구분하고 이동할 대상이 없으면 Jump를 숨긴다. `notification.list`는 출처가 없는 ID를 null로 반환한다. [알림](docs/features/notifications/index.md)
+
 - 터미널을 좁혔다가 높이를 줄여도 긴 줄의 뒷부분이 기록에 남는다. 지운 줄은 다시 넓혀도 되살아나지 않는다. [터미널](docs/surfaces/terminal/index.md)
 
 - 화면 배율이 바뀔 때 이전 글꼴 크기로 터미널을 한 번 더 조정하던 문제를 고쳤다. [프레임 흐름](docs/dev-guide/gpu-rendering.md#프레임-흐름)

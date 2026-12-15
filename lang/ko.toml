@@ -970,6 +970,9 @@ pty_exited_removed_title = "종료된 화면 없는 PTY 정리"
 pty_exited_removed_body = "이미 종료된 PTY {}의 종료 결과를 5분 동안 보관한 뒤 정리했습니다."
 
 [notification_panel]
+source_plugin = "플러그인 {}"
+source_host = "호스트"
+source_none = "출처 없음"
 errors = "오류"
 warnings = "경고"
 info = "정보"

@@ -1437,9 +1437,8 @@ impl App {
             if engine
                 .live
                 .notifications
-                .add_with_level(
-                    ws_id,
-                    sid,
+                .add_from(
+                    crate::notification::NotificationSource::target(ws_id, sid),
                     title,
                     body,
                     crate::notification::NotificationLevel::Info,

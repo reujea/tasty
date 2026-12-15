@@ -977,6 +977,9 @@ pty_exited_removed_title = "已移除退出的无界面 PTY"
 pty_exited_removed_body = "PTY {} 已退出。其退出结果保留了 5 分钟，现已移除。"
 
 [notification_panel]
+source_plugin = "插件 {}"
+source_host = "主机"
+source_none = "无来源"
 errors = "错误"
 warnings = "警告"
 info = "信息"

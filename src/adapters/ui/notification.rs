@@ -223,19 +223,24 @@ pub(crate) fn panel_entries<'a>(engine: &'a EngineRead<'_>) -> Vec<PanelEntry<'a
         .all()
         .rev()
         .map(|n| {
-            let ws = engine
-                .workspaces()
-                .into_iter()
-                .find(|ws| ws.id == n.source_workspace);
-            let closed =
-                ws.is_none() || (n.source_surface != 0 && !engine.has_surface(n.source_surface));
+            use crate::notification::NotificationSource;
+            let ws = n
+                .source
+                .workspace()
+                .and_then(|id| engine.workspaces().into_iter().find(|ws| ws.id == id));
+            let closed = (n.source.workspace().is_some() && ws.is_none())
+                || n.source
+                    .surface()
+                    .is_some_and(|sid| !engine.has_surface(sid));
             let name = ws
                 .map(|ws| ws.name.as_str())
                 .unwrap_or(t("notification_panel.unknown_workspace"));
-            let source = if n.source_surface == 0 {
-                name.to_string()
-            } else {
-                format!("{name} › #{}", n.source_surface)
+            let source = match &n.source {
+                NotificationSource::Surface { surface, .. } => format!("{name} › #{surface}"),
+                NotificationSource::Workspace(_) => name.to_string(),
+                NotificationSource::Plugin(id) => t_fmt("notification_panel.source_plugin", id),
+                NotificationSource::Host => t("notification_panel.source_host").to_string(),
+                NotificationSource::None => t("notification_panel.source_none").to_string(),
             };
             PanelEntry {
                 item: n,
@@ -301,6 +306,7 @@ pub(crate) fn draw_notification_content(
             title: &entry.item.title,
             body: &entry.item.body,
             source: &entry.source,
+            can_jump: entry.item.source.workspace().is_some(),
             source_closed: entry.closed,
             time: &entry.time,
         })
@@ -334,11 +340,14 @@ pub(crate) fn draw_notification_content(
                     .collect(),
             )),
             NotificationAction::Jump(id) => {
-                if let Some(entry) = entries.iter().find(|entry| entry.item.id == id) {
+                if let Some(entry) = entries.iter().find(|entry| entry.item.id == id)
+                    && !entry.closed
+                    && let Some(workspace) = entry.item.source.workspace()
+                {
                     submit(PanelRequest::Jump {
                         id,
-                        surface: entry.item.source_surface,
-                        workspace: entry.item.source_workspace,
+                        surface: entry.item.source.surface().unwrap_or(0),
+                        workspace,
                     });
                 }
             }

@@ -10,23 +10,21 @@ impl EngineMut<'_> {
         std::mem::take(&mut self.runtime.pending_host_events)
     }
 
-    /// 특정 surface에 속하지 않는 호스트 알림을 이 engine의 첫 workspace 출처로 남긴다.
-    /// workspace가 없으면 알림 저장소에 넣을 출처가 없으므로 warn 로그만 남기고 false를 돌려준다.
+    /// 호스트 알림은 창에서 작업 공간을 모두 닫아도 저장한다.
     pub(crate) fn push_host_notification(
         &mut self,
         level: crate::notification::NotificationLevel,
         title: String,
         body: String,
     ) -> bool {
-        let Some(ws_id) = self.workspace_at(0).map(|ws| ws.id) else {
-            tracing::warn!("host notification skipped: no workspace ({title}: {body})");
-            return false;
-        };
         // 서로 다른 사건이 같은 부팅 회차에 이어 나와도 한 항목으로 합쳐 제목을 잃지 않게 한다.
-        let id = self
-            .live
-            .notifications
-            .add_separate(ws_id, 0, title.clone(), body.clone(), level);
+        let id = self.live.notifications.add_separate_with_ipc_body(
+            crate::notification::NotificationSource::Host,
+            title.clone(),
+            body.clone(),
+            None,
+            level,
+        );
         self.enqueue_host_event(PendingHostEvent::NotificationCreated {
             id,
             level,
@@ -36,4 +34,23 @@ impl EngineMut<'_> {
         });
         true
     }
+}
+
+#[test]
+fn a_host_notice_survives_without_any_workspace() {
+    let mut session = crate::state::tests::test_state_from_model(Default::default()).1;
+    let mut engine = session.borrow_mut();
+    assert!(engine.workspace_at(0).is_none());
+    assert!(engine.push_host_notification(
+        crate::notification::NotificationLevel::Warning,
+        "Startup".into(),
+        "warning".into()
+    ));
+    let notices = &engine.live.notifications;
+    assert_eq!(notices.unread_count(), 1);
+    assert_eq!(
+        notices.all().next().unwrap().source,
+        crate::notification::NotificationSource::Host
+    );
+    assert_eq!(notices.unread_counts(Some(1)).total(), 0);
 }

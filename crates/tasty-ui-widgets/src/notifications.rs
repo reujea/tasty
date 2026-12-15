@@ -81,6 +81,7 @@ pub struct NotificationRow<'a> {
     pub title: &'a str,
     pub body: &'a str,
     pub source: &'a str,
+    pub can_jump: bool,
     pub source_closed: bool,
     pub time: &'a str,
 }

@@ -49,11 +49,61 @@ impl UnreadCounts {
     }
 }
 
+/// An engine owns the notification list even when the event has no workspace.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotificationSource {
+    Surface {
+        workspace: WorkspaceId,
+        surface: SurfaceId,
+    },
+    Workspace(WorkspaceId),
+    Plugin(String),
+    Host,
+    None,
+}
+
+impl NotificationSource {
+    pub fn target(workspace: WorkspaceId, surface: SurfaceId) -> Self {
+        match (workspace, surface) {
+            (0, _) => Self::None,
+            (_, 0) => Self::Workspace(workspace),
+            _ => Self::Surface { workspace, surface },
+        }
+    }
+    pub fn workspace(&self) -> Option<WorkspaceId> {
+        match self {
+            Self::Surface { workspace, .. } | Self::Workspace(workspace) => Some(*workspace),
+            _ => None,
+        }
+    }
+    pub fn surface(&self) -> Option<SurfaceId> {
+        match self {
+            Self::Surface { surface, .. } => Some(*surface),
+            _ => None,
+        }
+    }
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Surface { .. } => "surface",
+            Self::Workspace(_) => "workspace",
+            Self::Plugin(_) => "plugin",
+            Self::Host => "host",
+            Self::None => "none",
+        }
+    }
+    pub fn plugin_id(&self) -> Option<&str> {
+        if let Self::Plugin(id) = self {
+            Some(id)
+        } else {
+            None
+        }
+    }
+}
+
 pub struct Notification {
     pub id: NotificationId,
     pub level: NotificationLevel,
-    pub source_workspace: WorkspaceId,
-    pub source_surface: SurfaceId,
+    pub source: NotificationSource,
     pub title: String,
     pub body: String,
     /// IPC(`notification.list` 응답, `notification.created` 이벤트)로 내보내는 본문. `None`이면 `body`를 그대로
@@ -114,10 +164,26 @@ impl NotificationStore {
         )
     }
 
+    #[cfg(test)]
     pub fn add_with_level(
         &mut self,
         source_workspace: WorkspaceId,
         source_surface: SurfaceId,
+        title: String,
+        body: String,
+        level: NotificationLevel,
+    ) -> Option<u64> {
+        self.add_from(
+            NotificationSource::target(source_workspace, source_surface),
+            title,
+            body,
+            level,
+        )
+    }
+
+    pub fn add_from(
+        &mut self,
+        source: NotificationSource,
         title: String,
         body: String,
         level: NotificationLevel,
@@ -128,8 +194,7 @@ impl NotificationStore {
         if let Some(existing) = self.notifications.iter_mut().rev().find(|n| {
             !n.separate
                 && n.level == level
-                && n.source_workspace == source_workspace
-                && n.source_surface == source_surface
+                && n.source == source
                 && now.duration_since(n.timestamp) < coalesce_window
         }) {
             if !body.is_empty() {
@@ -147,40 +212,20 @@ impl NotificationStore {
             return None;
         }
 
-        Some(self.push_new(source_workspace, source_surface, title, body, level, now))
+        Some(self.push_new(source, title, body, level, now))
     }
 
     /// 서로 다른 사건을 알리는 호스트 알림용이다. 짧은 간격으로 이어져도 앞 항목에 합치지 않아
     /// 각 제목과 본문이 따로 남는다. 같은 출처의 출력 폭주를 묶는 병합은 `add_with_level`이 맡는다.
-    pub fn add_separate(
-        &mut self,
-        source_workspace: WorkspaceId,
-        source_surface: SurfaceId,
-        title: String,
-        body: String,
-        level: NotificationLevel,
-    ) -> u64 {
-        self.add_separate_with_ipc_body(source_workspace, source_surface, title, body, None, level)
-    }
-
-    /// `add_separate`와 같고, IPC로 내보내는 본문을 따로 준다(`Notification::ipc_body`).
     pub fn add_separate_with_ipc_body(
         &mut self,
-        source_workspace: WorkspaceId,
-        source_surface: SurfaceId,
+        source: NotificationSource,
         title: String,
         body: String,
         ipc_body: Option<String>,
         level: NotificationLevel,
     ) -> u64 {
-        let id = self.push_new(
-            source_workspace,
-            source_surface,
-            title,
-            body,
-            level,
-            Instant::now(),
-        );
+        let id = self.push_new(source, title, body, level, Instant::now());
         if let Some(n) = self.notifications.back_mut() {
             n.separate = true;
             n.ipc_body = ipc_body;
@@ -190,8 +235,7 @@ impl NotificationStore {
 
     fn push_new(
         &mut self,
-        source_workspace: WorkspaceId,
-        source_surface: SurfaceId,
+        source: NotificationSource,
         title: String,
         body: String,
         level: NotificationLevel,
@@ -204,8 +248,7 @@ impl NotificationStore {
         self.notifications.push_back(Notification {
             id,
             level,
-            source_workspace,
-            source_surface,
+            source,
             title,
             body,
             ipc_body: None,
@@ -226,7 +269,7 @@ impl NotificationStore {
         for n in self
             .notifications
             .iter()
-            .filter(|n| !n.read && workspace.is_none_or(|id| n.source_workspace == id))
+            .filter(|n| !n.read && workspace.is_none_or(|id| n.source.workspace() == Some(id)))
         {
             match n.level {
                 NotificationLevel::Error => counts.error += 1,
@@ -246,7 +289,7 @@ impl NotificationStore {
         let mut changed = 0;
         for n in &mut self.notifications {
             if id.is_none_or(|id| n.id == id)
-                && workspace.is_none_or(|id| n.source_workspace == id)
+                && workspace.is_none_or(|id| n.source.workspace() == Some(id))
                 && !n.read
             {
                 n.read = true;
@@ -259,7 +302,7 @@ impl NotificationStore {
     pub fn has_unread_for_surface(&self, surface_id: SurfaceId) -> bool {
         self.notifications
             .iter()
-            .any(|n| !n.read && n.source_surface == surface_id)
+            .any(|n| !n.read && n.source.surface() == Some(surface_id))
     }
 
     /// 오래된 항목부터 반환한다.
@@ -299,6 +342,49 @@ mod tests {
         assert!(second < third);
         a.mark_read(first);
         assert!(!b.all().next().unwrap().read);
+    }
+
+    #[test]
+    fn untargeted_notices_never_merge_into_or_acknowledge_a_workspace() {
+        let mut store = NotificationStore::with_coalesce_ms(60000);
+        use NotificationSource::*;
+        for source in [
+            None,
+            Host,
+            Plugin("a".into()),
+            Plugin("b".into()),
+            Workspace(7),
+            Surface {
+                workspace: 7,
+                surface: 3,
+            },
+        ] {
+            assert!(
+                store
+                    .add_from(
+                        source.clone(),
+                        String::new(),
+                        String::new(),
+                        NotificationLevel::Info
+                    )
+                    .is_some()
+            );
+            assert!(
+                store
+                    .add_from(
+                        source,
+                        String::new(),
+                        String::new(),
+                        NotificationLevel::Info
+                    )
+                    .is_none()
+            );
+        }
+        assert_eq!(store.unread_count(), 6);
+        assert_eq!(store.unread_counts(Some(7)).total(), 2);
+        assert_eq!(store.acknowledge(Option::None, Some(7)), 2);
+        assert_eq!(store.unread_count(), 4);
+        assert!(!store.has_unread_for_surface(0));
     }
 
     #[test]
@@ -372,8 +458,20 @@ mod tests {
     fn separate_notices_do_not_merge_inside_the_coalesce_window() {
         let mut store = NotificationStore::with_coalesce_ms(60_000);
         let level = NotificationLevel::Warning;
-        let a = store.add_separate(1, 0, "A".into(), "a".into(), level);
-        let b = store.add_separate(1, 0, "B".into(), "b".into(), level);
+        let a = store.add_separate_with_ipc_body(
+            NotificationSource::Workspace(1),
+            "A".into(),
+            "a".into(),
+            None,
+            level,
+        );
+        let b = store.add_separate_with_ipc_body(
+            NotificationSource::Workspace(1),
+            "B".into(),
+            "b".into(),
+            None,
+            level,
+        );
         assert_ne!(a, b);
         let titles: Vec<_> = store.all().map(|n| n.title.as_str()).collect();
         assert_eq!(titles, ["A", "B"]);
@@ -398,8 +496,7 @@ mod level_tests {
         let mut store = NotificationStore::with_coalesce_ms(60_000);
         let level = NotificationLevel::Warning;
         let id = store.add_separate_with_ipc_body(
-            1,
-            0,
+            NotificationSource::Workspace(1),
             "Settings".into(),
             "Detail".into(),
             Some("Summary".into()),

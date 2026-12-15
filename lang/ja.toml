@@ -970,6 +970,9 @@ pty_exited_removed_title = "終了したヘッドレス PTY を整理しまし�
 pty_exited_removed_body = "終了済みの PTY {} の終了結果を 5 分間保持した後に削除しました。"
 
 [notification_panel]
+source_plugin = "プラグイン {}"
+source_host = "ホスト"
+source_none = "発信元なし"
 errors = "エラー"
 warnings = "警告"
 info = "情報"

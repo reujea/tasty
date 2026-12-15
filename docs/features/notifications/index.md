@@ -34,28 +34,30 @@ termwiz Parser 의 OSC 액션을 인터셉트해 알림 이벤트 생성 — OSC
 
 ### NotificationStore
 
+저장할 창과 알림의 출처는 독립적이다. `notification.list`의 `source_kind`는 `surface`, `workspace`, `plugin`, `host`, `none` 중 하나다. `workspace_id`, `surface_id`, `plugin_id`는 해당 출처의 ID가 없으면 JSON null이다. 대상 없이 하나뿐인 작업 공간에 전달한 IPC 알림은 `none`이다. 플러그인·호스트·출처 없는 항목은 전체 집계와 읽음 처리에 포함하며 작업 공간별 필터에서 제외한다.
+
 `VecDeque`에 최대 100개를 보관하고 초과하면 가장 오래된 항목을 `pop_front`로 제거한다.
-개별 알림으로 저장한 항목은 이후에도 병합 대상에서 제외한다. 일반 알림은 같은 workspace·surface·level에서 설정 간격(기본 500ms) 안에 이어지면 기존 항목에 합친다.
+개별 알림으로 저장한 항목은 이후에도 병합 대상에서 제외한다. 일반 알림은 출처와 레벨이 같고 설정 간격(기본 500ms) 안에 이어지면 기존 항목에 합친다.
 새 내용이 읽은 항목에 합쳐지면 그 항목은 다시 미확인 상태가 된다. 다른 레벨은 합치지 않는다.
 Tasty 자체가 남기는 호스트 알림(저장소 초기화 실패, headless PTY 회수 등)은 서로 다른 사건이므로 간격 안에 이어져도 합치지 않고 각각 남긴다.
 개별 또는 전체 읽음 처리를 지원한다.
 
-새 알림은 해당 surface의 `AttentionStore`에도 주의 표시를 요청한다. 알림 기록과 주의
+surface에서 온 새 알림은 해당 surface의 `AttentionStore`에도 주의 표시를 요청한다. 알림 기록과 주의
 표시는 서로 다른 저장소이며, 사이드바 배지는 읽지 않은 알림 수가 아니라 주의 표시가 있는
 surface 수(`attention_count`)를 보여준다. 자세한 규칙은 [surface-highlight](../surface-highlight/index.md)를 따른다.
 
 ### 플러그인 알림
 
-호스트는 플러그인의 기동·연결 실패, 자동 비활성화, 예약 id 거부와, 플러그인을 실행하는 시점의 설정 맞춤([실행 시점 맞춤](../../dev-guide/plugin-development.md#실행-시점-맞춤))이 값을 바꾼 것·관계 규칙 어긋남을 알림으로 남긴다. 제목은 플러그인 id 를 싣고, 설정 경고는 기동 한 번에 종류마다 한 건인 `warning` 이다. 이 알림은 아래 작업 스레드 대기열을 거치지 않고 `NotificationMerge::Separate` 와 같이 `add_separate`(값을 바꾼 경고는 IPC 본문을 따로 두는 `add_separate_with_ipc_body`)로 넣으므로 그 대기열의 상한·10초 억제가 없고, 받을 workspace 가 생길 때까지(부팅 중이면 첫 윈도우 뒤) 기다린다. GUI 에서는 포커스 윈도우(없으면 첫 윈도우)의 첫 workspace 가 받는다. 한 기동에서 두 설정 경고가 함께 생기면 값을 바꾼 경고가 목록에서 관계 규칙 경고 위에 온다. 값을 바꾼 경고의 전 값·새 값은 알림 패널에만 보이고, `notification.list` 응답과 `notification.created` 이벤트의 `body` 는 빈 문자열이다(플러그인 설정 읽기가 자기 것만 허용하는 것과 같은 범위).
+호스트는 플러그인의 기동·연결 실패, 자동 비활성화, 예약 id 거부와, 플러그인을 실행하는 시점의 설정 맞춤([실행 시점 맞춤](../../dev-guide/plugin-development.md#실행-시점-맞춤))이 값을 바꾼 것·관계 규칙 어긋남을 알림으로 남긴다. 제목은 플러그인 id 를 싣고, 설정 경고는 기동 한 번에 종류마다 한 건인 `warning` 이다. 이 알림은 개별 항목으로 저장하며 작업 공간이 없는 엔진에도 남긴다. GUI에서는 포커스 창이 없으면 첫 창이 저장한다. 출처는 플러그인 ID다. 한 기동에서 두 설정 경고가 함께 생기면 값을 바꾼 경고가 목록에서 관계 규칙 경고 위에 온다. 값을 바꾼 경고의 전 값·새 값은 알림 패널에만 보이고, `notification.list` 응답과 `notification.created` 이벤트의 `body` 는 빈 문자열이다(플러그인 설정 읽기가 자기 것만 허용하는 것과 같은 범위).
 
 ### 작업 스레드의 시스템 알림
 
-사용자 입력에서 시작하지 않은 작업(웹훅 리스너 시작, 자동 훅·웹훅 실행 실패, [Lua 자동실행](../lua-hooks/index.md#실행-결과-전달)의 실패·차단·억제 등)은 `src/system_notice.rs`의 대기열에 알림을 남긴다. GUI는 메인 루프의 `about_to_wait`에서, headless는 루프 회차마다 시스템 출처 알림으로 저장한다. surface를 지정한 알림(surface 훅)은 그 surface가 속한 workspace와 surface가 받는다. 나머지와 surface가 이미 사라진 알림은 GUI에서는 포커스 윈도우(없으면 첫 윈도우)의 활성 workspace, headless에서는 활성 workspace가 `surface_id: 0`으로 받는다. 받을 윈도우·workspace가 아직 없으면 대기열에 그대로 두므로, 부팅 중에 생긴 경고는 첫 윈도우가 등록된 뒤 저장된다.
+사용자 입력에서 시작하지 않은 작업(웹훅 리스너 시작, 자동 훅·웹훅 실행 실패, [Lua 자동실행](../lua-hooks/index.md#실행-결과-전달)의 실패·차단·억제 등)은 `src/system_notice.rs`의 대기열에 알림을 남긴다. GUI는 메인 루프의 `about_to_wait`에서, headless는 루프 회차마다 시스템 출처 알림으로 저장한다. surface를 지정한 알림(surface 훅)은 그 surface가 속한 workspace와 surface가 받는다. 나머지와 surface가 이미 사라진 알림은 표시할 엔진을 고른 뒤 호스트 출처로 남긴다. 받을 윈도우·workspace가 아직 없으면 대기열에 그대로 두므로, 부팅 중에 생긴 경고는 첫 윈도우가 등록된 뒤 저장된다.
 
 - 서로 다른 사건은 저장소의 500ms 합치기를 거치지 않는다. 대기열의 알림은 `NotificationMerge::Separate`로 `add_separate`에 넣으므로 같은 workspace·surface·레벨로 이어져도 제목·본문·미확인 수가 각각 남는다. 터미널 OSC·벨, `notification.create` 등 나머지 알림은 `Coalesce`로 기존 합치기를 따른다.
 - 같은 source·레벨·제목·본문의 알림은 10초(`REPEAT_WINDOW`) 안에 한 번만 남긴다. 이 억제는 내용이 같은 반복에만 적용되어 반복 실패가 목록을 덮지 않게 한다.
 - 대기열 상한은 32건이며 넘으면 가장 오래된 항목을 버리고 경고 로그를 남긴다.
-- source는 GUI `notification.created` 이벤트에만 실리며 저장소와 `notification.list`에는 남지 않는다.
+- GUI `notification.created`의 `source`는 사건을 만든 기능 이름이다. `notification.list`의 `source_kind`는 이동과 집계에 사용하는 출처 종류다.
 
 ### IPC 목록의 범위·ID·순서·상한
 
@@ -88,7 +90,7 @@ BEL을 받은 창이 OS 포커스를 가졌고, 그 창에서 키 입력을 받�
 **원격 attach 대상의 알림 소리**: 점유한 workspace 에 속한 새 알림의 소리는 터미널 효과를 맡겠다고 선언한 GUI client 가 그 대상을 점유했을 때 client 에서 난다. 서버는 그 알림을 저장할 때 소리를 내지 않고 그 client 에 한 번 넘기며, client 는 자기 `notification.sound` 로 재생한다. 알림 저장·attention·`NotificationCreated`·훅은 서버에 그대로 남는다. CLI attach 와 이전 버전 client 가 점유한 대상은 서버가 소리를 낸다.
 
 - 속한 알림은 그 workspace 의 터미널에서 생겼거나 요청이 그 workspace·surface 를 지정한 알림이다. 대상이 없거나 사라져 표시 위치로만 놓인 알림(이상 탐지·cost cap 알림, 대상 없는 승인 요청·권한 상승·cap 승인 요청, 대상 surface 가 없는 시스템 사건, 복원·저장 알림, 대상 없이 하나뿐인 workspace 로 간 `notification.create`)은 점유와 관계없이 client 에 넘기지 않는다. GUI 서버는 그 소리를 서버 설정대로 내고, headless 서버는 어디서도 내지 않는다.
-- 소리는 새 항목을 만든 알림만 낸다. 합칠지는 뒤에 온 알림이 정하므로, 놓였을 뿐인 알림이 먼저 만든 항목에 속한 알림이 합쳐지면 client 는 그 소리를 받지 않는다.
+- 소리는 새 항목을 만든 알림만 낸다. 같은 작업 공간에 표시해도 호스트 알림과 작업 공간 알림은 합치지 않는다. 같은 출처의 반복을 합치면 소리도 한 번만 낸다.
 
 - GUI 서버에 붙은 mirror 는 같은 터미널 바이트로 만든 자기 알림을 기록만 하고 소리는 서버 알림에서 받는다. 그래서 터미널 유래 알림의 소리는 서버가 그 알림을 만드는지(서버의 알림 설정)도 따른다. headless 서버는 터미널 바이트에서 알림을 만들지 않으므로, 거기에 붙은 mirror 는 자기 터미널 유래 알림으로 소리를 낸다.
 - 합쳐진 항목, 재연결·초기 상태 복원, 연결 큐가 가득 차 넘기지 못한 소리, 출력 손실 뒤 재동기화 전의 소리는 어느 쪽에서도 재생하지 않는다.
@@ -107,7 +109,7 @@ BEL을 받은 창이 OS 포커스를 가졌고, 그 창에서 키 입력을 받�
 - **사이드바 배지**: attention surface 가 있는 워크스페이스 행 우측에 `attention_count` 개수 pill
   배지(`paint_workspace_count_badge`, 99 초과 시 "99+", 이름 우측 숫자 배지). 모두 방문하거나 읽음 처리하면 소멸.
 - **LNB 알림 요약**: 도구/플러그인/설정 바로 위의 별도 버튼이다. 현재 창의 미확인 알림을 오류(빨강), 경고(노랑), 정보(완료 attention과 같은 파랑) 순서로 글리프와 숫자를 함께 표시한다. 0은 숨기고 99 초과는 `99+`로 표시한다. full은 제목·배지 아래에 가장 최근 생성된 미확인 항목의 제목·시간을 한 줄로 보여주며, 미확인이 없으면 미리보기 줄을 비운 채 같은 높이를 지킨다(위젯 길이는 보이는 내용과 관계없이 같다). 클릭하면 기존 알림 팝업을 토글하며 알림 도착만으로 팝업이나 사용자 포커스를 바꾸지 않는다. 워크스페이스 행의 attention 배지와 별도로 집계한다.
-- **알림 패널** (Popup, Window 스코프): 최신순 목록, 워크스페이스·제목·본문·경과시간 + "Jump" 버튼. 열거나 닫는 것만으로 읽음 처리하지 않는다. "Mark all read"는 현재 창의 알림 ID 집합에만 적용하고 다른 창의 알림은 보존한다. 레벨 글리프·미확인 점·개별 읽음 버튼을 제공한다. 본문은 popup에서 2줄, fullscreen에서 3줄로 접으며 넘칠 때만 더 보기 링크를 표시한다. 행 또는 더 보기를 눌러 펼치면 해당 항목만 읽음 처리하고 전문을 선택할 수 있다. Jump는 출처 surface를 드러내거나 surface 없는 알림의 workspace로 이동한다. 출처가 닫혀도 기록은 유지하며 닫힘 표시와 비활성 Jump를 보여준다. 출처 workspace가 사라졌으면 이름은 `notification_panel.unknown_workspace` 번역값이다. 목록을 스크롤한 상태에서 새 항목이 도착하거나 같은 ID에 병합된 내용으로 위쪽 행 높이가 바뀌어도 보던 항목과 오프셋을 유지한다. Popup 이라 터미널 입력을 차단하지 않고 워크스페이스 전환과 무관하게 보임([popup](../../design/systems/popup.md)).
+- **알림 패널** (Popup, Window 스코프): 최신순 목록, 출처·제목·본문·경과시간. 열거나 닫는 것만으로 읽음 처리하지 않는다. "Mark all read"는 현재 창의 알림 ID 집합에만 적용하고 다른 창의 알림은 보존한다. 레벨 글리프·미확인 점·개별 읽음 버튼을 제공한다. 본문은 popup에서 2줄, fullscreen에서 3줄로 접으며 넘칠 때만 더 보기 링크를 표시한다. 행 또는 더 보기를 눌러 펼치면 해당 항목만 읽음 처리하고 전문을 선택할 수 있다. Jump는 출처가 surface나 workspace인 항목에서만 보인다. 출처가 닫혀도 기록은 유지하며 닫힘 표시와 비활성 Jump를 보여준다. 출처 workspace가 사라졌으면 이름은 `notification_panel.unknown_workspace` 번역값이다. 목록을 스크롤한 상태에서 새 항목이 도착하거나 같은 ID에 병합된 내용으로 위쪽 행 높이가 바뀌어도 보던 항목과 오프셋을 유지한다. Popup 이라 터미널 입력을 차단하지 않고 워크스페이스 전환과 무관하게 보임([popup](../../design/systems/popup.md)).
 
 ### 알림 레벨과 미확인 집계
 
