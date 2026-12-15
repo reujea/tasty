@@ -62,6 +62,9 @@ pub fn binding_hint(settings: &tasty_settings::Settings, binding_id: &str) -> Ve
 pub struct ToastManager {
     toasts: Vec<ToastState>,
     pub(crate) keyed_pages: Vec<egui::Rect>,
+    /// 마지막으로 표시한 프레임에서 키를 받는 페이지와 카드가 겹친 영역.
+    #[cfg(any(target_os = "macos", test))]
+    presented_cutouts: Vec<egui::Rect>,
     next_id: u64,
     /// 새 토스트/coalesce 갱신에 부여할 수명. `Settings.overlay.toast_duration_ms`
     /// 에서 매 프레임 동기화된다(설정 미로드 시 [`DEFAULT_LIFETIME`]).
@@ -83,6 +86,8 @@ impl ToastManager {
         Self {
             toasts: Vec::new(),
             keyed_pages: Vec::new(),
+            #[cfg(any(target_os = "macos", test))]
+            presented_cutouts: Vec::new(),
             next_id: 1,
             lifetime: DEFAULT_LIFETIME,
             card_rects: Vec::new(),
@@ -103,6 +108,34 @@ impl ToastManager {
     /// 마지막 draw에서 그린 카드 영역. 카드가 떠 있는 동안만 비어 있지 않다.
     pub fn card_rects(&self) -> &[crate::model::LogicalRect] {
         &self.card_rects
+    }
+
+    /// 여러 egui 패스 중 실제로 표시한 결과만 비교한다. 이미 카드로 채운 영역을
+    /// 다시 쓰거나 닫을 때는 새로 드러나는 배경이 없다.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn present_opens_cutout(&mut self) -> bool {
+        if self.keyed_pages.is_empty() || self.drawn_cards.is_empty() {
+            self.presented_cutouts.clear();
+            return false;
+        }
+        let current: Vec<_> = self
+            .drawn_cards
+            .iter()
+            .flat_map(|(_, card)| {
+                self.keyed_pages
+                    .iter()
+                    .map(move |page| page.intersect(*card))
+            })
+            .filter(egui::Rect::is_positive)
+            .collect();
+        let opens = current.iter().any(|rect| {
+            !self
+                .presented_cutouts
+                .iter()
+                .any(|old| old.contains_rect(*rect))
+        });
+        self.presented_cutouts = current;
+        opens
     }
 
     /// 토스트 수명을 설정값(ms)으로 동기화한다. 이미 떠 있는 토스트에는 소급하지
@@ -836,6 +869,28 @@ mod tests {
         frame(ctx, mgr, None, after(t0, 100), false);
         frame(ctx, mgr, None, after(t0, 100), false);
         (id, card_of(mgr, id).center())
+    }
+
+    #[test]
+    fn only_newly_exposed_page_pixels_need_a_present_barrier() {
+        let mut mgr = ToastManager::new();
+        let page = screen();
+        let first = page.shrink(40.0);
+        mgr.drawn_cards.push((1, first));
+        assert!(!mgr.present_opens_cutout());
+        mgr.keyed_pages.push(page);
+        assert!(mgr.present_opens_cutout());
+        assert!(!mgr.present_opens_cutout());
+        mgr.drawn_cards[0] = (2, first.shrink(1.0));
+        assert!(!mgr.present_opens_cutout());
+        mgr.drawn_cards.push((3, first));
+        assert!(mgr.present_opens_cutout());
+        mgr.drawn_cards.clear();
+        assert!(!mgr.present_opens_cutout());
+        mgr.drawn_cards.push((4, first));
+        assert!(mgr.present_opens_cutout());
+        mgr.keyed_pages.clear();
+        assert!(!mgr.present_opens_cutout());
     }
 
     #[cfg(target_os = "linux")]

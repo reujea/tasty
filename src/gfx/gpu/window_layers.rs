@@ -86,6 +86,15 @@ impl WindowLayers for MainWindowLayers<'_> {
         stall_watchdog::set_phase(stall_watchdog::Phase::Present);
         stall_watchdog::StallSite::Present.take();
         self.gpu.present_surface(output);
+        // Metal은 present를 별도로 제출한다. 뒤따르는 WebKit 마스크 갱신이 이를
+        // 앞지르면 한 프레임 동안 카드 대신 창 배경이 드러난다.
+        #[cfg(target_os = "macos")]
+        if self.state.toasts.present_opens_cutout() {
+            let submitted = self.gpu.queue.submit([]);
+            self.gpu
+                .device
+                .poll(wgpu::Maintain::WaitForSubmissionIndex(submitted));
+        }
         if let Some(job) = self.overlay_job.take() {
             self.state
                 .webview_overlay
