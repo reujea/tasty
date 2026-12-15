@@ -772,6 +772,18 @@ fn remote_tool_form(
     iid
 }
 
+// 종류 제안은 egui가 화살표를 그리는 빈 라벨 버튼이다. 다른 줄의 빈 입력칸은 제외한다.
+fn type_suggest_label(texts: &[(String, egui::Rect)]) -> egui::Rect {
+    let kind = text_rect(texts, "ssh");
+    texts
+        .iter()
+        .find(|(s, r)| {
+            s.is_empty() && r.left() > kind.right() && kind.y_range().contains(r.center().y)
+        })
+        .expect("종류 제안 버튼")
+        .1
+}
+
 const TYPE_SUGGEST: &str = "remote_tool.type_suggest";
 
 /// Given 프로필 양식의 종류 제안 ComboBox를 열고 닫을 때, Then 등록부의 그 인스턴스 항목은 열려 있는 동안만 있고,
@@ -785,7 +797,7 @@ fn a_registered_combo_reports_the_egui_open_state() {
     let ctx = Context::default();
     let iid = remote_tool_form(&ctx, &mut state, &engine.read());
     let texts = frame_rects(&ctx, &mut state, &engine.read(), Vec::new());
-    let arrow = text_rect(&texts, "▾");
+    let arrow = type_suggest_label(&texts);
     let button = click_widget_at(&ctx, arrow.center()).expect("종류 제안 ComboBox 버튼");
     assert!(child_overlay_entry(&ctx, iid, TYPE_SUGGEST).is_none());
     assert!(!egui::ComboBox::is_open(&ctx, button));
@@ -830,7 +842,7 @@ fn a_combo_list_outside_the_remote_tool_keeps_its_focus() {
         &ctx,
         &mut state,
         &engine.read(),
-        text_rect(&texts, "▾").center(),
+        type_suggest_label(&texts).center(),
     );
     let texts = frame_rects(&ctx, &mut state, &engine.read(), Vec::new());
     assert!(ctx.memory(|m| m.any_popup_open()), "egui 목록이 열렸다");

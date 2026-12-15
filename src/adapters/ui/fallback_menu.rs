@@ -8,6 +8,7 @@ pub(crate) const ID: &str = "fallback_menu";
 pub(crate) struct Menu {
     items: Vec<MenuItem>,
     active: Option<usize>,
+    last_pointer: Option<egui::Pos2>,
     pub size: egui::Vec2,
     pub choice: Option<u32>,
 }
@@ -84,6 +85,7 @@ impl Menu {
             Self {
                 items: items.to_owned(),
                 active: None,
+                last_pointer: ctx.input(|i| i.pointer.latest_pos()),
                 size,
                 choice: None,
             },
@@ -114,25 +116,36 @@ impl Menu {
     ) -> PopupAction {
         let th = theme();
         let mut scroll = false;
-        for key in keys.take_keymap_presses(
-            |mods, key| {
+        let mut confirm = false;
+        for (key, repeat) in keys.take_presses_with_repeat(
+            |mods, key, repeat| {
                 (mods.is_none()
                     && matches!(
                         key,
-                        egui::Key::ArrowDown | egui::Key::ArrowUp | egui::Key::Enter
+                        egui::Key::ArrowDown
+                            | egui::Key::ArrowUp
+                            | egui::Key::Enter
+                            | egui::Key::Space
                     ))
-                .then_some(key)
+                .then_some((key, repeat))
             },
             |_| true,
         ) {
-            if key == egui::Key::Enter {
-                self.choice = self.active.map(|i| self.items[i].id);
+            if matches!(key, egui::Key::Enter | egui::Key::Space) {
+                if repeat || self.active.is_none() {
+                    continue;
+                }
+                confirm = true;
                 break;
             }
             self.step(key == egui::Key::ArrowDown);
             scroll = true;
         }
-        let moved = !scroll && ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO);
+        // 열기나 화살표 이동을 일으킨 프레임의 위치는 다음 실제 이동의 기준일 뿐이다.
+        let pointer = ui.input(|i| i.pointer.latest_pos());
+        let moved = !scroll && !confirm && pointer.is_some() && pointer != self.last_pointer;
+        self.last_pointer = pointer;
+        let mut transfer = None;
         ui.spacing_mut().item_spacing.y = 0.;
         egui::ScrollArea::vertical()
             .drag_to_scroll(false)
@@ -164,12 +177,14 @@ impl Menu {
                             item.enabled,
                         )
                     });
-                    if active && scroll {
+                    let visible = response.rect.intersect(ui.clip_rect()).is_positive();
+                    if active && confirm && visible && item.enabled {
+                        self.choice = Some(item.id);
+                    } else if active && (scroll || confirm) {
                         response.scroll_to_me(None);
                     }
-                    if moved && item.enabled && response.hovered() && !active {
-                        self.active = Some(i);
-                        ui.ctx().request_repaint();
+                    if moved && item.enabled && visible && response.hovered() && !active {
+                        transfer = Some(i);
                     }
                     if let Some(text) = &item.tooltip {
                         hover_tooltip_toward(ui, &th, &response, text, TooltipPlacement::Right);
@@ -179,6 +194,10 @@ impl Menu {
                     }
                 }
             });
+        if let Some(index) = transfer {
+            self.active = Some(index);
+            ui.ctx().request_repaint();
+        }
         if self.choice.is_some() {
             PopupAction::Close
         } else {
@@ -201,6 +220,7 @@ mod tests {
             ],
             size: egui::Vec2::ZERO,
             active: None,
+            last_pointer: None,
             choice: None,
         };
         for (down, want) in [(false, 3), (true, 1), (true, 3), (false, 1)] {
@@ -212,6 +232,82 @@ mod tests {
         m.step(true);
         assert_eq!(m.active, None);
     }
+    #[test]
+    fn a_hidden_row_is_revealed_before_a_fresh_press_can_activate_it() {
+        use crate::adapters::ui::popup::{PopupKeyboard, keys::PopupKeys};
+        let ctx = egui::Context::default();
+        let mut menu = Menu {
+            items: (0..30).map(|i| MenuItem::new(i, "row")).collect(),
+            active: Some(29),
+            last_pointer: None,
+            size: egui::vec2(200., 120.),
+            choice: None,
+        };
+        let mut frame = |events: Vec<egui::Event>| {
+            let _frame = ctx.run(
+                egui::RawInput {
+                    events,
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, menu.size)),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let mut keys =
+                            PopupKeys::new(ctx, true, PopupKeyboard::Keys, &Default::default());
+                        let _action = menu.draw(ui, &mut keys);
+                    });
+                },
+            );
+            menu.choice
+        };
+        let key = |key, repeat| {
+            vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                modifiers: egui::Modifiers::NONE,
+                pressed: true,
+                repeat,
+            }]
+        };
+        assert_eq!(frame(vec![]), None);
+        assert_eq!(frame(key(egui::Key::Enter, false)), None);
+        for _ in 0..40 {
+            assert_eq!(frame(vec![]), None);
+        }
+        assert_eq!(frame(key(egui::Key::Enter, true)), None);
+        assert_eq!(frame(key(egui::Key::Space, false)), Some(29));
+    }
+    #[test]
+    fn opening_position_does_not_take_the_keyboard_selection() {
+        use crate::adapters::ui::popup::{PopupKeyboard, keys::PopupKeys};
+        let ctx = egui::Context::default();
+        let pos = egui::pos2(30., 20.);
+        let mut menu = Menu {
+            items: vec![MenuItem::new(1, "first"), MenuItem::new(2, "second")],
+            active: Some(1),
+            last_pointer: Some(pos),
+            size: egui::vec2(200., 120.),
+            choice: None,
+        };
+        for (at, expected) in [(pos, 1), (pos, 1), (egui::pos2(1., 1.), 1), (pos, 0)] {
+            let _out = ctx.run(
+                egui::RawInput {
+                    events: vec![egui::Event::PointerMoved(at)],
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, menu.size)),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let mut keys =
+                            PopupKeys::new(ctx, true, PopupKeyboard::Keys, &Default::default());
+                        let _action = menu.draw(ui, &mut keys);
+                    });
+                },
+            );
+            assert_eq!(menu.active, Some(expected));
+        }
+    }
+
     #[test]
     fn flips_then_clamps() {
         assert_eq!(axis(40., 50., 8., 92.), 40.);

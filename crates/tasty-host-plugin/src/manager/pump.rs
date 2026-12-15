@@ -370,6 +370,10 @@ impl PluginManager {
         self.fresh_frame_surfaces.drain().collect()
     }
 
+    pub fn take_fresh_frame_popups(&mut self) -> Vec<u64> {
+        self.fresh_frame_popups.drain().collect()
+    }
+
     /// 팝업 갱신 요청을 가져간다. 호스트가 입력 없이도 다시 forward하도록 예약한다.
     pub fn take_invalidated_popups(&mut self) -> Vec<u64> {
         std::mem::take(&mut self.invalidated_popups)
@@ -650,6 +654,7 @@ impl PluginManager {
         }
         for (instance_id, frame) in new_popup_paint_frames {
             self.popup_mesh_frames.insert(instance_id, frame);
+            self.fresh_frame_popups.insert(instance_id);
         }
         for (instance_id, frame) in new_banner_paint_frames {
             if self.owns_banner(&frame.plugin_id, instance_id) {
@@ -1287,6 +1292,32 @@ mod tests {
             &mut out,
         );
         assert!(out.new_invalidated_banners.is_empty());
+    }
+
+    #[test]
+    fn arriving_popup_frames_wake_the_owner_without_requesting_another_paint() {
+        let mut mgr = mgr();
+        for first in [1, 3] {
+            let mut out = CollectedPluginEvents::default();
+            for generation in [first, first + 1] {
+                mgr.classify_event(
+                    "com.tasty.image",
+                    PluginEvent::PopupPaintFrame {
+                        instance_id: 7,
+                        buffer_id: SharedBufferId(1),
+                        generation,
+                        frame_seq: generation,
+                        full_textures: false,
+                        ime_cursor: None,
+                    },
+                    &mut out,
+                );
+            }
+            mgr.apply_collected_events(out);
+            assert_eq!(mgr.take_fresh_frame_popups(), vec![7]);
+            assert!(mgr.take_fresh_frame_popups().is_empty());
+            assert!(mgr.take_invalidated_popups().is_empty());
+        }
     }
 
     /// 새 frame을 받은 surface는 호스트가 다시 그리도록 한 번 넘긴다. 플러그인이 입력 없이 보낸

@@ -1130,3 +1130,22 @@ fn caps_header(ui: &mut egui::Ui, th: &Theme, label: &str, suffix: Option<&str>)
         );
     }
 }
+
+#[cfg(test)]
+#[test]
+fn narrow_remote_attach_header_leaves_room_for_close() {
+    let th = theme::theme();
+    for width in [390., 480.] {
+        let mut rect = egui::Rect::NOTHING;
+        let p = crate::painted_test_support::paint(|ui| {
+            rect = egui::Rect::from_min_size(
+                ui.cursor().min,
+                egui::vec2(width, th.item_height_interactive.value()),
+            );
+            draw_header(ui, &th, rect);
+        });
+        let title = p.text_rect(t("remote_attach.heading"));
+        let gap = rect.right() - title.right();
+        assert!(gap > th.item_height_interactive.value() + th.spacing_sm.value());
+    }
+}

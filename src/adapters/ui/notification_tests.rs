@@ -379,3 +379,28 @@ fn the_popup_outer_size_is_the_token_size() {
     assert_eq!(outer.size(), token, "{outer:?}");
     assert!(room.contains_rect(outer), "{outer:?} {room:?}");
 }
+
+#[test]
+fn plugin_warnings_and_failures_identify_the_plugin_without_a_jump_target() {
+    use crate::notification::NotificationLevel;
+    let (_, mut session) = test_state();
+    let mut engine = session.borrow_mut();
+    for level in [NotificationLevel::Warning, NotificationLevel::Error] {
+        crate::app::plugin_failure_notice::post_plugin_notice(
+            &mut engine,
+            "com.example.test".into(),
+            level,
+            "title".into(),
+            "body".into(),
+            None,
+        );
+    }
+    let read = engine.read();
+    let rows = super::panel_entries(&read);
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert!(row.source.contains("com.example.test"));
+        assert!(row.item.source.workspace().is_none());
+        assert!(row.item.source.surface().is_none());
+    }
+}

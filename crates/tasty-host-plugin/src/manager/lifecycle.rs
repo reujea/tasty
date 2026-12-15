@@ -193,6 +193,7 @@ impl PluginManager {
             banner_mesh_frames: HashMap::new(),
             invalidated_surfaces: Vec::new(),
             fresh_frame_surfaces: std::collections::HashSet::new(),
+            fresh_frame_popups: Default::default(),
             invalidated_popups: Vec::new(),
             retired_banners: Vec::new(),
             invalidated_banners: Vec::new(),

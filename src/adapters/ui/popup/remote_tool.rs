@@ -1066,14 +1066,15 @@ fn draw_profile_form(ui: &mut egui::Ui, pen: Pen<'_>, st: &mut UiState, passkeys
                             .max(0.0);
                     ui.add(
                         egui::TextEdit::singleline(&mut f.kind)
-                            .desired_width(edit_w)
+                            .margin(edit_margin())
+                            .desired_width(edit_inner_width(LogicalPx(edit_w)).value())
                             .font(egui::TextStyle::Monospace),
                     );
                     combo(
                         ui,
                         pen,
                         "remote_tool.type_suggest",
-                        "▾",
+                        "",
                         Some(combo_w),
                         |ui| {
                             for kt in KNOWN_TYPES {
@@ -1170,7 +1171,8 @@ fn draw_profile_form(ui: &mut egui::Ui, pen: Pen<'_>, st: &mut UiState, passkeys
                         ui.spacing_mut().item_spacing.x = th.spacing_sm.value();
                         ui.add(
                             egui::TextEdit::singleline(k)
-                                .desired_width(LABEL_COL_WIDTH.value())
+                                .margin(edit_margin())
+                                .desired_width(edit_inner_width(LABEL_COL_WIDTH).value())
                                 .hint_text(tasty_egui_theme::hint_text(th, "key"))
                                 .font(egui::TextStyle::Monospace),
                         );
@@ -1179,7 +1181,8 @@ fn draw_profile_form(ui: &mut egui::Ui, pen: Pen<'_>, st: &mut UiState, passkeys
                             (ui.available_width() - btn_w - ui.spacing().item_spacing.x).max(0.0);
                         ui.add(
                             egui::TextEdit::singleline(v)
-                                .desired_width(val_w)
+                                .margin(edit_margin())
+                                .desired_width(edit_inner_width(LogicalPx(val_w)).value())
                                 .hint_text(tasty_egui_theme::hint_text(th, "value"))
                                 .font(egui::TextStyle::Monospace),
                         );
@@ -1977,6 +1980,7 @@ fn combo(
     let combo = tasty_egui_theme::with_popover_frame(ui, pen.th, |ui| {
         egui::ComboBox::from_id_salt(salt)
             .selected_text(selected)
+            .truncate()
             .width(width)
             .show_ui(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -1984,6 +1988,15 @@ fn combo(
             })
     });
     super::report_dropdown_overlay(ui, pen.instance, salt, combo.response.id.with("popup"));
+}
+
+// TextEdit의 desired_width는 안쪽 글자 폭이다. 나란히 놓는 칸은 양쪽 여백을 먼저 뺀다.
+fn edit_margin() -> egui::Margin {
+    use tasty_ui_widgets::tokens::{STRUCT_GAP_2, STRUCT_GAP_4};
+    tasty_ui_widgets::margin_sym(STRUCT_GAP_4, STRUCT_GAP_2)
+}
+fn edit_inner_width(outer: LogicalPx) -> LogicalPx {
+    (outer - LogicalPx(edit_margin().sum().x)).max(LogicalPx(0.))
 }
 
 /// 입력의 무한 폭이 라벨을 밀어내지 않도록 라벨 고정 폭과 남은 입력 폭을 직접 나눈다.
@@ -2941,6 +2954,47 @@ mod tests {
             }
         }
         (band, row, shapes)
+    }
+
+    #[test]
+    fn narrow_remote_form_keeps_the_type_selector_inside_the_padding() {
+        let th = theme::theme();
+        for width in [390.0, 410.0, 480.0, 520.0] {
+            let mut bounds = egui::Rect::NOTHING;
+            let mut state = UiState::default();
+            state.pform.kind = "ssh".into();
+            let painted = crate::painted_test_support::paint(|ui| {
+                let slot = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(width, 600.));
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(slot));
+                child.set_clip_rect(slot);
+                let ui = &mut child;
+                bounds = draw_header_band(ui, &th).response.rect;
+                let instance = crate::adapters::ui::popup::PopupInstanceId(1);
+                draw_profile_form(
+                    ui,
+                    Pen { th: &th, instance },
+                    &mut state,
+                    &Passkeys::default(),
+                );
+            });
+            let y = painted.text_rect("ssh").center().y;
+            let edge = painted
+                .shapes
+                .iter()
+                .filter_map(|shape| match shape {
+                    egui::Shape::Rect(r)
+                        if r.rect.y_range().contains(y) && r.rect.width() < width * 0.5 =>
+                    {
+                        Some(r.rect.right())
+                    }
+                    _ => None,
+                })
+                .max_by(f32::total_cmp)
+                .expect("종류 선택 버튼");
+            let gap = bounds.right() - edge;
+            assert!((bounds.width() - width).abs() < 1.0);
+            assert!((gap - th.spacing_lg.value()).abs() < 1.0);
+        }
     }
 
     fn flatten(shape: egui::epaint::Shape, out: &mut Vec<egui::epaint::Shape>) {

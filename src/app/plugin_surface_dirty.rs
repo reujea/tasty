@@ -20,18 +20,22 @@ impl App {
     /// 무입력 변경 요청(SurfaceInvalidated)은 다음 렌더에서 다시 전달하도록 표시하고,
     /// 새로 받은 frame은 그 surface가 보이는 창을 다시 그린다.
     fn mark_plugin_surfaces_dirty(&mut self, invalidated: &[u32]) {
-        let fresh = self
-            .plugin_manager
-            .as_mut()
-            .map(|mgr| mgr.take_fresh_frame_surfaces())
-            .unwrap_or_default();
-        if invalidated.is_empty() && fresh.is_empty() {
+        let Some(mgr) = self.plugin_manager.as_mut() else {
+            return;
+        };
+        let fresh = mgr.take_fresh_frame_surfaces();
+        let popup_frames = mgr.take_fresh_frame_popups();
+        if invalidated.is_empty() && fresh.is_empty() && popup_frames.is_empty() {
             return;
         }
         for (_, main, engine) in self.engines_mut().window_pairs() {
             let engine = engine.read();
             // any는 첫 true에서 멈추므로 모든 surface를 표시할 수 없다.
-            let mut touched = false;
+            let mut touched = main
+                .state
+                .plugin_mesh_popup_regions
+                .iter()
+                .any(|(id, _)| popup_frames.contains(id));
             for &sid in invalidated {
                 if main.mark_surface_invalidated(&engine, sid) {
                     touched = true;

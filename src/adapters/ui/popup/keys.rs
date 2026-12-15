@@ -333,6 +333,14 @@ impl PopupKeys {
     pub(crate) fn take_keymap_presses<T: Copy>(
         &mut self,
         classify: impl Fn(egui::Modifiers, egui::Key) -> Option<T>,
+        own: impl FnMut(T) -> bool,
+    ) -> Vec<T> {
+        self.take_presses_with_repeat(|mods, key, _| classify(mods, key), own)
+    }
+
+    pub(crate) fn take_presses_with_repeat<T: Copy>(
+        &mut self,
+        classify: impl Fn(egui::Modifiers, egui::Key, bool) -> Option<T>,
         mut own: impl FnMut(T) -> bool,
     ) -> Vec<T> {
         if !self.receives {
@@ -348,8 +356,9 @@ impl PopupKeys {
                         key,
                         pressed: true,
                         modifiers,
+                        repeat,
                         ..
-                    } => classify(*modifiers, *key)
+                    } => classify(*modifiers, *key, *repeat)
                         .filter(|t| own(*t))
                         .map(|t| (t, *key, *modifiers)),
                     _ => None,
