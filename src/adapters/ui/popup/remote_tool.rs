@@ -1,6 +1,8 @@
 //! 원격 프로필·Attach·Passkey를 편집한다. CLI·IPC와 같은 저장 로직을 사용한다.
 //! tasty-attach 프로필은 Attach 탭에서만 다루며 SSH 프로필 참조 또는 직접 입력을 지원한다.
 
+#[cfg(test)]
+mod fade_tests;
 mod forms;
 #[cfg(test)]
 mod hint_color_tests;
@@ -383,9 +385,9 @@ fn scroll_list_with_fade<R>(
         .drag_to_scroll(false)
         .show(ui, add_contents);
     let (up, down) = fade_edges(
-        out.state.offset.y,
-        out.content_size.y,
-        out.inner_rect.height(),
+        LogicalPx(out.state.offset.y),
+        LogicalPx(out.content_size.y),
+        LogicalPx(out.inner_rect.height()),
     );
     if up {
         paint_edge_fade(ui, th, out.inner_rect, FadeEdge::Top);
@@ -397,11 +399,10 @@ fn scroll_list_with_fade<R>(
 }
 
 /// `(위쪽 페이드, 아래쪽 페이드)` 판정. 위/아래로 각각 남은 스크롤 여지가 있는지만 본다.
-fn fade_edges(offset: f32, content_h: f32, view_h: f32) -> (bool, bool) {
+fn fade_edges(offset: LogicalPx, content_h: LogicalPx, view_h: LogicalPx) -> (bool, bool) {
     // 끝부분의 반올림 오차로 페이드가 남지 않도록 여유를 둔다.
     const EPS: LogicalPx = LogicalPx(1.0);
-    let max_offset = (LogicalPx(content_h) - LogicalPx(view_h)).max(LogicalPx(0.0));
-    let offset = LogicalPx(offset);
+    let max_offset = (content_h - view_h).max(LogicalPx(0.0));
     (offset > EPS, offset < max_offset - EPS)
 }
 
@@ -413,25 +414,25 @@ enum FadeEdge {
 }
 
 /// 위·아래 페이드가 겹치지 않도록 각각 뷰포트 높이의 절반으로 제한한다.
-fn fade_height(max: f32, view_h: f32) -> f32 {
+fn fade_height(max: LogicalPx, view_h: LogicalPx) -> LogicalPx {
     max.min(view_h * 0.5)
 }
 
 /// 정점 색을 보간한 메시로 페이드를 그린다. Color32는 premultiplied이므로
 /// 불투명 배경색과 TRANSPARENT 사이를 보간한다.
 fn paint_edge_fade(ui: &egui::Ui, th: &Theme, rect: egui::Rect, edge: FadeEdge) {
-    let height = fade_height(th.spacing_xl.value(), rect.height());
+    let height = fade_height(th.spacing_xl, LogicalPx(rect.height()));
     let (solid_y, clear_y) = match edge {
-        FadeEdge::Top => (rect.top(), rect.top() + height),
-        FadeEdge::Bottom => (rect.bottom(), rect.bottom() - height),
+        FadeEdge::Top => (LogicalPx(rect.top()), LogicalPx(rect.top()) + height),
+        FadeEdge::Bottom => (LogicalPx(rect.bottom()), LogicalPx(rect.bottom()) - height),
     };
     let solid: egui::Color32 = th.bg_panel().into();
     let clear = egui::Color32::TRANSPARENT;
     let mut mesh = egui::epaint::Mesh::default();
-    mesh.colored_vertex(egui::pos2(rect.left(), solid_y), solid);
-    mesh.colored_vertex(egui::pos2(rect.right(), solid_y), solid);
-    mesh.colored_vertex(egui::pos2(rect.left(), clear_y), clear);
-    mesh.colored_vertex(egui::pos2(rect.right(), clear_y), clear);
+    mesh.colored_vertex(egui::pos2(rect.left(), solid_y.value()), solid);
+    mesh.colored_vertex(egui::pos2(rect.right(), solid_y.value()), solid);
+    mesh.colored_vertex(egui::pos2(rect.left(), clear_y.value()), clear);
+    mesh.colored_vertex(egui::pos2(rect.right(), clear_y.value()), clear);
     mesh.add_triangle(0, 1, 2);
     mesh.add_triangle(2, 1, 3);
     ui.painter().add(egui::Shape::mesh(mesh));
@@ -2345,94 +2346,6 @@ mod tests {
             }
             _ => {}
         }
-    }
-
-    /// 헤드리스로 목록 스크롤 영역을 한 프레임 그리고, 칠해진 Mesh 개수를 센다.
-    /// 가장자리 페이드는 이 파일에서 Mesh 를 쓰는 유일한 지점이라 개수가 곧 페이드 수다.
-    fn painted_fades(view_h: f32, rows: usize) -> usize {
-        let ctx = egui::Context::default();
-        let th = theme::theme();
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(400.0, view_h),
-            )),
-            ..Default::default()
-        };
-        let full = ctx.run(input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                scroll_list_with_fade(ui, &th, |ui| {
-                    for i in 0..rows {
-                        ui.label(format!("row {i}"));
-                    }
-                });
-            });
-        });
-        let mut n = 0;
-        for shape in full.shapes.iter() {
-            count_mesh(&shape.shape, &mut n);
-        }
-        n
-    }
-
-    fn count_mesh(shape: &egui::epaint::Shape, n: &mut usize) {
-        match shape {
-            egui::epaint::Shape::Mesh(_) => *n += 1,
-            egui::epaint::Shape::Vec(v) => {
-                for s in v {
-                    count_mesh(s, n);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    #[test]
-    fn fade_edges_none_when_content_fits() {
-        assert_eq!(fade_edges(0.0, 100.0, 200.0), (false, false));
-    }
-
-    #[test]
-    fn fade_edges_bottom_only_at_top_of_overflowing_list() {
-        assert_eq!(fade_edges(0.0, 900.0, 200.0), (false, true));
-    }
-
-    #[test]
-    fn fade_edges_both_when_scrolled_to_middle() {
-        assert_eq!(fade_edges(350.0, 900.0, 200.0), (true, true));
-    }
-
-    #[test]
-    fn fade_edges_top_only_at_bottom_of_list() {
-        assert_eq!(fade_edges(700.0, 900.0, 200.0), (true, false));
-    }
-
-    #[test]
-    fn fade_edges_keeps_both_just_inside_the_epsilon_band() {
-        assert_eq!(fade_edges(698.5, 900.0, 200.0), (true, true));
-        assert_eq!(fade_edges(1.5, 900.0, 200.0), (true, true));
-    }
-
-    #[test]
-    fn fade_height_is_capped_at_half_the_viewport() {
-        assert_eq!(fade_height(24.0, 400.0), 24.0);
-        assert_eq!(fade_height(24.0, 40.0), 20.0);
-        assert_eq!(fade_height(24.0, 0.0), 0.0);
-    }
-
-    #[test]
-    fn fade_edges_tolerates_subpixel_overshoot() {
-        assert_eq!(fade_edges(699.6, 900.0, 200.0), (true, false));
-    }
-
-    #[test]
-    fn short_list_paints_no_fade() {
-        assert_eq!(painted_fades(400.0, 2), 0);
-    }
-
-    #[test]
-    fn overflowing_list_paints_bottom_fade() {
-        assert_eq!(painted_fades(120.0, 40), 1);
     }
 
     #[test]
