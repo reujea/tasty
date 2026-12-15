@@ -77,8 +77,6 @@ pub struct PlatformWebView {
     xfixes: Option<x11_dl::xfixes::Xlib>,
     /// native 구멍·오버레이 구멍과 마지막으로 적용한 shape.
     shape: RefCell<ShapeState>,
-    /// XFixes 없이 그림 구멍을 요청받아 경고를 남겼는지. 프레임마다 부르므로 한 번만 남긴다.
-    clip_unavailable_reported: Cell<bool>,
     /// 저장이 멈춘 뒤 켠다. 켜지면 이 페이지에 오는 키·포인터 이벤트를 GTK 신호 단계에서 버린다.
     input_held: Rc<Cell<bool>>,
     /// 편집 명령의 비동기 선택 질의가 낡았는지 판정한다.
@@ -542,7 +540,6 @@ impl PlatformWebView {
             x11_size: Cell::new((w.max(1) as i32, h.max(1) as i32)),
             xfixes,
             shape: RefCell::default(),
-            clip_unavailable_reported: Cell::new(false),
             input_held,
             page_feedback,
             _copy_watch: copy_feedback::Watch::install(edit_guard.feedback.clone()),
@@ -608,15 +605,13 @@ impl PlatformWebView {
     /// X 창에 물리 px 그대로 설정한다.
     pub fn set_native_holes(&self, input: &[[i32; 4]], clip: &[[i32; 4]], _scale_factor: f64) {
         self.assert_origin_thread();
-        if self.xfixes.is_none() {
-            if !clip.is_empty() && !self.clip_unavailable_reported.replace(true) {
+        self.shape
+            .borrow_mut()
+            .set_native_holes(input, clip, self.xfixes.is_some(), || {
                 tracing::warn!(
                     "WebView clip unavailable without XFixes; the page stays drawn over the notice"
                 );
-            }
-            return;
-        }
-        self.shape.borrow_mut().set_native_holes(input, clip);
+            });
         self.refresh_shape();
     }
 

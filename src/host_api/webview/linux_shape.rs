@@ -39,6 +39,7 @@ impl OverlayCut {
 /// X 창 하나의 shape 입력(native 구멍·오버레이 구멍)과 마지막으로 적용한 shape.
 #[derive(Debug, Default)]
 pub(super) struct ShapeState {
+    clip_unavailable_reported: bool,
     input_holes: Vec<Rect>,
     clip: Vec<Rect>,
     /// 대상 팝업이 떠 있는 동안 오버레이가 가져가는 부분.
@@ -47,7 +48,22 @@ pub(super) struct ShapeState {
 }
 
 impl ShapeState {
-    pub fn set_native_holes(&mut self, input_holes: &[Rect], clip: &[Rect]) {
+    /// XFixes와 SHAPE가 모두 있어야 창을 자른다. 입력 여백만 요청한 경우에는
+    /// 첫 안내 카드를 위한 경고를 소모하지 않는다.
+    pub fn set_native_holes(
+        &mut self,
+        input_holes: &[Rect],
+        clip: &[Rect],
+        available: bool,
+        warn: impl FnOnce(),
+    ) {
+        if !available {
+            if !clip.is_empty() && !self.clip_unavailable_reported {
+                self.clip_unavailable_reported = true;
+                warn();
+            }
+            return;
+        }
         self.input_holes = input_holes.to_vec();
         self.clip = clip.to_vec();
     }
@@ -218,6 +234,20 @@ mod tests {
     const NOTICE: Rect = [600, 0, 200, 40];
     const POPUP: Rect = [100, 100, 300, 200];
 
+    #[test]
+    fn no_shape_support_keeps_the_page_whole_and_warns_once_per_window() {
+        let mut state = ShapeState::default();
+        let mut warnings = 0;
+        let original = state.take_change(SIZE).unwrap();
+        assert_eq!(original, compose(SIZE, &[], &[], None));
+        state.set_native_holes(&[DIVIDER], &[], false, || panic!());
+        for clip in [&[NOTICE][..], &[NOTICE, POPUP], &[], &[NOTICE]] {
+            state.set_native_holes(&[DIVIDER], clip, false, || warnings += 1);
+            assert!(state.take_change(SIZE).is_none());
+        }
+        assert_eq!(warnings, 1);
+    }
+
     fn overlay(host_takes_pointer: bool) -> OverlayCut {
         OverlayCut {
             regions: vec![POPUP],
@@ -284,7 +314,7 @@ mod tests {
     #[test]
     fn an_unchanged_shape_is_not_sent_again() {
         let mut state = ShapeState::default();
-        state.set_native_holes(&[DIVIDER], &[]);
+        state.set_native_holes(&[DIVIDER], &[], true, || panic!());
         assert!(state.take_change(SIZE).is_some());
         assert!(state.take_change(SIZE).is_none());
         state.set_overlay(Some(overlay(true)));
@@ -298,7 +328,7 @@ mod tests {
     #[test]
     fn clearing_the_overlay_sends_the_native_shape_back() {
         let mut state = ShapeState::default();
-        state.set_native_holes(&[DIVIDER], &[NOTICE]);
+        state.set_native_holes(&[DIVIDER], &[NOTICE], true, || panic!());
         state.set_overlay(Some(overlay(true)));
         state.take_change(SIZE);
         assert!(state.overlay_holds_pointer());
