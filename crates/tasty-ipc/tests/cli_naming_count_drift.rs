@@ -9,7 +9,7 @@ const EXPECTED: &[(&str, usize)] = &[
     ("agent", 49),
     ("approval", 9),
     ("attach", 11),
-    ("banner", 2),
+    ("banner", 3),
     ("clipboard", 1),
     ("completion_strategy", 1),
     ("events", 1),
