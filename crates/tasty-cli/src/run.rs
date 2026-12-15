@@ -489,14 +489,90 @@ fn run_dynamic_client_polling(
     }
 }
 
-pub fn rescan_headless_plugins(ids: &[String], restart_running: bool) -> Result<()> {
+/// Report only replacements scheduled by the host. A file write alone is not a restart.
+pub fn rescan_headless_plugins(
+    ids: &[String],
+    restart_running: bool,
+) -> Result<std::collections::BTreeMap<String, bool>> {
     let port = crate::port_file::read_port(None)?;
     let mut conn = IpcConnection::new(connect_ipc_from(port, None)?)?;
-    conn.send(&crate::request::rpc_request(
+    let reply = conn.send(&crate::request::rpc_request(
         "plugin.rescan",
         serde_json::json!({"ids": ids,"restart_running":restart_running}),
     ))?;
-    Ok(())
+    let mut waiting: std::collections::BTreeMap<String, u64> = serde_json::from_value(
+        reply
+            .get("restarting")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({})),
+    )?;
+    let mut results = std::collections::BTreeMap::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let request = crate::request::rpc_request("plugin.list", serde_json::json!({}));
+    while !waiting.is_empty() {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let Some(list) = conn.send_reading_within(&request, remaining)? else {
+            break;
+        };
+        waiting.retain(|id, previous| {
+            let plugin = list["plugins"]
+                .as_array()
+                .and_then(|items| items.iter().find(|item| item["id"] == id.as_str()));
+            if let Some(ok) = replacement_connected(plugin, *previous) {
+                results.insert(id.clone(), ok);
+                return false;
+            }
+            true
+        });
+        if !waiting.is_empty() {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            std::thread::sleep(Duration::from_millis(50).min(left));
+        }
+    }
+    results.extend(waiting.into_keys().map(|id| (id, false)));
+    Ok(results)
+}
+
+// During retirement the previous generation may still be listed as cancelled.
+fn replacement_connected(plugin: Option<&serde_json::Value>, previous: u64) -> Option<bool> {
+    let Some(plugin) = plugin else {
+        return Some(false);
+    };
+    let start = &plugin["start"];
+    if start["generation"].as_u64()? <= previous {
+        return None;
+    }
+    match start["state"].as_str()? {
+        "connected" => Some(plugin["running"] == true),
+        "failed" | "cancelled" => Some(false),
+        _ => None,
+    }
+}
+
+#[test]
+fn restart_report_requires_a_new_connected_generation() {
+    let status = |generation: u64, state: &str| serde_json::json!({"running":true,"start":{"generation":generation,"state":state}});
+    assert_eq!(
+        replacement_connected(Some(&status(1, "connected")), 1),
+        None
+    );
+    assert_eq!(
+        replacement_connected(Some(&status(1, "cancelled")), 1),
+        None
+    );
+    assert_eq!(replacement_connected(Some(&status(2, "starting")), 1), None);
+    assert_eq!(
+        replacement_connected(Some(&status(2, "failed")), 1),
+        Some(false)
+    );
+    assert_eq!(
+        replacement_connected(Some(&status(2, "connected")), 1),
+        Some(true)
+    );
+    assert_eq!(replacement_connected(None, 1), Some(false));
 }
 
 /// Run the CLI client: connect to a running tasty instance and execute the command.

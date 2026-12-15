@@ -306,7 +306,7 @@ impl PluginManager {
 
     /// A terminal commit has already replaced the files. Restart only a previously live,
     /// still approved and enabled package, after the old generation is gone.
-    pub fn retire_replaced_installation(&mut self, id: &str, restart: bool) {
+    pub fn retire_replaced_installation(&mut self, id: &str, restart: bool) -> bool {
         if restart
             && !self.config.is_disabled(id)
             && self.packages.iter().any(|pkg| pkg.manifest.id == id)
@@ -315,8 +315,10 @@ impl PluginManager {
             self.start_tracker.cancelled(id);
             self.retire_process(id, process, true);
             self.forget_plugin_runtime(id, "terminal update");
+            true
         } else {
             self.begin_file_swap(id, true);
+            false
         }
     }
 

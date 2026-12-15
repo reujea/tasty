@@ -125,7 +125,28 @@ fn upgrade(home: &Path, force: bool, restore: &[String], all: bool, restart: boo
         }
     }
     if !ids.is_empty() {
-        rescan_headless_plugins(&ids, restart).context("updated files, server rescan failed")?;
+        let outcomes = rescan_headless_plugins(&ids, restart)
+            .context("updated files, server rescan failed")?;
+        for item in &mut items {
+            if let Some(&connected) = outcomes.get(&item.id)
+                && let BuiltinUpgradeAction::Upgraded {
+                    was_restarted,
+                    restart_error,
+                    ..
+                }
+                | BuiltinUpgradeAction::Reinstalled {
+                    was_restarted,
+                    restart_error,
+                    ..
+                } = &mut item.action
+            {
+                *was_restarted = connected;
+                if !connected {
+                    *restart_error = Some("replacement connection was not confirmed".into());
+                    failed = true;
+                }
+            }
+        }
     }
     tasty_cli::out::line(format_args!(
         "{}",
@@ -274,7 +295,10 @@ struct Rescan {
     restart_running: bool,
 }
 
-pub(super) fn rescan(manager: Option<&mut PluginManager>, params: &Value) -> Result<()> {
+pub(super) fn rescan(
+    manager: Option<&mut PluginManager>,
+    params: &Value,
+) -> Result<std::collections::BTreeMap<String, u64>> {
     ensure!(
         !cfg!(debug_assertions),
         "rescan requires an approval-enabled host"
@@ -288,8 +312,9 @@ pub(super) fn rescan(manager: Option<&mut PluginManager>, params: &Value) -> Res
         "invalid rescan list"
     );
     let manager = manager.context("plugin manager unavailable")?;
+    let mut restarting = std::collections::BTreeMap::new();
     if ids.is_empty() {
-        return Ok(());
+        return Ok(restarting);
     }
     let root = tasty_host_plugin::plugin_root().context("plugin directory unavailable")?;
     let _guard = install_approval::file_lock(root.parent().context("missing home")?, false)?;
@@ -298,10 +323,13 @@ pub(super) fn rescan(manager: Option<&mut PluginManager>, params: &Value) -> Res
     let home = root.parent().context("missing home")?;
     for id in &ids {
         if manager.running_installation_changed(home, id) {
-            manager.retire_replaced_installation(id, restart_running);
+            let previous = manager.start_status(id).map_or(0, |s| s.generation);
+            if manager.retire_replaced_installation(id, restart_running) {
+                restarting.insert(id.clone(), previous);
+            }
         }
     }
-    Ok(())
+    Ok(restarting)
 }
 
 #[cfg(test)]

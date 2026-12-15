@@ -236,7 +236,9 @@ fn intercept_app_layer(
             app.plugin_manager.as_mut(),
             &cmd.request.params,
         ) {
-            Ok(()) => JsonRpcResponse::success(rpc_id, serde_json::json!({})),
+            Ok(restarting) => {
+                JsonRpcResponse::success(rpc_id, serde_json::json!({"restarting": restarting}))
+            }
             Err(e) => JsonRpcResponse::error(rpc_id, -32000, e.to_string()),
         };
         send_response(&cmd.response_tx, response);
