@@ -333,6 +333,17 @@ pub(crate) fn hold_target_live(
     }
 }
 
+fn edit_toast(
+    edit: EditKey,
+    result: Option<PluginEditResult>,
+) -> crate::clipboard::copy::CopyToast {
+    use crate::clipboard::copy::CopyToast;
+    match (edit, result) {
+        (EditKey::Cut, Some(PluginEditResult::Acted)) => CopyToast::Cut,
+        _ => CopyToast::Copied,
+    }
+}
+
 /// 편집 결과 복사의 토스트 범위. surface 의 편집은 그 surface 에, 팝업의 편집은 창에 띄운다.
 pub(crate) fn copy_scope(target: PluginCopyTarget) -> crate::adapters::ui::ToastScope {
     match target {
@@ -480,7 +491,7 @@ impl App {
             main.copy_text(
                 &text,
                 false,
-                crate::clipboard::copy::CopyToast::Copied,
+                edit_toast(edit, result),
                 Vec::new(),
                 copy_scope(target),
             );

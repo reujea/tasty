@@ -118,6 +118,16 @@ fn a_not_acted_reply_replays_the_key_before_the_queued_input() {
     );
 }
 
+#[test]
+fn only_confirmed_cuts_use_the_cut_toast() {
+    use crate::clipboard::copy::CopyToast;
+    use PluginEditResult::{Acted, Unknown};
+    assert_eq!(edit_toast(EditKey::Cut, Some(Acted)), CopyToast::Cut);
+    assert_eq!(edit_toast(EditKey::Copy, Some(Acted)), CopyToast::Copied);
+    assert_eq!(edit_toast(EditKey::Cut, Some(Unknown)), CopyToast::Copied);
+    assert_eq!(edit_toast(EditKey::Cut, None), CopyToast::Copied);
+}
+
 /// 실행 회신은 키를 소비하고 복사 글자를 넘긴다. 모름과 대상 사라짐도 재생하지 않는다.
 #[test]
 fn acted_unknown_and_gone_replies_consume_the_key() {

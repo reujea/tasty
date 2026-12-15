@@ -451,6 +451,7 @@ plugin `build.rs` 의 `ICONS` 목록에 한 줄. 근거·대안은 [테마 시�
 - 회신: 요청마다 `EditOutcome { target, edit_id, result, copied }`를 정확히 한 번 보낸다. `result`는 `acted`(편집이
   일어남, 호스트가 키를 소비), `not_acted`(일어나지 않음, 호스트가 원래 키를 넘김), `unknown`(알 수 없음, 실행됐을 수
   있으므로 호스트가 키를 소비하고 재생하지 않음)이다. 모르는 동작의 요청은 실행하지 않고 `not_acted`로 회신한다.
+- Cut 요청의 `acted` 회신에 복사한 글자가 있으면 호스트가 클립보드에 쓴 뒤 `toast.cut`을 표시한다.
 - Copy·Cut 이 복사한 글자는 같은 회신의 `copied`에 싣고 `CopyText`로 따로 보내지 않는다. 둘을 따로 보내면 하나만
   잃었을 때 "선택은 지워졌는데 클립보드는 그대로"가 생긴다. 요청과 무관한 복사(버튼의 복사 등)는 지금처럼 `CopyText`다.
 
