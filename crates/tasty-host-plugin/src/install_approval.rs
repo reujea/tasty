@@ -115,6 +115,22 @@ impl Request {
         Arc::ptr_eq(&self.0, &reply.batch).then_some(&reply.result)
     }
 
+    pub fn require_approved(&self, reply: ApprovalReply) -> anyhow::Result<()> {
+        match self.accept(reply) {
+            Some(AuthResult::Approved) => Ok(()),
+            Some(AuthResult::Failed(reason)) => {
+                anyhow::bail!("{}", tasty_i18n::t_fmt("plugin_auth.failed", &reason))
+            }
+            Some(AuthResult::Unavailable(reason)) => {
+                anyhow::bail!("{}", tasty_i18n::t_fmt("plugin_auth.unavailable", &reason))
+            }
+            Some(AuthResult::Cancelled) => {
+                anyhow::bail!("{}", tasty_i18n::t("plugin_auth.canceled"))
+            }
+            None => anyhow::bail!("approval belongs to another request"),
+        }
+    }
+
     pub fn accept(&self, reply: ApprovalReply) -> Option<AuthResult> {
         Arc::ptr_eq(&self.0, &reply.batch).then_some(reply.result)
     }

@@ -630,3 +630,33 @@ fn the_attention_list_starts_space_sm_below_the_panel_top() {
         "목록 첫 행 {row:?} 의 위가 패널 위에서 spacing_sm 이 아니다"
     );
 }
+
+#[test]
+fn recovery_offers_two_actions_and_escape_cancels_only_the_confirmation() {
+    use tasty_host_plugin::install_approval::record::Problem;
+    for reason in [Problem::Missing, Problem::Changed, Problem::Damaged] {
+        let item = entry(AttentionKind::ApprovalRequired(reason));
+        let text = draw(item.clone());
+        for label in [
+            reason_text(item.kind).0,
+            "plugins.attn_approve_files",
+            "plugins.attn_reinstall_pick",
+        ] {
+            assert!(
+                text.iter().any(|(line, _)| line == t(label)),
+                "{label}: {text:?}"
+            );
+        }
+        let mut state = attention_state();
+        state.attention_selected = Some(item.key());
+        state.approve_current = Some((item.id.clone(), item.manifest_sha256.clone()));
+        let mut snapshot = two_folders_snapshot();
+        snapshot.attention = vec![item];
+        let mut actions = Vec::new();
+        let ctx = egui::Context::default();
+        window_step(&ctx, &snapshot, &mut state, &mut actions, vec![]);
+        window_step(&ctx, &snapshot, &mut state, &mut actions, vec![escape()]);
+        assert!(state.approve_current.is_none());
+        assert!(actions.is_empty());
+    }
+}

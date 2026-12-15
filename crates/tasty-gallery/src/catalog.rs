@@ -954,6 +954,16 @@ pub fn pages() -> Vec<Page> {
         Page {
             category: Category::Overlays,
             sections: vec![
+                section(
+                    "plugin-recovery",
+                    "Plugin installation approval",
+                    vec![spec(
+                        "plugin-recovery-actions",
+                        "Review and reinstall",
+                        None,
+                        components::plugins_window::draw_recovery,
+                    )],
+                ),
                 components::capture_region::section(),
                 section(
                     "scrim",

@@ -574,6 +574,17 @@ fn run_client_inner(command: Commands, port_file: Option<&str>, envelope: Envelo
             );
             merge_cli_warnings(&mut value, cli_warnings);
             format_output(&command, &value)?;
+            if matches!(
+                &command,
+                Commands::Plugin {
+                    command: crate::commands::PluginCommands::UpgradeBuiltins { .. }
+                }
+            ) && value["items"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|item| item["action"]["kind"] == "failed"))
+            {
+                anyhow::bail!("{}", tasty_i18n::t("cli.plugin.review_partial"));
+            }
             if let Some(notice) = already_disconnected_notice(&request.method, &value) {
                 crate::out::errln!("{notice}");
             }

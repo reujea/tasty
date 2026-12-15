@@ -764,3 +764,56 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
          없거나 서명 오류면 신뢰를 등록할 방법이 없어 버튼이 꺼진다.",
     );
 }
+
+pub fn draw_recovery(ui: &mut egui::Ui, theme: &Theme) {
+    use tasty_i18n::t;
+    use tasty_ui_widgets::PluginRecoveryBar;
+    for (label, body, confirming) in [
+        (
+            "plugins.attn_no_approval_label",
+            "plugins.attn_no_approval_blurb",
+            false,
+        ),
+        (
+            "plugins.attn_files_changed_label",
+            "plugins.attn_files_changed_blurb",
+            true,
+        ),
+        (
+            "plugins.attn_record_damaged_label",
+            "plugins.attn_record_damaged_blurb",
+            false,
+        ),
+    ] {
+        ui.push_id(label, |ui| {
+            ui.set_max_width(theme.plugin_trust_specimen_width().value());
+            ui.label(egui::RichText::new(t(label)).color(theme.accent_danger_raised().to_egui()));
+            ui.label(t(body));
+            PluginRecoveryBar {
+                title: if confirming {
+                    t("plugins.attn_approve_title")
+                } else {
+                    t("plugins.attn_not_started")
+                },
+                note: if confirming {
+                    t("plugins.attn_approve_note")
+                } else {
+                    t("plugins.attn_recover_note")
+                },
+                secondary: Some(if confirming {
+                    t("button.cancel")
+                } else {
+                    t("plugins.attn_approve_files")
+                }),
+                primary: if confirming {
+                    t("plugins.attn_approve")
+                } else {
+                    t("plugins.attn_reinstall_pick")
+                },
+                confirming,
+                busy: false,
+            }
+            .show(ui, theme);
+        });
+    }
+}

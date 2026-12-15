@@ -1,4 +1,5 @@
 use super::*;
+use crate::install_approval::AuthResult;
 
 fn stage(home: &Path, id: &str) -> PathBuf {
     let dir = home.join("staging").join(id);

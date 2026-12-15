@@ -81,3 +81,120 @@ fn action_button(ui: &mut egui::Ui, theme: &Theme, action: PluginAttentionBarAct
             .clicked(),
     }
 }
+
+/// Recovery of a non-running installation. No confirmation is inferred from selecting a row.
+pub struct PluginRecoveryBar<'a> {
+    pub title: &'a str,
+    pub note: &'a str,
+    pub secondary: Option<&'a str>,
+    pub primary: &'a str,
+    pub confirming: bool,
+    pub busy: bool,
+}
+
+#[derive(Debug, PartialEq, Eq, Default)]
+pub enum PluginRecoveryClick {
+    #[default]
+    None,
+    Secondary,
+    Primary,
+}
+
+impl PluginRecoveryBar<'_> {
+    pub fn height(&self, theme: &Theme) -> f32 {
+        theme.spacing_md.value() * 2.0
+            + ControlSize::Md.height(theme)
+            + theme.spacing_sm.value()
+            + (theme.font_size_body.value() + theme.font_size_caption.value())
+                * theme.line_height_ui
+    }
+    pub fn show(&self, ui: &mut egui::Ui, theme: &Theme) -> PluginRecoveryClick {
+        let mut clicked = PluginRecoveryClick::None;
+        let gap = theme.spacing_sm.value();
+        let lock = |ui: &mut egui::Ui, r: egui::Rect, c: egui::Color32| {
+            tasty_icons::LOCK.image(r.height(), c).paint_at(ui, r);
+        };
+        let line = ui.cursor().top();
+        ui.painter().hline(
+            ui.max_rect().x_range(),
+            line,
+            egui::Stroke::new(
+                theme.border_width.value(),
+                theme.separator.to_egui_premultiplied(),
+            ),
+        );
+        egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(
+                theme.plugins_inset().value() as i8,
+                theme.spacing_md.value() as i8,
+            ))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing = egui::vec2(gap, 0.0);
+                ui.horizontal(|ui| {
+                    if !self.confirming {
+                        let (r, _) = ui.allocate_exact_size(
+                            egui::Vec2::splat(theme.status_dot_size.value()),
+                            egui::Sense::hover(),
+                        );
+                        ui.painter().circle_filled(
+                            r.center(),
+                            r.width() * 0.5,
+                            theme.accent_danger().to_egui(),
+                        );
+                    }
+                    let fg = if self.confirming {
+                        theme.text_primary()
+                    } else {
+                        theme.accent_danger_raised()
+                    };
+                    ui.label(
+                        egui::RichText::new(self.title)
+                            .size(theme.font_size_body.value())
+                            .color(fg.to_egui()),
+                    );
+                });
+                ui.horizontal_wrapped(|ui| {
+                    let (r, _) = ui.allocate_exact_size(
+                        egui::Vec2::splat(theme.icon_glyph_size_sm.value()),
+                        egui::Sense::hover(),
+                    );
+                    lock(ui, r, theme.text_muted().to_egui());
+                    ui.label(
+                        egui::RichText::new(self.note)
+                            .size(theme.font_size_caption.value())
+                            .color(theme.text_muted().to_egui()),
+                    );
+                });
+                ui.add_space(gap);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let primary = if self.confirming {
+                        ButtonVariant::Primary
+                    } else {
+                        ButtonVariant::Secondary
+                    };
+                    if Button::new(self.primary)
+                        .variant(primary)
+                        .leading_icon(&lock)
+                        .enabled(!self.busy)
+                        .show(ui, theme)
+                        .clicked()
+                    {
+                        clicked = PluginRecoveryClick::Primary;
+                    }
+                    if let Some(label) = self.secondary {
+                        let mut button = Button::new(label).enabled(!self.busy);
+                        button = if self.confirming {
+                            button.variant(ButtonVariant::Ghost)
+                        } else {
+                            button.variant(ButtonVariant::Secondary).leading_icon(&lock)
+                        };
+                        if button.show(ui, theme).clicked() {
+                            clicked = PluginRecoveryClick::Secondary;
+                        }
+                    }
+                });
+            });
+        clicked
+    }
+}

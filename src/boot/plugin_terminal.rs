@@ -10,7 +10,7 @@ use tasty_cli::{PluginCommands, run::rescan_headless_plugins};
 use tasty_host_plugin::{
     PluginManager, PluginsConfig,
     file_persistence::ConfigUpdate,
-    install_approval::{self, AuthResult, Operation, Origin, Request, record::Review},
+    install_approval::{self, Operation, Origin, Request, record::Review},
     package_files::{PackageFiles, certificate::Certification, copy_dir_recursive},
 };
 use tasty_plugin_manifest::Manifest;
@@ -95,7 +95,12 @@ fn upgrade(home: &Path, force: bool, restore: &[String], all: bool, restart: boo
         PluginsConfig::load(),
         (force, restore, all),
         Origin::CliTerminal,
-        tasty_cli::out::err_line,
+        |lines| {
+            for line in lines {
+                tasty_cli::out::err_line(format_args!("{line}"));
+            }
+            true
+        },
     )?;
     let mut config = plan.config;
     let mut ids = Vec::new();
@@ -234,11 +239,7 @@ fn remove(
         Origin::CliTerminal,
         [(manifest.id, manifest.version)].into(),
     );
-    let response = request.accept(authorize(request.clone()));
-    ensure!(
-        response == Some(AuthResult::Approved),
-        "removal not approved: {response:?}"
-    );
+    request.require_approved(authorize(request.clone()))?;
     let _guard = install_approval::file_lock(home, true)?;
     ensure!(
         PackageFiles::capture(&dir)? == files,
@@ -306,6 +307,7 @@ pub(super) fn rescan(manager: Option<&mut PluginManager>, params: &Value) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    use install_approval::AuthResult;
     fn package(home: &Path) -> std::path::PathBuf {
         let dir = home.join("src");
         fs::create_dir(&dir).unwrap();

@@ -98,7 +98,9 @@ pub(crate) fn attention_entries(mgr: &plugin::PluginManager) -> Vec<plugins_ui::
         .iter()
         .map(|r| {
             let kind = match r.reason {
-                RejectionReason::ApprovalRequired => plugins_ui::AttentionKind::ApprovalRequired,
+                RejectionReason::ApprovalRequired(reason) => {
+                    plugins_ui::AttentionKind::ApprovalRequired(reason)
+                }
                 RejectionReason::UnknownKey => plugins_ui::AttentionKind::UnknownKey,
                 RejectionReason::SignatureInvalid => plugins_ui::AttentionKind::SignatureInvalid,
             };

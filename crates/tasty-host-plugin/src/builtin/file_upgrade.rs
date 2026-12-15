@@ -67,7 +67,8 @@ pub struct Written {
 }
 
 /// Capture paths before entering the worker; no worker-thread home resolution is needed.
-pub fn prepare(
+#[cfg(test)]
+fn prepare(
     root: PathBuf,
     bundle: Option<PathBuf>,
     known: PathBuf,
@@ -83,7 +84,7 @@ pub fn prepare(
         before,
         (force, restore, restore_all),
         Origin::Host,
-        |_| {},
+        |_| true,
     )
 }
 
@@ -94,7 +95,7 @@ pub fn prepare_for(
     before: PluginsConfig,
     selection: (bool, &[String], bool),
     origin: Origin,
-    report: fn(std::fmt::Arguments<'_>),
+    report: impl FnOnce(&[String]) -> bool,
 ) -> std::io::Result<Plan> {
     let (force, restore, restore_all) = selection;
     let known_path = known;
@@ -172,7 +173,7 @@ pub fn prepare_for(
 fn approve_writes(
     entries: &mut [Entry],
     origin: Origin,
-    report: fn(std::fmt::Arguments<'_>),
+    report: impl FnOnce(&[String]) -> bool,
     authorize: impl FnOnce(install_approval::Request) -> install_approval::ApprovalReply,
 ) -> anyhow::Result<()> {
     let paths = entries.iter().filter_map(|entry| match entry {
@@ -193,36 +194,31 @@ fn approve_writes(
             });
         }
     }
-    if origin == Origin::CliTerminal {
-        for entry in entries.iter() {
-            if let Entry::Done(BuiltinUpgradeItem {
-                id,
-                action: BuiltinUpgradeAction::Failed { reason },
-            }) = entry
-            {
-                report(format_args!(
-                    "{}",
-                    tasty_i18n::t_args("cli.plugin.review_excluded", &[id, reason])
-                ));
-            }
-        }
-        if let Some(batch) = &review {
-            for (id, version) in batch.request().packages() {
-                if let Some(cert) = batch.certification(id) {
-                    report(format_args!(
-                        "{}",
-                        tasty_i18n::t_args(
-                            "cli.plugin.review_update",
-                            &[id, version, cert.description()]
-                        )
-                    ));
-                }
-            }
-        }
-    }
     let Some(review) = review else {
         return Ok(());
     };
+    let mut lines = Vec::new();
+    for entry in entries.iter() {
+        if let Entry::Done(BuiltinUpgradeItem {
+            id,
+            action: BuiltinUpgradeAction::Failed { reason },
+        }) = entry
+        {
+            lines.push(tasty_i18n::t_args(
+                "cli.plugin.review_excluded",
+                &[id, reason],
+            ));
+        }
+    }
+    for (id, version) in review.request().packages() {
+        if let Some(cert) = review.certification(id) {
+            lines.push(tasty_i18n::t_args(
+                "cli.plugin.review_update",
+                &[id, version, cert.description()],
+            ));
+        }
+    }
+    anyhow::ensure!(report(&lines), "{}", tasty_i18n::t("plugin_auth.canceled"));
     let reply = authorize(review.request().clone());
     for approval in review.complete(reply)? {
         let write = entries
@@ -617,7 +613,7 @@ command="unused"
             approve_writes(
                 &mut entries,
                 Origin::Host,
-                |_| {},
+                |_| true,
                 |r| r.finish(AuthResult::Cancelled)
             )
             .is_err()
@@ -626,7 +622,7 @@ command="unused"
         approve_writes(
             &mut entries,
             Origin::Host,
-            |_| {},
+            |_| true,
             |r| r.finish(AuthResult::Approved),
         )
         .unwrap();

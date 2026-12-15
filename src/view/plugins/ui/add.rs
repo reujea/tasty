@@ -24,6 +24,9 @@ pub(super) fn draw_add_tab(
 
     egui::CentralPanel::default().show(ctx, |ui| {
         vspace(ui, th.spacing_md);
+        if let Some((id, _)) = &ui_state.reinstall {
+            ui.label(format!("{} · {id}", t("plugins.attn_reinstall")));
+        }
         draw_add_form(ui, snapshot, ui_state, actions, &th, key_owner);
     });
 }
@@ -50,6 +53,7 @@ fn draw_add_form(
             &mut probe,
             ui_state.add_preview.as_ref(),
             ui_state.add_in_flight,
+            ui_state.reinstall.is_some(),
             false,
         );
         probe.min_rect().height()
@@ -92,13 +96,32 @@ fn draw_add_form(
 
     let preview = ui_state.add_preview.clone();
     let focus_cancel = std::mem::take(&mut ui_state.add_focus_pending);
-    let footer = draw_add_footer(ui, preview.as_ref(), ui_state.add_in_flight, focus_cancel);
+    let footer = draw_add_footer(
+        ui,
+        preview.as_ref(),
+        ui_state.add_in_flight,
+        ui_state.reinstall.is_some(),
+        focus_cancel,
+    );
     if footer.add
         && !ui_state.add_in_flight
         && let Some(preview) = &preview
         && let Some(action) = add_action(preview)
     {
-        actions.push(action);
+        if let Some((id, previous)) = &ui_state.reinstall {
+            if &preview.id != id {
+                return;
+            }
+            actions.push(PluginsAction::Reinstall {
+                id: id.clone(),
+                previous: previous.clone(),
+                src_path: preview.src_path.clone(),
+                manifest_sha256: preview.manifest_sha256.clone(),
+                unverified: preview.trust_state.is_unverified(),
+            });
+        } else {
+            actions.push(action);
+        }
         ui_state.add_in_flight = true;
     }
     // 미인증 판정에서는 Esc 가 Cancel 과 같다. 아무것도 설치하지 않고 경로 입력으로 돌아간다.
@@ -229,12 +252,19 @@ fn draw_add_footer(
     ui: &mut egui::Ui,
     preview: Option<&AddPreview>,
     busy: bool,
+    reinstall: bool,
     focus_cancel: bool,
 ) -> PluginAddBarClicks {
     let th = theme::theme();
     let blocked_key = preview.and_then(add_blocked_reason_key);
     let left = blocked_key.map_or("", t);
-    let add = preview.map(|p| t(add_button_key(p, blocked_key)));
+    let add = preview.map(|p| {
+        if reinstall {
+            t("plugins.attn_reinstall")
+        } else {
+            t(add_button_key(p, blocked_key))
+        }
+    });
     plugin_add_bar(
         ui,
         &th,
@@ -331,6 +361,7 @@ fn draw_trust_box(ui: &mut egui::Ui, state: &AddTrustState, th: &theme::Theme) {
 
 /// `Add` 탭의 상태를 초기 입력 화면으로 되돌린다.
 fn reset_add_state(ui_state: &mut PluginsUiState) {
+    ui_state.reinstall = None;
     ui_state.add_preview = None;
     ui_state.add_error = None;
     ui_state.add_path_input.clear();
@@ -338,6 +369,26 @@ fn reset_add_state(ui_state: &mut PluginsUiState) {
 }
 
 /// 입력 경로로 매니페스트를 로드하고 preview/에러를 채운다.
+pub(super) fn begin_reinstall(
+    ui_state: &mut PluginsUiState,
+    snapshot: &PluginsSnapshot,
+    entry: &super::AttentionEntry,
+) {
+    reset_add_state(ui_state);
+    ui_state.approve_current = None;
+    ui_state.active_tab = super::PluginsTab::Add;
+    ui_state.reinstall = Some((entry.id.clone(), entry.manifest_sha256.clone()));
+    if entry.builtin
+        && let Some(root) = tasty_host_plugin::bundle_root()
+    {
+        let source = root.join(&entry.id);
+        if source.is_dir() {
+            ui_state.add_path_input = source.to_string_lossy().into_owned();
+            try_validate_path(ui_state, snapshot);
+        }
+    }
+}
+
 fn try_validate_path(ui_state: &mut PluginsUiState, snapshot: &PluginsSnapshot) {
     let raw = ui_state.add_path_input.trim().to_string();
     ui_state.add_error = None;
@@ -366,6 +417,12 @@ fn try_validate_path(ui_state: &mut PluginsUiState, snapshot: &PluginsSnapshot) 
     };
     match checked {
         Ok(manifest) => {
+            if let Some((id, _)) = &ui_state.reinstall
+                && manifest.id != *id
+            {
+                ui_state.add_error = Some(AddError::Invalid(format!("{} ≠ {id}", manifest.id)));
+                return;
+            }
             let already = snapshot.plugins.iter().any(|p| p.id == manifest.id);
             let trust_state = compute_trust_state(&path);
             // 미인증 판정을 처음 보이면 Cancel 이 포커스를 받는다. Enter 로 설치되지 않는다.

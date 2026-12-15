@@ -23,7 +23,24 @@ struct Installed {
     dir: PathBuf,
 }
 
+#[derive(Debug)]
+struct RestoreFailed(String);
+impl std::fmt::Display for RestoreFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for RestoreFailed {}
+
 fn failure(error: anyhow::Error) -> Failure {
+    if error.is::<RestoreFailed>() {
+        return Failure {
+            message: error.to_string(),
+            saved: None,
+            applied: false,
+            details: json!({"rollback_failed": true}),
+        };
+    }
     let reserved = error.downcast_ref::<tasty_host_plugin::official::ReservedIdError>();
     let details = error
         .downcast_ref::<UnverifiedRefused>()
@@ -56,7 +73,14 @@ fn admit_after_files(id: &str) -> Result<(), Failure> {
     })
 }
 
+struct Recovery {
+    id: String,
+    previous: String,
+    dir: PathBuf,
+}
+
 struct InstallRequest {
+    recovery: Option<Recovery>,
     source: PathBuf,
     root: PathBuf,
     known: PathBuf,
@@ -121,12 +145,37 @@ impl InstallRequest {
             Manifest::load(&self.source).map_err(|_| anyhow::anyhow!("invalid plugin manifest"))?;
         crate::plugin_bridge::manifest_validate::validate_bin_extras(&manifest)?;
         tasty_host_plugin::official::admit_plugin_id(&manifest.id)?;
-        let dir = if self.copy {
+        let prior = if let Some(recovery) = &self.recovery {
+            anyhow::ensure!(
+                self.copy
+                    && manifest.id == recovery.id
+                    && recovery.dir.parent() == Some(self.root.as_path()),
+                "invalid recovery destination"
+            );
+            let canonical = recovery.dir.canonicalize()?;
+            let original = self.source.canonicalize()?;
+            anyhow::ensure!(
+                !original.starts_with(&canonical) && !canonical.starts_with(&original),
+                "choose a separate copy of this plugin"
+            );
+            let before = PackageFiles::capture(&recovery.dir)?;
+            anyhow::ensure!(
+                lifecycle::manifest_digest(&recovery.dir)? == recovery.previous
+                    && Manifest::load(&recovery.dir)?.id == manifest.id,
+                "installed plugin changed after review"
+            );
+            Some(before)
+        } else {
+            None
+        };
+        let dir = if let Some(recovery) = &self.recovery {
+            recovery.dir.clone()
+        } else if self.copy {
             self.root.join(&manifest.id)
         } else {
             self.source.clone()
         };
-        if self.copy && dir.try_exists()? {
+        if self.copy && prior.is_none() && dir.try_exists()? {
             anyhow::bail!("plugin destination unavailable: already installed");
         }
         let home = self
@@ -168,6 +217,17 @@ impl InstallRequest {
         } else {
             Some(self.approve(source, &manifest.id, install_approval::os::authorize)?)
         };
+        let _commit = if approval.is_some() {
+            Some(install_approval::file_lock(home, true)?)
+        } else {
+            None
+        };
+        if let Some(prior) = prior {
+            let approved =
+                approval.ok_or_else(|| anyhow::anyhow!("reinstall needs system approval"))?;
+            replace_reviewed(home, &dir, &prior, approved)?;
+            return Ok(Installed { manifest, dir });
+        }
         if self.copy {
             std::fs::create_dir_all(&self.root)?;
             std::fs::create_dir(&dir)
@@ -227,6 +287,54 @@ impl InstallRequest {
     }
 }
 
+/// Move the previous folder aside only after approval. Restore it before returning any
+/// ordinary commit failure. A failed rollback must never delete the only remaining copy.
+fn replace_reviewed(
+    home: &std::path::Path,
+    dir: &std::path::Path,
+    prior: &tasty_host_plugin::package_files::PackageFiles,
+    approved: Approved,
+) -> anyhow::Result<()> {
+    use std::fs;
+    use tasty_host_plugin::package_files::PackageFiles;
+    approved.verify_staged()?;
+    anyhow::ensure!(
+        PackageFiles::capture(dir)? == *prior,
+        "installed files changed during approval"
+    );
+    let backup = tempfile::Builder::new()
+        .prefix("plugin-previous-")
+        .tempdir_in(home)?;
+    let previous = backup.path().join("previous");
+    fs::rename(dir, &previous)?;
+    let stage = approved.staged().to_owned();
+    let mut published = false;
+    let result = (|| -> anyhow::Result<()> {
+        fs::rename(&stage, dir)?;
+        published = true;
+        approved.persist(home, dir)
+    })();
+    if let Err(error) = result {
+        let restore = (|| -> std::io::Result<()> {
+            if published {
+                fs::rename(dir, &stage)?;
+            }
+            fs::rename(&previous, dir)
+        })();
+        if let Err(undo) = restore {
+            // 이유: 복원 실패 시 원본의 유일한 사본이다. 사용자에게 보관 경로를 알리고 수동 복구가 끝난 뒤에만 정리한다.
+            let retained = backup.keep();
+            return Err(RestoreFailed(format!(
+                "{error}; restore failed: {undo}; original retained in {}",
+                retained.display()
+            ))
+            .into());
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
 impl App {
     pub(crate) fn enqueue_plugin_install(
         &mut self,
@@ -234,6 +342,43 @@ impl App {
         choice: InstallChoice,
         reviewed: Option<String>,
         copy: bool,
+        finish: impl FnOnce(&mut App, Result<Value, Failure>) + 'static,
+    ) -> Result<(), Failure> {
+        self.enqueue_install_target(source, choice, reviewed, copy, None, finish)
+    }
+    pub(super) fn enqueue_reinstall(
+        &mut self,
+        source: PathBuf,
+        choice: InstallChoice,
+        reviewed: String,
+        id: String,
+        previous: String,
+        finish: impl FnOnce(&mut App, Result<Value, Failure>) + 'static,
+    ) -> Result<(), Failure> {
+        let mgr = self
+            .plugin_manager
+            .as_ref()
+            .ok_or_else(|| Failure::before("plugin manager unavailable"))?;
+        let old = mgr
+            .rejected
+            .iter()
+            .find(|p| p.id == id && p.manifest_sha256 == previous)
+            .filter(|_| !mgr.packages().iter().any(|p| p.manifest.id == id) && !mgr.is_running(&id))
+            .ok_or_else(|| Failure::before("plugin is no longer waiting for recovery"))?;
+        let recovery = Recovery {
+            id,
+            previous,
+            dir: old.dir.clone(),
+        };
+        self.enqueue_install_target(source, choice, Some(reviewed), true, Some(recovery), finish)
+    }
+    fn enqueue_install_target(
+        &mut self,
+        source: PathBuf,
+        choice: InstallChoice,
+        reviewed: Option<String>,
+        copy: bool,
+        recovery: Option<Recovery>,
         finish: impl FnOnce(&mut App, Result<Value, Failure>) + 'static,
     ) -> Result<(), Failure> {
         let root = crate::plugin::plugin_root()
@@ -244,23 +389,30 @@ impl App {
             InstallChoice::TrustKey { pubkey_b64 } => pubkey_b64.len(),
             _ => 0,
         };
+        let recovery_bytes = recovery.as_ref().map_or(0, |r| {
+            r.id.len() + r.previous.len() + r.dir.as_os_str().len()
+        });
         let input_bytes = source
             .as_os_str()
             .len()
             .saturating_add(root.as_os_str().len())
             .saturating_add(known.as_os_str().len())
             .saturating_add(reviewed.as_ref().map_or(0, String::len))
-            .saturating_add(choice_bytes);
+            .saturating_add(choice_bytes)
+            .saturating_add(recovery_bytes);
         self.plugin_files.enqueue_sized(input_bytes, move |app| {
             if app.plugin_manager.is_none() {
                 finish(app, Err(Failure::before("plugin manager not initialized")));
                 return;
             }
-            let bytes = source.as_os_str().len() + reviewed.as_ref().map_or(0, String::len);
+            let bytes = recovery_bytes
+                + source.as_os_str().len()
+                + reviewed.as_ref().map_or(0, String::len);
             app.run_plugin_file(
                 (bytes, 0),
                 move || {
                     InstallRequest {
+                        recovery,
                         source,
                         root,
                         known,
@@ -366,8 +518,45 @@ command="unused"
             choice,
             reviewed: None,
             copy: true,
+            recovery: None,
         }
     }
+    #[test]
+    fn recovery_keeps_the_original_on_stale_input_and_record_write_failure() {
+        use std::fs;
+        use tasty_host_plugin::package_files::PackageFiles;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let req = request(home, InstallChoice::AllowUnverified);
+        let id = "com.example.worker-install";
+        let dest = req.root.join(id);
+        lifecycle::copy_dir_recursive(&req.source, &dest).unwrap();
+        fs::write(dest.join("unused"), "original").unwrap();
+        fs::write(req.source.join("unused"), "restored").unwrap();
+        let prior = PackageFiles::capture(&dest).unwrap();
+        let approve = || {
+            req.approve(&req.source, id, |r| {
+                r.finish(install_approval::AuthResult::Approved)
+            })
+            .unwrap()
+        };
+        let reviewed = approve();
+        fs::write(dest.join("unused"), "modified").unwrap();
+        assert!(replace_reviewed(home, &dest, &prior, reviewed).is_err());
+        assert_eq!(fs::read(dest.join("unused")).unwrap(), b"modified");
+        fs::write(dest.join("unused"), "original").unwrap();
+        fs::write(home.join("plugin-approvals"), "blocked").unwrap();
+        assert!(replace_reviewed(home, &dest, &prior, approve()).is_err());
+        assert_eq!(PackageFiles::capture(&dest).unwrap(), prior);
+        fs::remove_file(home.join("plugin-approvals")).unwrap();
+        replace_reviewed(home, &dest, &prior, approve()).unwrap();
+        assert_eq!(fs::read(dest.join("unused")).unwrap(), b"restored");
+        assert!(matches!(
+            install_approval::record::check(home, &dest, id),
+            install_approval::record::Status::Approved(_)
+        ));
+    }
+
     #[test]
     fn release_install_requires_a_review_before_the_os_and_rechecks_after_it() {
         use install_approval::AuthResult;

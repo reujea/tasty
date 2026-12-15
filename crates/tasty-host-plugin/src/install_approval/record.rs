@@ -1,6 +1,6 @@
 //! A staged package can produce an install record only after its own prompt succeeds.
 //! The caller owns the directory swap. Persist after the swap, before enabling the plugin.
-use super::{ApprovalReply, AuthResult, Operation, Origin, Request};
+use super::{ApprovalReply, Operation, Origin, Request};
 use crate::package_files::{
     PackageFiles,
     certificate::{self, Certification},
@@ -186,14 +186,7 @@ impl Review {
 
     /// Consume this review. A retry must start with a new capture and a new OS prompt.
     pub fn complete(self, reply: ApprovalReply) -> Result<Vec<Approved>> {
-        let result = self
-            .request
-            .accept(reply)
-            .context("approval belongs to another request")?;
-        ensure!(
-            result == AuthResult::Approved,
-            "installation not approved: {result:?}"
-        );
+        self.request.require_approved(reply)?;
         let approved_unix_seconds = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
         self.staged
             .into_iter()
@@ -311,21 +304,38 @@ pub fn check(home: &Path, dir: &Path, id: &str) -> Status {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Problem {
+    Missing,
+    Changed,
+    Damaged,
+}
+impl std::fmt::Display for Problem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Changed => "plugin files differ from the approved installation",
+            Self::Missing => "plugin approval record missing",
+            Self::Damaged => "plugin approval record invalid",
+        })
+    }
+}
+impl std::error::Error for Problem {}
+
 /// Check at discovery and immediately before spawning, including retries.
-pub fn require_current(dir: &Path, id: &str) -> Result<()> {
+pub fn require_current(dir: &Path, id: &str) -> Result<(), Problem> {
     if cfg!(debug_assertions) {
         return Ok(());
     }
     let home = dir
         .parent()
-        .filter(|parent| parent.file_name() == Some(std::ffi::OsStr::new("plugins")))
+        .filter(|p| p.file_name() == Some(std::ffi::OsStr::new("plugins")))
         .and_then(Path::parent)
-        .context("plugin is outside the installed directory")?;
+        .ok_or(Problem::Damaged)?;
     match check(home, dir, id) {
         Status::Approved(_) => Ok(()),
-        Status::Changed => anyhow::bail!("plugin files differ from the approved installation"),
-        Status::Missing => anyhow::bail!("plugin approval record missing"),
-        Status::Damaged => anyhow::bail!("plugin approval record invalid"),
+        Status::Missing => Err(Problem::Missing),
+        Status::Changed => Err(Problem::Changed),
+        Status::Damaged => Err(Problem::Damaged),
     }
 }
 

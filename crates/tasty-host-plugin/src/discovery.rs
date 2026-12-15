@@ -160,7 +160,7 @@ pub enum RejectionReason {
     UnknownKey,
     /// 서명 누락/손상/검증 실패. 사용자가 고르기 전까지 등록하지 않는다.
     SignatureInvalid,
-    ApprovalRequired,
+    ApprovalRequired(crate::install_approval::record::Problem),
 }
 
 enum TrustOutcome {
@@ -205,10 +205,10 @@ fn trust_outcome(
         return match crate::install_approval::record::require_current(dir, &manifest.id) {
             Ok(()) => TrustOutcome::Trusted,
             Err(reason) => mk(
-                RejectionReason::ApprovalRequired,
+                RejectionReason::ApprovalRequired(reason),
                 None,
                 Some(reason.to_string()),
-                None,
+                (!dir.join("tasty-artifact.json").is_file()).then_some("uncertified"),
             ),
         };
     }

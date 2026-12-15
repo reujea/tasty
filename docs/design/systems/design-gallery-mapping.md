@@ -1652,3 +1652,7 @@ Enter는 확정, 더블클릭/오른쪽 화살표는 진입, 재클릭/빈 곳 �
 ## 첫 실행 구성 마법사
 
 tasty-page `vendor/ui_kits/terminal/overlays/setup_wizard.jsx`의 WizardPanel과 LanguageBody는 Chrome 페이지의 `setup-language`에서 확인한다. 갤러리의 `chrome_loading::draw_setup_wizard`가 공용 `tasty_ui_widgets::setup_wizard`를 연다. 왼쪽 단계 목록은 진행 상태만 표시한다. 오른쪽 본문만 스크롤하고 하단 버튼과 승인 대기 문구는 본문 밖에 둔다.
+
+## 설치 승인 복구
+
+`gallery/overlays-windows/plugin-approval.jsx`의 승인 없음, 파일 변경, 승인 기록 읽기 실패와 현재 파일 승인 확인은 Overlays의 `plugin-recovery-actions`에 있다. `PluginRecoveryBar`가 두 복구 동작과 확인 단계를 그린다.

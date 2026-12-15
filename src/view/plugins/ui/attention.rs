@@ -22,8 +22,20 @@ use tasty_ui_widgets::{
 
 /// 사유별 (라벨 키, 설명 키). 색은 `AttentionKind::is_danger` 로 분기.
 fn reason_text(kind: AttentionKind) -> (&'static str, &'static str) {
+    use tasty_host_plugin::install_approval::record::Problem;
     match kind {
-        AttentionKind::ApprovalRequired => ("plugins.approval_required", "plugins.approval_review"),
+        AttentionKind::ApprovalRequired(Problem::Missing) => (
+            "plugins.attn_no_approval_label",
+            "plugins.attn_no_approval_blurb",
+        ),
+        AttentionKind::ApprovalRequired(Problem::Changed) => (
+            "plugins.attn_files_changed_label",
+            "plugins.attn_files_changed_blurb",
+        ),
+        AttentionKind::ApprovalRequired(Problem::Damaged) => (
+            "plugins.attn_record_damaged_label",
+            "plugins.attn_record_damaged_blurb",
+        ),
         AttentionKind::UnknownKey => (
             "plugins.attn_unknown_key_label",
             "plugins.attn_unknown_key_blurb",
@@ -146,6 +158,46 @@ pub(super) fn draw_attention_tab(
 
     // Installed 와 같이 액션 바는 상세 열의 여백 밖, 열 폭 전체로 열 아래 끝에 붙는다.
     // 키보드 초점 순서가 화면 순서(본문 → 바)를 따르도록 같은 패널 안에서 본문을 먼저 만든다.
+    let recovery = matches!(entry.kind, AttentionKind::ApprovalRequired(_))
+        || (!cfg!(debug_assertions) && entry.kind == AttentionKind::SignatureInvalid);
+    if ui_state
+        .approve_current
+        .as_ref()
+        .is_some_and(|(id, digest)| id != &entry.id || digest != &entry.manifest_sha256)
+    {
+        ui_state.approve_current = None;
+    }
+    let confirming_files = ui_state.approve_current.is_some();
+    let recovery_bar = tasty_ui_widgets::PluginRecoveryBar {
+        title: if confirming_files {
+            t("plugins.attn_approve_title")
+        } else {
+            t("plugins.attn_not_started")
+        },
+        note: if ui_state.add_in_flight {
+            t("plugin_auth.waiting")
+        } else if confirming_files {
+            t("plugins.attn_approve_note")
+        } else {
+            t("plugins.attn_recover_note")
+        },
+        secondary: if confirming_files {
+            Some(t("button.cancel"))
+        } else if entry.kind == AttentionKind::SignatureInvalid {
+            None
+        } else {
+            Some(t("plugins.attn_approve_files"))
+        },
+        primary: if confirming_files {
+            t("plugins.attn_approve")
+        } else if entry.builtin {
+            t("plugins.attn_reinstall")
+        } else {
+            t("plugins.attn_reinstall_pick")
+        },
+        confirming: confirming_files,
+        busy: ui_state.add_in_flight,
+    };
     let panel_frame = egui::Frame::central_panel(&ctx.style());
     let margin = panel_frame.inner_margin;
     let confirming = entry.folder.is_some() && ui_state.confirm_remove_folder == entry.folder;
@@ -169,6 +221,7 @@ pub(super) fn draw_attention_tab(
             // 확인 바는 글에 따라 커지고 좁으면 줄이 나뉜다. 본문은 그 높이를 뺀 나머지다.
             let bar_h = match &confirm_view {
                 Some(view) => plugin_uninstall_confirm_bar_height(ui, &th, view, full.width()),
+                None if recovery => recovery_bar.height(&th),
                 None => plugin_detail_bar_height(&th),
             };
             let split = full.max.y - bar_h;
@@ -186,7 +239,29 @@ pub(super) fn draw_attention_tab(
             let mut bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(
                 egui::Rect::from_min_max(egui::pos2(full.min.x, split), full.max),
             ));
-            if let Some(view) = &confirm_view {
+            if recovery {
+                use tasty_ui_widgets::PluginRecoveryClick;
+                match recovery_bar.show(&mut bar_ui, &th) {
+                    PluginRecoveryClick::Secondary if confirming_files => {
+                        ui_state.approve_current = None
+                    }
+                    PluginRecoveryClick::Secondary => {
+                        ui_state.approve_current =
+                            Some((entry.id.clone(), entry.manifest_sha256.clone()))
+                    }
+                    PluginRecoveryClick::Primary if confirming_files => {
+                        ui_state.add_in_flight = true;
+                        actions.push(PluginsAction::RegisterUnverified {
+                            id: entry.id.clone(),
+                            manifest_sha256: entry.manifest_sha256.clone(),
+                        });
+                    }
+                    PluginRecoveryClick::Primary => {
+                        super::add::begin_reinstall(ui_state, snapshot, &entry)
+                    }
+                    PluginRecoveryClick::None => {}
+                }
+            } else if let Some(view) = &confirm_view {
                 draw_remove_confirm(&mut bar_ui, &th, view, ui_state, actions);
             } else {
                 draw_action_bar(&mut bar_ui, &th, &entry, ui_state, actions);
@@ -289,7 +364,9 @@ fn draw_detail(
                 plugin_detail_description(ui, th, &entry.description);
             }
 
-            if entry.kind == AttentionKind::ReservedId {
+            if entry.kind == AttentionKind::ReservedId
+                || matches!(entry.kind, AttentionKind::ApprovalRequired(_))
+            {
                 plugin_reserved_id_banner(ui, th, t(label_key), t(blurb_key));
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = inner_gap;
@@ -356,7 +433,7 @@ fn unverified_kind(entry: &AttentionEntry) -> Option<PluginTrustKind> {
     let by_reason = match entry.kind {
         AttentionKind::UnknownKey => PluginTrustKind::UnknownKey,
         AttentionKind::SignatureInvalid => PluginTrustKind::SignatureError,
-        AttentionKind::ApprovalRequired
+        AttentionKind::ApprovalRequired(_)
         | AttentionKind::HealthError
         | AttentionKind::ReservedId => return None,
     };
@@ -401,9 +478,11 @@ fn draw_reason_detail(ui: &mut egui::Ui, th: &theme::Theme, entry: &AttentionEnt
                 fingerprint_line(ui, th, fp);
             }
         }
-        AttentionKind::ApprovalRequired => {
-            if let Some(cause) = &entry.cause {
-                plugin_folder_path(ui, th, t("plugins.approval_required"), cause);
+        AttentionKind::ApprovalRequired(_) => {
+            if entry.unverified.is_some() {
+                ui.label(t("setup.plugin_uncertified_note"));
+            } else {
+                ui.label(t("setup.plugin_certified"));
             }
         }
         AttentionKind::HealthError => {
@@ -447,9 +526,7 @@ fn draw_action_bar(
         "plugins.attn_needs_review"
     };
     let action = match entry.kind {
-        AttentionKind::ApprovalRequired => Some(PluginAttentionBarAction::RegisterAnyway(t(
-            "plugins.approval_current",
-        ))),
+        AttentionKind::ApprovalRequired(_) => None,
         AttentionKind::HealthError => {
             Some(PluginAttentionBarAction::Configure(t("plugins.configure")))
         }
@@ -480,7 +557,7 @@ fn draw_action_bar(
     }
     if clicked {
         actions.push(match entry.kind {
-            AttentionKind::ApprovalRequired
+            AttentionKind::ApprovalRequired(_)
             | AttentionKind::UnknownKey
             | AttentionKind::SignatureInvalid => PluginsAction::RegisterUnverified {
                 id: entry.id.clone(),

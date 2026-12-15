@@ -58,7 +58,7 @@ pub enum AttentionKind {
     UnknownKey,
     /// 서명 누락/손상/검증 실패 → 등록 거부.
     SignatureInvalid,
-    ApprovalRequired,
+    ApprovalRequired(tasty_host_plugin::install_approval::record::Problem),
     /// enable 됐으나 런타임 반복 실패로 자동 비활성화.
     HealthError,
     /// 공식 목록에 없는 `com.tasty.*` id 라 등록하지 않은 폴더. 제거만 할 수 있다.
@@ -70,7 +70,10 @@ impl AttentionKind {
     pub fn is_danger(self) -> bool {
         matches!(
             self,
-            Self::UnknownKey | Self::SignatureInvalid | Self::ReservedId | Self::ApprovalRequired
+            Self::UnknownKey
+                | Self::SignatureInvalid
+                | Self::ReservedId
+                | Self::ApprovalRequired(_)
         )
     }
 
@@ -165,6 +168,13 @@ pub enum PluginsAction {
         manifest_sha256: String,
     },
     /// 확인 필요 탭의 "그래도 등록". 플러그인 폴더에 있는 미인증 플러그인을 등록한다.
+    Reinstall {
+        id: String,
+        previous: String,
+        src_path: String,
+        manifest_sha256: String,
+        unverified: bool,
+    },
     RegisterUnverified {
         id: String,
         /// 확인 필요 탭이 보인 매니페스트의 SHA-256.
@@ -250,6 +260,8 @@ pub struct PluginsUiState {
     pub selected_id: Option<String>,
     /// `Attention` 탭의 선택 항목 — `selected_id`(Installed) 와 독립.
     pub attention_selected: Option<AttentionKey>,
+    pub approve_current: Option<(String, String)>,
+    pub reinstall: Option<(String, String)>,
     /// 제거 확인 중인 예약 id 폴더. 선택이 바뀌거나 Esc·Cancel 이면 지운다.
     pub confirm_remove_folder: Option<std::path::PathBuf>,
     /// 제거 확인이 막 열렸다. 다음 프레임에 Cancel 로 포커스를 옮기고 지운다.
@@ -278,7 +290,9 @@ impl PluginsUiState {
     /// Add 탭의 추가가 끝났다. 성공하면 입력 화면으로 되돌리고, 실패하면 판정을 남긴다.
     pub fn finish_add(&mut self, installed: bool) {
         self.add_in_flight = false;
+        self.approve_current = None;
         if installed {
+            self.reinstall = None;
             self.add_preview = None;
             self.add_error = None;
             self.add_path_input.clear();
@@ -351,11 +365,16 @@ pub fn draw_plugins_panel(
         crate::view::window_input::WindowPopups::window_popups(&mut ui_state.folder_chooser)
             .window_widget_takes_keys(ctx);
     if widget_keys
-        && (ui_state.confirm_uninstall_id.is_some() || remove_cancellable)
+        && (ui_state.confirm_uninstall_id.is_some()
+            || remove_cancellable
+            || (ui_state.approve_current.is_some() && !ui_state.add_in_flight))
         && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
     {
         ui_state.cancel_uninstall_confirm();
         ui_state.cancel_remove_confirm();
+        if !ui_state.add_in_flight {
+            ui_state.approve_current = None;
+        }
     }
 
     // 폴더 선택 창이 키 주인이면 앞에 그리는 창 위젯은 그 키를 보지 않는다. 키는 그 창을 그리기 전에 돌려놓는다.

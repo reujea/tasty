@@ -8,7 +8,10 @@ mod confirm;
 mod identity;
 mod keycaps;
 
-pub use attention_bar::{PluginAttentionBarAction, PluginAttentionBarView, plugin_attention_bar};
+pub use attention_bar::{
+    PluginAttentionBarAction, PluginAttentionBarView, PluginRecoveryBar, PluginRecoveryClick,
+    plugin_attention_bar,
+};
 pub use attention_row::{PluginAttentionRowView, paint_plugin_attention_row};
 
 pub use confirm::{

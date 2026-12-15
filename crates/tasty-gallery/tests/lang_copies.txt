@@ -388,6 +388,7 @@ src/catalog/components/prim_searchable_select.rs	Waiting	workflow.tooltip.waitin
 src/catalog/components/prim_searchable_select.rs	closed	workflow.run_state.closed
 src/catalog/components/prim_searchable_select.rs	{} selected	explorer.status.selected,setup.plugins_selected
 src/catalog/components/prim_spinner.rs	Collecting…	port_scanner.loading
+src/catalog/components/prim_spinner.rs	Installing…	plugin_auth.installing
 src/catalog/components/prim_tab.rs	close	command_palette.hint_close
 src/catalog/components/prim_table.rs	Address	port_scanner.column_address
 src/catalog/components/prim_table.rs	Port	port_scanner.column_port,remote_tool.field_port
@@ -707,7 +708,7 @@ src/catalog/components/workflow/run.rs	Failed	workflow.job_status.failed,workflo
 src/catalog/components/workflow/run.rs	Job	workflow.detail.job,workflow.job_detail.kind_tag
 src/catalog/components/workflow/run.rs	Job id	workflow.job_detail.job_id
 src/catalog/components/workflow/run.rs	No dependencies · starts with the run	workflow.job_detail.needs_none
-src/catalog/components/workflow/run.rs	Not started	tutorial.status_new,workflow.job_status.not_started,workflow.job_tooltip.not_started
+src/catalog/components/workflow/run.rs	Not started	plugins.attn_not_started,tutorial.status_new,workflow.job_status.not_started,workflow.job_tooltip.not_started
 src/catalog/components/workflow/run.rs	Pending	workflow.job_status.pending,workflow.job_tooltip.pending
 src/catalog/components/workflow/run.rs	Start condition	workflow.job_detail.start_condition
 src/catalog/components/workflow/run.rs	Succeeded	workflow.job_status.succeeded,workflow.job_tooltip.succeeded,workflow.tooltip.succeeded

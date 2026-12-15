@@ -22,6 +22,23 @@ struct Upgrade {
     finish: Finish,
 }
 
+/// The OS prompt may not show plugin names. Review the frozen batch first, on
+/// the same worker as the OS call, before any restoration flag or file changes.
+fn confirm_upgrade(lines: &[String]) -> bool {
+    use tasty_i18n::t;
+    rfd::MessageDialog::new()
+        .set_title(t("plugins.title"))
+        .set_description(format!(
+            "{}\n\n{}",
+            lines.join("\n"),
+            t("plugin_auth.needs_confirm")
+        ))
+        .set_level(rfd::MessageLevel::Info)
+        .set_buttons(rfd::MessageButtons::OkCancel)
+        .show()
+        == rfd::MessageDialogResult::Ok
+}
+
 impl Upgrade {
     fn fail(mut self, app: &mut App, mut error: Failure) {
         // 결과를 아는 실패는 설치본을 바꾸지 않았다. 결과를 모르면 파일이 바뀌었을 수 있다.
@@ -84,7 +101,7 @@ impl App {
             app.run_plugin_file(
                 (bytes,0),
                 move || {
-                    file_upgrade::prepare(root, bundle, known, config, force, &restore, all)
+                    file_upgrade::prepare_for(root, bundle, known, config,(force,&restore,all),tasty_host_plugin::install_approval::Origin::Host,confirm_upgrade)
                         .map_err(|e| e.to_string())
                 },
                 |result| match result {

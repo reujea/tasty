@@ -34,6 +34,15 @@ fn outcome(code: Option<i32>) -> AuthResult {
     }
 }
 
+fn reported_outcome(code: Option<i32>, stderr: &[u8]) -> AuthResult {
+    // This pkcheck also uses 126 when it cannot obtain a system bus authority.
+    // Keep unrelated invocation errors distinct and never expose raw diagnostics.
+    if matches!(code, Some(126 | 127)) && stderr.starts_with(b"Error getting authority:") {
+        return AuthResult::Unavailable("polkit service unavailable".into());
+    }
+    outcome(code)
+}
+
 pub(super) fn authorize() -> AuthResult {
     let Some(process) = subject() else {
         return AuthResult::Unavailable("cannot identify the process for polkit".into());
@@ -48,10 +57,11 @@ pub(super) fn authorize() -> AuthResult {
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+        .env("LC_ALL", "C")
+        .stderr(Stdio::piped())
+        .output();
     match result {
-        Ok(status) => outcome(status.code()),
+        Ok(output) => reported_outcome(output.status.code(), &output.stderr),
         Err(error) => AuthResult::Unavailable(format!("pkcheck: {error}")),
     }
 }
@@ -76,6 +86,14 @@ mod tests {
     }
     #[test]
     fn polkit_distinguishes_denial_unavailability_and_dismissal() {
+        assert!(matches!(
+            reported_outcome(Some(126), b"Error getting authority: missing bus"),
+            AuthResult::Unavailable(_)
+        ));
+        assert!(matches!(
+            reported_outcome(Some(126), b"unknown flag"),
+            AuthResult::Failed(_)
+        ));
         assert_eq!(outcome(Some(0)), AuthResult::Approved);
         assert!(matches!(outcome(Some(2)), AuthResult::Unavailable(_)));
         assert_eq!(outcome(Some(3)), AuthResult::Cancelled);

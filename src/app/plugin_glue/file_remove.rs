@@ -159,7 +159,7 @@ fn approve_remove(
     ) -> tasty_host_plugin::install_approval::ApprovalReply,
 ) -> anyhow::Result<()> {
     use tasty_host_plugin::{
-        install_approval::{AuthResult, Operation, Origin, Request},
+        install_approval::{Operation, Origin, Request},
         package_files::PackageFiles,
     };
     let files = PackageFiles::capture(dir)?;
@@ -173,11 +173,7 @@ fn approve_remove(
         Origin::Host,
         [(manifest.id, manifest.version)].into(),
     );
-    let result = request.accept(authorize(request.clone()));
-    anyhow::ensure!(
-        matches!(result, Some(AuthResult::Approved)),
-        "removal not approved: {result:?}"
-    );
+    request.require_approved(authorize(request.clone()))?;
     anyhow::ensure!(
         files == PackageFiles::capture(dir)?,
         "plugin changed while awaiting removal approval"
