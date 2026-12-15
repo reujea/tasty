@@ -45,6 +45,7 @@ fn the_first_boot_start_is_conformed_before_the_boot_pump_registers_its_hello() 
     let mut app = gui::app(&event_loop, &home);
     let settings = plugin::settings_with(PluginSettingValue::Number(15.5));
     let spec = FirstBootEngine {
+        setup_finished: false,
         cols: 80,
         rows: 24,
         factory: app.terminal_waker(),

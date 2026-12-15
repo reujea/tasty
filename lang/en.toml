@@ -8072,3 +8072,17 @@ note_reopen = "Finishing applies your settings changes. Canceling keeps your cur
 tools_menu_item = "Setup…"
 settings_label = "First-run setup:"
 settings_button = "Run setup again"
+
+[plugin_auth]
+needs_confirm = "Your system will ask you to confirm."
+waiting = "Waiting for system confirmation…"
+waiting_note = "Respond to the system authentication prompt to continue."
+installing = "Installing…"
+uninstalling = "Uninstalling…"
+approving = "Approving…"
+canceled = "Confirmation canceled."
+failed = "System confirmation failed. {}"
+unavailable = "Your system has no authentication method available. {}"
+nothing_installed = "Nothing was installed."
+nothing_removed = "Nothing was removed."
+nothing_changed = "Nothing was changed."

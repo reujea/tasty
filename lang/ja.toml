@@ -7982,3 +7982,17 @@ note_reopen = "完了すると設定の変更が適用されます。キャン�
 tools_menu_item = "セットアップ…"
 settings_label = "初回セットアップ："
 settings_button = "セットアップを再実行"
+
+[plugin_auth]
+needs_confirm = "システムが確認を求めます。"
+waiting = "システムの確認を待機中…"
+waiting_note = "続行するには、システム認証プロンプトに応答してください。"
+installing = "インストール中…"
+uninstalling = "アンインストール中…"
+approving = "承認中…"
+canceled = "確認がキャンセルされました。"
+failed = "システムによる確認に失敗しました。{}"
+unavailable = "システムで利用できる認証方法がありません。{}"
+nothing_installed = "インストールされた項目はありません。"
+nothing_removed = "削除された項目はありません。"
+nothing_changed = "変更された項目はありません。"

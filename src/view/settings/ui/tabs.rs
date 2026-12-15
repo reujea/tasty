@@ -3,7 +3,7 @@
 
 mod accessibility;
 mod anomaly_detection;
-mod appearance;
+pub(super) mod appearance;
 mod bars;
 mod budget;
 mod choice;

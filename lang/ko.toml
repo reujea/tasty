@@ -7982,3 +7982,17 @@ note_reopen = "완료하면 설정 변경 사항이 적용됩니다. 취소하�
 tools_menu_item = "설정 마법사…"
 settings_label = "초기 설정:"
 settings_button = "설정 다시 실행"
+
+[plugin_auth]
+needs_confirm = "시스템에서 확인을 요청합니다."
+waiting = "시스템 확인 대기 중…"
+waiting_note = "계속하려면 시스템 인증 프롬프트에 응답하세요."
+installing = "설치 중…"
+uninstalling = "제거 중…"
+approving = "승인 중…"
+canceled = "확인이 취소되었습니다."
+failed = "시스템 확인에 실패했습니다. {}"
+unavailable = "시스템에서 사용할 수 있는 인증 방법이 없습니다. {}"
+nothing_installed = "설치된 항목이 없습니다."
+nothing_removed = "제거된 항목이 없습니다."
+nothing_changed = "변경된 항목이 없습니다."

@@ -43,10 +43,12 @@ impl GpuState {
     pub fn render_shell_setup(
         &mut self,
         window: &Window,
+        setup: Option<&mut crate::app::first_run::Screen>,
         shell_path: &mut String,
         git_bash_notice: Option<&str>,
         toasts: &mut crate::adapters::ui::ToastManager,
     ) -> Result<ShellSetupAction, wgpu::SurfaceError> {
+        let mut wizard_screen = setup;
         let th = crate::theme::theme();
         let output = self.acquire_surface()?;
         let view = output
@@ -90,6 +92,10 @@ impl GpuState {
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(th.bg_app().into()))
                 .show(ctx, |ui| {
+                    if let Some(wizard) = wizard_screen.as_deref_mut() {
+                        wizard.draw(ui);
+                        return;
+                    }
                     let out = shell_setup_screen(ui, &th, &setup, shell_path);
                     if out.confirm {
                         action = ShellSetupAction::Confirmed;

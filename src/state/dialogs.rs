@@ -164,6 +164,7 @@ pub struct DialogState {
     pub(crate) finished_file_pickers: Vec<FinishedFilePicker>,
     /// 피커를 연 본체 호출자가 보관하는 요청 정보. 결과의 의미는 각 호출자가 정한다.
     pub(crate) file_picker_callers: FilePickerCallers,
+    pub(crate) pending_open_setup: bool,
     /// 프리셋 창 열기 요청. App이 처리한 뒤 지운다.
     pub(crate) pending_open_preset_window: bool,
     /// 프리셋 창을 열 때 선택할 항목.
@@ -233,6 +234,7 @@ impl DialogState {
             finished_file_pickers: Vec::new(),
             file_picker_callers: FilePickerCallers::default(),
             pending_preset_window_selection: None,
+            pending_open_setup: false,
             pending_open_preset_window: false,
             preset_picker_selection: Default::default(),
             pending_enter_copy_mode: false,

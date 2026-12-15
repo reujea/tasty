@@ -261,7 +261,19 @@ impl ApplicationHandler<AppEvent> for App {
 
         let init_settings = Self::boot_load_normalized_settings();
 
-        if !boot_shell_usable(&init_settings) {
+        use super::first_run::{probe::BootEntry, wizard::WizardOrigin};
+        let usable = boot_shell_usable(&init_settings);
+        let start_setup = self
+            .setup_probe
+            .take()
+            .is_some_and(|p| p.boot_entry(usable) == BootEntry::Wizard);
+        if start_setup {
+            self.setup_screen = Some(super::first_run::Screen::new(
+                WizardOrigin::FirstRun,
+                init_settings.clone(),
+            ));
+        }
+        if start_setup || !usable {
             let mut gpu = self.try_init_boot_gpu(&window, &init_settings.appearance, None);
             gpu.set_edit_bindings(Some(EditBindings::from_settings(
                 &init_settings.keybindings,
@@ -477,6 +489,9 @@ impl ApplicationHandler<AppEvent> for App {
         self.collect_plugin_file_shutdown();
         self.services.poll_state_writer();
         self.settle_settings_saves();
+        if self.state.shell_setup_mode && self.setup_screen.is_some() {
+            self.drive_setup(event_loop);
+        }
         self.run_telemetry_follow_ups();
         self.poll_local_reads();
         self.poll_workflow_reads();
@@ -595,6 +610,12 @@ impl ApplicationHandler<AppEvent> for App {
         self.dispatch_pending_script_confirm();
         self.dispatch_plugin_popup_events();
         self.process_plugins_window_actions();
+        let setup = self
+            .main_windows_iter_mut()
+            .any(|main| std::mem::take(&mut main.state.dialogs.pending_open_setup));
+        if setup {
+            self.open_settings_with_setup(event_loop, true);
+        }
         self.process_pending_open_preset_window(event_loop);
         // 위 intent·생명주기 적용이 바꾼 키 쥘 곳을 native 입력을 펌프하기 전에 게시한다.
         self.publish_webview_key_holders(None);
@@ -689,10 +710,12 @@ impl App {
         initial_path: String,
         toast_ms: u64,
     ) {
-        tracing::warn!(
-            shell = %initial_path,
-            "configured shell is not usable and no substitute applies; entering shell setup mode"
-        );
+        if self.setup_screen.is_none() {
+            tracing::warn!(
+                shell = %initial_path,
+                "configured shell is not usable and no substitute applies; entering shell setup mode"
+            );
+        }
         self.state.shell_setup_mode = true;
         self.state.shell_setup_path = initial_path;
         self.state.shell_setup_notice = cfg!(windows).then(|| {
@@ -703,6 +726,7 @@ impl App {
         self.reset_boot_screen_feedback(Some(toast_ms));
         if let Err(e) = gpu.render_shell_setup(
             &window,
+            self.setup_screen.as_mut(),
             &mut self.state.shell_setup_path,
             self.state.shell_setup_notice.as_deref(),
             &mut self.boot_screen_toasts,
@@ -1049,6 +1073,36 @@ impl App {
         );
     }
 
+    fn drive_setup(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(screen) = self.setup_screen.as_mut() else {
+            return;
+        };
+        if screen.action == tasty_ui_widgets::SetupAction::Quit {
+            screen.cancel();
+            event_loop.exit();
+            return;
+        }
+        let was_busy = screen.busy();
+        let input = screen.action != tasty_ui_widgets::SetupAction::None;
+        if let Some(settings) = screen.drive(&mut self.services) {
+            self.state.shell_setup_mode = false;
+            let window = self.shell_setup_window.take().expect("setup window");
+            let gpu = self.shell_setup_gpu.take().expect("setup GPU");
+            self.begin_boot(
+                window,
+                Some(gpu),
+                *settings,
+                std::time::Instant::now(),
+                false,
+            );
+            self.setup_screen = None;
+        } else if (input || was_busy != screen.busy())
+            && let Some(window) = &self.shell_setup_window
+        {
+            window.request_redraw();
+        }
+    }
+
     fn handle_shell_setup_window_event(
         &mut self,
         event_loop: &ActiveEventLoop,
@@ -1060,6 +1114,7 @@ impl App {
             {
                 let result = gpu.render_shell_setup(
                     window,
+                    self.setup_screen.as_mut(),
                     &mut self.state.shell_setup_path,
                     self.state.shell_setup_notice.as_deref(),
                     &mut self.boot_screen_toasts,
@@ -1107,7 +1162,10 @@ impl App {
             if effect.redraw {
                 window.request_redraw();
             }
-            if effect.exit {
+            if effect.exit && !self.setup_screen.as_ref().is_some_and(|s| s.busy()) {
+                if let Some(screen) = &mut self.setup_screen {
+                    screen.cancel();
+                }
                 event_loop.exit();
             }
         }

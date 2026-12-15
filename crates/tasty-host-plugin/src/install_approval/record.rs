@@ -48,6 +48,7 @@ fn location(home: &Path, id: &str) -> PathBuf {
     ))
 }
 
+#[derive(Clone)]
 struct Staged {
     dir: PathBuf,
     version: String,
@@ -141,6 +142,38 @@ impl Review {
             }),
             refused,
         ))
+    }
+
+    /// Keep only the user-selected entries. Never substitute another version or refresh
+    /// the file inventory between the displayed review and the OS prompt.
+    pub fn select(&self, request: Request) -> Result<Self> {
+        ensure!(
+            request.operation() == self.request.operation()
+                && request.origin() == self.request.origin()
+                && !request.packages().is_empty(),
+            "invalid package selection"
+        );
+        for (id, version) in request.packages() {
+            let item = self
+                .staged
+                .get(id)
+                .context("selection is outside the reviewed set")?;
+            ensure!(
+                item.version == *version && PackageFiles::capture(&item.dir)? == item.files,
+                "{id} changed after review"
+            );
+        }
+        let staged = self
+            .staged
+            .iter()
+            .filter(|(id, _)| request.packages().contains_key(*id))
+            .map(|(id, item)| (id.clone(), item.clone()))
+            .collect();
+        Ok(Self {
+            request,
+            action: self.action,
+            staged,
+        })
     }
 
     pub fn request(&self) -> &Request {

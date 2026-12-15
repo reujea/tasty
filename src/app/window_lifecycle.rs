@@ -94,6 +94,7 @@ pub(in crate::app) fn boot_plugin_kinds(
 /// 첫 부팅에서 engine을 세우는 데 함께 옮기는 자원 묶음.
 #[derive(Clone)]
 pub(super) struct FirstBootEngine {
+    pub(super) setup_finished: bool,
     pub(super) cols: usize,
     pub(super) rows: usize,
     pub(super) factory: crate::waker::SharedWakerFactory,
@@ -118,7 +119,12 @@ pub(super) fn build_engine_and_plugins(
     plugin::PluginManager,
 )> {
     // 엔진이 첫 셸을 만들기 전에 활성 플러그인의 상속 환경변수 제거 규칙을 반영한다.
-    let mut mgr = prepare_plugin_manager(boot.factory.clone(), &boot.registries, gauges);
+    let mut mgr = prepare_plugin_manager(
+        boot.factory.clone(),
+        &boot.registries,
+        gauges,
+        boot.setup_finished,
+    );
     let engine = build_core_state_first_boot(boot)?;
     start_plugin_manager(&mut mgr);
     Ok((engine, mgr))
@@ -139,6 +145,7 @@ fn build_core_state_first_boot(
     boot: FirstBootEngine,
 ) -> anyhow::Result<crate::runtime::engine_session::EngineSession> {
     let FirstBootEngine {
+        setup_finished: _,
         memory_access,
         cols,
         rows,
@@ -190,6 +197,7 @@ fn prepare_plugin_manager(
     factory: crate::waker::SharedWakerFactory,
     registries: &crate::runtime::registries::RuntimeRegistries,
     gauges: crate::app::services::PluginGauges,
+    setup_finished: bool,
 ) -> plugin::PluginManager {
     let mut mgr = plugin::PluginManager::with_registries(
         factory,
@@ -209,7 +217,9 @@ fn prepare_plugin_manager(
     ));
     let t3 = std::time::Instant::now();
     // 번들 갱신을 먼저 마쳐야 갱신된 매니페스트의 선언이 첫 셸에 적용된다.
-    plugin::install_builtins_if_needed(&mut mgr);
+    if !setup_finished {
+        plugin::install_builtins_if_needed(&mut mgr);
+    }
     // namespace 해석에 같은 공유 표를 넘긴다. 이후 refresh_packages가 이 표를 갱신한다.
     mgr.install_namespace_table_once();
     mgr.refresh_packages();
@@ -276,6 +286,7 @@ impl App {
                 factory.clone(),
                 &self.services.registries,
                 self.services.plugin_gauges(),
+                false,
             )
         });
 
@@ -322,6 +333,7 @@ impl App {
                 engine
             } else {
                 build_core_state_first_boot(FirstBootEngine {
+                    setup_finished: false,
                     cols,
                     rows,
                     factory: factory.clone(),

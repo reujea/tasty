@@ -44,6 +44,7 @@ pub(crate) enum BuiltinAction {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum WindowKind {
     Preset,
+    Setup,
 }
 
 const BUILTIN_TOOLS: &[BuiltinTool] = &[
@@ -62,6 +63,10 @@ const BUILTIN_TOOLS: &[BuiltinTool] = &[
     BuiltinTool {
         label_key: "preset.tools.menu_item",
         action: BuiltinAction::Window(WindowKind::Preset),
+    },
+    BuiltinTool {
+        label_key: "setup.tools_menu_item",
+        action: BuiltinAction::Window(WindowKind::Setup),
     },
     BuiltinTool {
         label_key: "tutorial.tools_menu_item",
@@ -114,6 +119,9 @@ impl ToolChoice {
             }
             Self::Builtin(BuiltinAction::FilePicker) => {
                 crate::adapters::ui::file_open_tool::open(state, engine);
+            }
+            Self::Builtin(BuiltinAction::Window(WindowKind::Setup)) => {
+                state.dialogs.pending_open_setup = true
             }
             Self::Builtin(BuiltinAction::Window(WindowKind::Preset)) => {
                 state.dialogs.pending_open_preset_window = true

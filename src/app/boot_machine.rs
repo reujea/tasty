@@ -167,8 +167,15 @@ impl App {
         crate::core::layout_persistence::migrate_and_gc_on_boot(settings.general.restore_layout);
 
         let (saved, waiting) = crate::app::settings_change::pair(self.services.reply_wake());
-        self.services
-            .submit_settings_save(settings.clone(), None, Some(saved));
+        let setup_finished = self.setup_screen.is_some();
+        if setup_finished && invalid_theme_name.is_none() {
+            saved.finish(crate::app::settings_change::SettingsOutcome::unchanged(
+                settings.clone(),
+            ));
+        } else {
+            self.services
+                .submit_settings_save(settings.clone(), None, Some(saved));
+        }
         let font = gpu
             .is_none()
             .then(|| crate::gpu::BootFont::for_window(&window, &settings.appearance));
@@ -179,6 +186,7 @@ impl App {
             _ => unreachable!(),
         };
         let spec = super::window_lifecycle::FirstBootEngine {
+            setup_finished,
             cols,
             rows,
             factory: self.terminal_waker(),

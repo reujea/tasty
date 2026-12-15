@@ -201,6 +201,8 @@ enum SettingsTab {
 
 /// Persistent state for the settings UI between frames.
 pub struct SettingsUiState {
+    pub(super) setup: Option<Box<crate::app::first_run::Screen>>,
+    pub(super) setup_only: bool,
     active_tab: SettingsTab,
     /// Working copy of settings being edited.
     draft: Option<Settings>,
@@ -470,6 +472,8 @@ impl SettingsUiState {
         popups.register_def(&keybinding_conflict_def(), 1.0);
         file_chooser::register(&mut popups);
         Self {
+            setup: None,
+            setup_only: false,
             active_tab: SettingsTab::General,
             draft: None,
             languages: None,
@@ -697,6 +701,34 @@ pub fn draw_settings_panel(ctx: &egui::Context, panel: SettingsPanelCtx<'_>) -> 
         ui_state.scripts = ScriptsUiState::default();
     }
 
+    if let Some(setup) = ui_state.setup.as_mut() {
+        let th = crate::theme::theme();
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(th.bg_panel().to_egui()))
+            .show(ctx, |ui| setup.draw(ui));
+        if !setup.busy() && setup.action == tasty_ui_widgets::SetupAction::Quit {
+            setup.cancel();
+            ui_state.setup = None;
+            if ui_state.setup_only {
+                return Some(false);
+            }
+            ctx.request_repaint();
+        } else {
+            let was_busy = setup.busy();
+            let action = setup.action;
+            if let Some(next) = setup.advance_reopened(ctx) {
+                ui_state.setup = None;
+                ui_state.draft = Some(*next);
+                let mut result = None;
+                commit_settings_save(settings, ui_state, &mut result);
+                return result;
+            }
+            if was_busy != setup.busy() || action != tasty_ui_widgets::SetupAction::None {
+                ctx.request_repaint();
+            }
+        }
+        return None;
+    }
     ui_state.judge_relations_for_pass();
     // Lazily load system font list on first access
     if ui_state.font_families.is_none() {
@@ -1802,7 +1834,19 @@ fn draw_active_content(
     match ui_state.active_tab {
         SettingsTab::General => match ui_state.general_sub_tab {
             GeneralSubTab::General => {
-                draw_general_tab(ui, draft, ui_state.languages.as_deref().unwrap_or(&[]))
+                draw_general_tab(ui, draft, ui_state.languages.as_deref().unwrap_or(&[]));
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(t("setup.settings_label"));
+                    if Button::new(t("setup.settings_button"))
+                        .show(ui, &crate::theme::theme())
+                        .clicked()
+                    {
+                        ui_state.setup = Some(Box::new(crate::app::first_run::Screen::reopen(
+                            ui.ctx(),
+                            draft.clone(),
+                        )));
+                    }
+                });
             }
             GeneralSubTab::Notifications => draw_notifications_tab(ui, draft),
             GeneralSubTab::Accessibility => draw_accessibility_tab(ui, draft),
@@ -2115,5 +2159,42 @@ mod tab_key_tests {
         let base = conflict_popup_dims(&th, line * 3.0, 1.0);
         let zoomed = conflict_popup_dims(&th, line * 3.0, 1.2);
         assert!(zoomed.x > base.x, "zoomed.x={} base.x={}", zoomed.x, base.x);
+    }
+}
+
+impl SettingsUiState {
+    pub(crate) fn draw_setup_font(
+        &mut self,
+        ui: &mut egui::Ui,
+        appearance: &mut crate::settings::AppearanceSettings,
+        preview: &Theme,
+    ) {
+        self.font_families.get_or_insert_with(|| {
+            crate::font::FontConfig::new(appearance.default_font.font_size, "").list_families()
+        });
+        tabs::appearance::setup_font(
+            ui,
+            appearance,
+            &self.font_families,
+            &mut self.preview_fonts,
+            preview,
+        );
+    }
+    pub(crate) fn draw_setup_page(
+        &mut self,
+        ui: &mut egui::Ui,
+        settings: &mut Settings,
+        id: &str,
+        page: &tasty_plugin_manifest::SettingsPageContribute,
+    ) {
+        tabs::appearance::draw_plugin_settings_page(
+            ui,
+            settings,
+            &mut self.font_families,
+            &mut self.preview_fonts,
+            id,
+            page,
+            &self.relation,
+        );
     }
 }

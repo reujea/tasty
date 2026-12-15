@@ -111,6 +111,10 @@ impl Request {
         }
     }
 
+    pub fn inspect<'a>(&self, reply: &'a ApprovalReply) -> Option<&'a AuthResult> {
+        Arc::ptr_eq(&self.0, &reply.batch).then_some(&reply.result)
+    }
+
     pub fn accept(&self, reply: ApprovalReply) -> Option<AuthResult> {
         Arc::ptr_eq(&self.0, &reply.batch).then_some(reply.result)
     }

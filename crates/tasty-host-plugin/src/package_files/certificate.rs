@@ -26,7 +26,7 @@ struct Root {
 // Only reviewed artifact issuer keys belong here. Developer and runner keys sign manifests.
 const ROOTS: &[Root] = &[];
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Certification {
     Uncertified,

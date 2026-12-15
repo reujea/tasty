@@ -26,7 +26,11 @@ pub(crate) trait BundleInstallPort {
     /// 고른 묶음의 OS 인증을 UI 루프 밖에서 시작한다.
     fn request_authorization(&mut self, request: Request);
     /// 승인 뒤 묶음을 설치하고 설치된 항목을 돌려준다. 설치만 하고 실행하지 않는다.
-    fn install(&mut self, packages: &BTreeMap<String, String>) -> Result<Vec<String>, String>;
+    fn install(
+        &mut self,
+        _reply: ApprovalReply,
+        packages: &BTreeMap<String, String>,
+    ) -> Result<Vec<String>, String>;
 }
 
 /// 플러그인 하나의 설정 초안 값. 키는 저장 키다.
@@ -165,7 +169,13 @@ impl PluginsStep {
         };
     }
 
-    fn pending_ids(&self) -> Vec<String> {
+    pub(crate) fn candidates(&self) -> &BTreeMap<String, String> {
+        &self.candidates
+    }
+    pub(crate) fn selected(&self, id: &str) -> bool {
+        self.selection.contains(id)
+    }
+    pub(crate) fn pending_ids(&self) -> Vec<String> {
         self.selection
             .iter()
             .filter(|id| !self.installed.contains(id))
@@ -203,14 +213,14 @@ impl PluginsStep {
         reply: ApprovalReply,
         port: &mut dyn BundleInstallPort,
     ) -> Option<ExternalEffect> {
-        let result = self.pending.as_ref()?.accept(reply)?;
+        let result = self.pending.as_ref()?.inspect(&reply)?.clone();
         let request = self.pending.take()?;
         let approved = result == AuthResult::Approved;
         self.auth = AuthState::Done(result);
         if !approved {
             return None;
         }
-        match port.install(request.packages()) {
+        match port.install(reply, request.packages()) {
             Ok(ids) if ids.is_empty() => None,
             Ok(ids) => {
                 self.installed.extend(ids.iter().cloned());
@@ -244,7 +254,11 @@ mod tests {
             self.requests.push(request);
         }
 
-        fn install(&mut self, packages: &BTreeMap<String, String>) -> Result<Vec<String>, String> {
+        fn install(
+            &mut self,
+            _reply: ApprovalReply,
+            packages: &BTreeMap<String, String>,
+        ) -> Result<Vec<String>, String> {
             assert_eq!(packages, self.requests.last().unwrap().packages());
             let ids: Vec<_> = packages.keys().cloned().collect();
             self.installs.push(ids.to_vec());

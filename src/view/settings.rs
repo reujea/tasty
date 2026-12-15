@@ -154,6 +154,14 @@ impl SettingsView {
     }
 
     /// Plugins 서브탭에서 표시할 plugin command snapshot을 주입한다.
+    pub(crate) fn open_setup(&mut self) {
+        self.settings_ui_state.setup_only = true;
+        self.settings_ui_state.setup = Some(Box::new(crate::app::first_run::Screen::reopen(
+            &self.base.gpu.egui_ctx,
+            self.settings.clone(),
+        )));
+    }
+
     pub fn set_plugin_shortcuts(&mut self, snapshot: PluginShortcutSnapshot) {
         self.settings_ui_state.plugin_shortcuts = snapshot;
     }
@@ -362,6 +370,12 @@ impl View for SettingsView {
 
         self.settings_ui_state.invalidate_edited_export();
         self.settings = settings;
+        if titlebar_close && let Some(setup) = &mut self.settings_ui_state.setup {
+            if setup.busy() {
+                return;
+            }
+            setup.cancel();
+        }
         self.close.panel_result(action, titlebar_close);
         if let Some(msg) = self.settings_ui_state.take_import_export_toast() {
             self.toasts.push(
@@ -551,6 +565,12 @@ impl SettingsView {
         let is_recording = self.settings_ui_state.is_recording();
         match event {
             WindowEvent::CloseRequested => {
+                if let Some(setup) = &mut self.settings_ui_state.setup {
+                    if setup.busy() {
+                        return ViewAction::None;
+                    }
+                    setup.cancel();
+                }
                 self.close.should_close = true;
                 return ViewAction::Close;
             }
@@ -586,6 +606,19 @@ impl SettingsView {
             WindowEvent::KeyboardInput { ref event, .. } => {
                 use winit::event::ElementState;
 
+                if self.settings_ui_state.setup.is_some()
+                    && event.state == ElementState::Pressed
+                    && event.logical_key
+                        == winit::keyboard::Key::Named(winit::keyboard::NamedKey::Escape)
+                {
+                    if let Some(screen) = self.settings_ui_state.setup.as_mut()
+                        && !screen.busy()
+                    {
+                        screen.action = tasty_ui_widgets::SetupAction::Quit;
+                        self.mark_dirty();
+                    }
+                    return ViewAction::None;
+                }
                 // 모달은 자체 키 이벤트를 받으므로 설정 열기 단축키로 여기서 닫는다.
                 // 단축키 녹화 중에는 키를 소비하지 않는다.
                 // Escape는 텍스트 편집 취소와 충돌하므로 별도 닫기 키로 처리하지 않는다.

@@ -31,7 +31,7 @@ impl SetupStep {
         Self::Done,
     ];
 
-    fn index(self) -> usize {
+    pub(crate) fn index(self) -> usize {
         Self::ORDER
             .iter()
             .position(|step| *step == self)
@@ -72,6 +72,7 @@ pub(crate) enum SetupEdit {
     /// 단축키는 프리셋을 고르면 묶음 전체가 바뀌므로 묶음 단위로 든다.
     Keybindings(Box<KeybindingSettings>),
     Shell(String),
+    PluginFont(String, Option<crate::settings::FontOverride>),
     /// 6단계 플러그인별 설정 확인에서 고친 값.
     PluginSetting {
         plugin_id: String,
@@ -90,6 +91,7 @@ enum EditKey {
     Keybindings,
     Shell,
     PluginSetting(String, String),
+    PluginFont(String),
 }
 
 impl SetupEdit {
@@ -101,6 +103,7 @@ impl SetupEdit {
             Self::FontSize(_) => EditKey::FontSize,
             Self::Keybindings(_) => EditKey::Keybindings,
             Self::Shell(_) => EditKey::Shell,
+            Self::PluginFont(key, _) => EditKey::PluginFont(key.clone()),
             Self::PluginSetting { plugin_id, key, .. } => {
                 EditKey::PluginSetting(plugin_id.clone(), key.clone())
             }
@@ -114,7 +117,7 @@ impl SetupEdit {
             Self::Theme(_) | Self::FontFamily(_) | Self::FontSize(_) => SetupStep::Appearance,
             Self::Keybindings(_) => SetupStep::Keybindings,
             Self::Shell(_) => SetupStep::Shell,
-            Self::PluginSetting { .. } => SetupStep::Plugins,
+            Self::PluginSetting { .. } | Self::PluginFont(..) => SetupStep::Plugins,
         }
     }
 
@@ -126,6 +129,16 @@ impl SetupEdit {
             Self::FontSize(v) => settings.appearance.default_font.font_size = *v,
             Self::Keybindings(v) => settings.keybindings.clone_from(v),
             Self::Shell(v) => settings.general.shell.clone_from(v),
+            Self::PluginFont(key, value) => {
+                if let Some(value) = value {
+                    settings
+                        .appearance
+                        .plugin_font_overrides
+                        .insert(key.clone(), value.clone());
+                } else {
+                    settings.appearance.plugin_font_overrides.remove(key);
+                }
+            }
             Self::PluginSetting {
                 plugin_id,
                 key,
@@ -149,6 +162,9 @@ impl SetupEdit {
             Self::FontSize(v) => settings.appearance.default_font.font_size == *v,
             Self::Keybindings(v) => settings.keybindings == **v,
             Self::Shell(v) => settings.general.shell == *v,
+            Self::PluginFont(key, value) => {
+                settings.appearance.plugin_font_overrides.get(key) == value.as_ref()
+            }
             Self::PluginSetting {
                 plugin_id,
                 key,

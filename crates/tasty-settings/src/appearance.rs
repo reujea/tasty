@@ -77,7 +77,7 @@ impl Default for FontSettings {
 }
 
 /// Per-surface font override. `None` for any field falls back to `FontSettings`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FontOverride {
     pub font_family: Option<String>,

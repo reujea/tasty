@@ -28,6 +28,14 @@ pub(crate) fn settings_window_size(app_titlebar: bool) -> winit::dpi::LogicalSiz
 
 impl App {
     pub(crate) fn open_settings_modal(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) {
+        self.open_settings_with_setup(event_loop, false);
+    }
+
+    pub(crate) fn open_settings_with_setup(
+        &mut self,
+        event_loop: &winit::event_loop::ActiveEventLoop,
+        setup: bool,
+    ) {
         if self.view.is_modal_active() {
             return;
         }
@@ -112,6 +120,9 @@ impl App {
             &self.live_session_processes(),
         ));
         self.apply_pending_tab_overrides(&mut modal);
+        if setup {
+            modal.open_setup();
+        }
         crate::view::ui::present_first_frame(&mut modal);
         self.open_modal(
             Box::new(modal),

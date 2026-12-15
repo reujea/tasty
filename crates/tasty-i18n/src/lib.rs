@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 //! Shared translations for the host and CLI, initialized once at startup.
-//! general.language selects the language; changing it requires a restart.
+//! Setup can preview a built-in language. Custom font packs still load at startup.
 //! Lookups before [`init`] read the embedded English table, so a value read
 //! before and after an English `init` is the same string.
 //!
@@ -31,6 +31,36 @@ use tasty_utils::path::tasty_home;
 
 /// Global translation store, initialized once at startup.
 static TRANSLATIONS: OnceLock<Translations> = OnceLock::new();
+// At most one additional frozen table per bundled language. Existing references stay valid.
+static PREVIEWS: [OnceLock<Translations>; BUILTIN_CODES.len()] =
+    [const { OnceLock::new() }; BUILTIN_CODES.len()];
+static CURRENT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(BUILTIN_CODES.len());
+
+fn active_table() -> Option<&'static Translations> {
+    PREVIEWS
+        .get(CURRENT.load(std::sync::atomic::Ordering::Acquire))
+        .and_then(OnceLock::get)
+        .or_else(|| TRANSLATIONS.get())
+}
+
+/// Switch the first-run UI immediately. Restoring the original language also works for a user pack.
+pub fn preview_language(code: &str) {
+    let Some(boot) = TRANSLATIONS.get() else {
+        return;
+    };
+    let slot = if code == boot.language {
+        BUILTIN_CODES.len()
+    } else {
+        let Some(i) = BUILTIN_CODES.iter().position(|&c| c == code) else {
+            return;
+        };
+        PREVIEWS[i].get_or_init(|| Translations::load_from(code, boot.user_lang_dir.as_deref()).0);
+        i
+    };
+    CURRENT.store(slot, std::sync::atomic::Ordering::Release);
+}
+
 /// Embedded English for lookups before [`init`]. It skips the user `en.toml`
 /// override so that a lookup never reads files before the language is chosen.
 static BUILTIN_EN: OnceLock<Translations> = OnceLock::new();
@@ -1051,7 +1081,7 @@ pub fn load_report() -> Option<&'static LoadReport> {
 /// its key, which is how a missing `init` on a product path shows up now that
 /// the raw key is no longer returned.
 fn store(key: &str) -> &'static Translations {
-    if let Some(tr) = TRANSLATIONS.get() {
+    if let Some(tr) = active_table() {
         return tr;
     }
     if !PRE_INIT_READ_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
@@ -1131,8 +1161,7 @@ pub fn t(key: &str) -> &str {
 /// `"en"`, 요청 코드는 [`load_report`]). 미초기화면 `"en"` fallback.
 /// 호스트가 plugin spawn 시 `TASTY_LOCALE` 환경변수로 전달하는 등에 사용.
 pub fn current_language() -> &'static str {
-    TRANSLATIONS
-        .get()
+    active_table()
         .map(|tr| tr.language.as_str())
         .unwrap_or("en")
 }
@@ -1160,6 +1189,9 @@ pub fn t_args(key: &str, args: &[&str]) -> String {
 pub fn register_namespace(namespace: &str, lang_dir: &Path) {
     if let Some(tr) = TRANSLATIONS.get() {
         tr.register_namespace(namespace, lang_dir);
+        for table in PREVIEWS.iter().filter_map(OnceLock::get) {
+            table.register_namespace(namespace, lang_dir);
+        }
     } else {
         tracing::warn!(
             "i18n: register_namespace('{}') called before init — ignored",
@@ -1172,6 +1204,9 @@ pub fn register_namespace(namespace: &str, lang_dir: &Path) {
 pub fn unregister_namespace(namespace: &str) {
     if let Some(tr) = TRANSLATIONS.get() {
         tr.unregister_namespace(namespace);
+        for table in PREVIEWS.iter().filter_map(OnceLock::get) {
+            table.unregister_namespace(namespace);
+        }
     }
 }
 

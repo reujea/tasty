@@ -1137,7 +1137,7 @@ fn draw_color_picker_row(
 
 /// plugin이 선언한 FontOverride·Toggle·Select·Number 항목을 공통 위젯으로 그린다.
 /// 글꼴은 plugin_font_overrides, 나머지는 plugin 설정 저장소의 storage_key를 사용한다.
-pub(super) fn draw_plugin_settings_page(
+pub(in crate::view::settings::ui) fn draw_plugin_settings_page(
     ui: &mut egui::Ui,
     settings: &mut Settings,
     font_families: &mut Option<Vec<String>>,
@@ -1196,6 +1196,52 @@ pub(super) fn draw_plugin_settings_page(
 /// 글꼴 패밀리 SearchableSelect. `value` 는 설정의 패밀리 이름이고 `""` 는 monospace 기본값이며,
 /// 기본값은 검색어와 관계없이 맨 위에 고정된 행이다. 목록에 없는 이름(미설치·로딩 중)도 트리거에
 /// 그대로 보이고 값이 바뀌지 않는다. `salt` 로 같은 화면의 여러 행을 구분한다.
+pub(in crate::view::settings::ui) fn setup_font(
+    ui: &mut egui::Ui,
+    appearance: &mut crate::settings::AppearanceSettings,
+    families: &Option<Vec<String>>,
+    fonts: &mut PreviewFonts,
+    preview: &Theme,
+) {
+    let th = crate::theme::theme();
+    let font = &mut appearance.default_font;
+    ui.horizontal_top(|ui| {
+        ui.vertical(|ui| {
+            ui.label(t("setup.font_label"));
+            font_family_picker(ui, &mut font.font_family, families, "setup");
+        });
+        ui.vertical(|ui| {
+            ui.label(t("setup.size_label"));
+            super::number::number_field_f32(
+                ui,
+                &th,
+                "setup_size",
+                &font_size_spec(),
+                &mut font.font_size,
+            );
+        });
+    });
+    ui.label(t("setup.preview_label"));
+    let eff = effective_from_settings(font);
+    let family = fonts.family_for(ui.ctx(), appearance, &preview_slot("setup"), &eff);
+    let colors = preview.surface("terminal");
+    let font = egui::FontId::new(eff.font_size, family);
+    egui::Frame::new()
+        .fill(colors.focused_bg.to_egui())
+        .inner_margin(th.setup_gap().value())
+        .corner_radius(th.corner_radius.value())
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            for line in ["~/project $ tasty list info", "window w_01"] {
+                ui.label(
+                    egui::RichText::new(line)
+                        .font(font.clone())
+                        .color(colors.focused_fg.to_egui()),
+                );
+            }
+        });
+}
+
 fn font_family_picker(
     ui: &mut egui::Ui,
     value: &mut String,

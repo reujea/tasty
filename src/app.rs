@@ -254,6 +254,10 @@ pub(crate) struct App {
     #[cfg(feature = "gui")]
     pub(crate) pending_window: Option<window_lifecycle::PendingWindow>,
     #[cfg(feature = "gui")]
+    pub(crate) setup_probe: Option<first_run::probe::FirstRunProbe>,
+    #[cfg(feature = "gui")]
+    pub(crate) setup_screen: Option<first_run::Screen>,
+    #[cfg(feature = "gui")]
     pub(crate) shell_setup_gpu: Option<GpuState>,
     #[cfg(feature = "gui")]
     pub(crate) shell_setup_window: Option<Arc<Window>>,
@@ -491,6 +495,8 @@ impl App {
             engines: engine_registry::EngineRegistry::default(),
             boot: None,
             pending_window: None,
+            setup_probe: None,
+            setup_screen: None,
             shell_setup_gpu: None,
             shell_setup_window: None,
             boot_error_gpu: None,

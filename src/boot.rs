@@ -210,6 +210,7 @@ fn run_gui(
     cli: cli::Cli,
     writer_lock: Option<tasty_event_store::WriterLock>,
 ) -> anyhow::Result<std::process::ExitCode> {
+    let probe = crate::app::first_run::probe::FirstRunProbe::detect();
     locale::init();
 
     let boot_settings = crate::settings::Settings::load();
@@ -280,6 +281,7 @@ fn run_gui(
             return code;
         }
     };
+    app.setup_probe = Some(probe);
     app.hub.webhook = Some(webhook);
     hooks::lua::fire(
         crate::app::dispatch::lua_commands::lua_send!(app).as_ref(),
