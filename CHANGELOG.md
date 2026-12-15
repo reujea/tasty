@@ -21,6 +21,8 @@
 
 ### Changed
 
+- 프리셋 편집기는 등록된 플러그인의 필드만 표시한다. 플러그인이 꺼져도 저장한 화면 종류와 매개변수는 유지한다.
+
 - 디버그 배너 목록에서 호스트와 플러그인 배너가 모두 인스턴스 ID를 표시한다. `tasty debug banner close-instance`로 대기 중인 항목도 개별적으로 닫을 수 있다.
 
 - Windows GUI 실행 파일 옆에 설치 형식을 나타내는 파일을 동봉한다. ZIP은 `tasty-zip.layout`, MSI는 `tasty-msi.layout`이다.

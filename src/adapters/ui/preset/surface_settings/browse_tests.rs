@@ -10,7 +10,7 @@ fn cfg(kind: &str, leaf: usize) -> SurfaceCfg {
     SurfaceCfg::open("tab:test".into(), leaf, model.leaf_draft(leaf).unwrap())
 }
 fn request(cfg: &mut SurfaceCfg) -> FieldBrowseRequest {
-    let fields = KindCatalog::default().fields(cfg.draft.kind());
+    let fields = KindCatalog::test_catalog().fields(cfg.draft.kind());
     let field = fields
         .iter()
         .find(|f| matches!(f.input, PresetFieldInput::Dir | PresetFieldInput::FilePath))
@@ -54,7 +54,7 @@ fn rename_reopen_and_other_leaf_cannot_receive_old_field_results() {
 }
 #[test]
 fn a_new_browse_supersedes_the_old_request_and_file_fields_use_open_mode() {
-    let catalog = KindCatalog::default();
+    let catalog = KindCatalog::test_catalog();
     let mut cfg = cfg("image", 7);
     let old = request(&mut cfg);
     let new = request(&mut cfg);

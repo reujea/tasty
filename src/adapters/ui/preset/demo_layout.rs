@@ -57,7 +57,7 @@ const LEAF_ICON_ONLY_MIN: LogicalPx = LogicalPx(46.0);
 const HANDLE_GAP: LogicalPx = tasty_ui_widgets::tokens::STRUCT_GAP_2;
 
 /// registry가 없을 때의 후보와 기본 정렬 순서. 사용자가 만들 수 없는 empty는 제외한다.
-const EDIT_KINDS: &[&str] = &["terminal", "markdown", "image", "explorer", "html"];
+const EDIT_KINDS: &[&str] = &["terminal", "explorer"];
 
 /// 편집기 kind 드롭다운에서 숨길 시스템 kind. `empty` 는 사용자가
 /// 직접 만들 수 없는 내부 상태라 capture/apply 정규화와 정합하게 후보에서 제외한다.
@@ -86,41 +86,59 @@ impl KindCatalog {
     /// - 순서: builtin 우선([`EDIT_KINDS`] 순), 그 외 plugin kind 는 알파벳순.
     /// - 표시명: registry `display_name_i18n_key` 번역 우선, 미번역/미등록이면 capitalize.
     pub fn from_registry(registry: &crate::runtime::kind_catalog::KindCatalog) -> Self {
-        let snapshot = registry.kinds_snapshot();
-        let mut kinds: Vec<&'static str> = snapshot
-            .iter()
-            .map(|(k, _)| *k)
-            .filter(|k| !HIDDEN_EDIT_KINDS.contains(k))
-            .collect();
-        kinds.sort_by(|a, b| {
-            let ia = EDIT_KINDS.iter().position(|p| p == a);
-            let ib = EDIT_KINDS.iter().position(|p| p == b);
-            match (ia, ib) {
-                (Some(x), Some(y)) => x.cmp(&y),
-                (Some(_), None) => std::cmp::Ordering::Less,
-                (None, Some(_)) => std::cmp::Ordering::Greater,
-                (None, None) => a.cmp(b),
-            }
+        let mut snapshot = registry.kinds_snapshot();
+        snapshot.retain(|(kind, _)| !HIDDEN_EDIT_KINDS.contains(kind));
+        snapshot.sort_by_key(|(kind, _)| {
+            (
+                EDIT_KINDS
+                    .iter()
+                    .position(|k| k == kind)
+                    .unwrap_or(usize::MAX),
+                *kind,
+            )
         });
-        let specs = kinds
-            .iter()
-            .map(|k| {
-                let def = registry.get(k);
-                KindSpec {
-                    kind: (*k).to_string(),
-                    label: def
-                        .as_ref()
-                        .map(|def| label_from_i18n_key(def.display_name_i18n_key, k))
-                        .unwrap_or_else(|| fallback_kind_label(k)),
-                    icon: def.as_ref().and_then(|def| def.icon.clone()),
-                    fields: def
-                        .as_ref()
-                        .map(|def| def.preset_fields.clone())
-                        .unwrap_or_default(),
-                }
+        let specs = snapshot
+            .into_iter()
+            .map(|(kind, def)| KindSpec {
+                kind: kind.to_string(),
+                label: label_from_i18n_key(def.display_name_i18n_key, kind),
+                icon: def.icon.clone(),
+                fields: def.preset_fields.clone(),
             })
             .collect();
         Self { specs }
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_catalog() -> Self {
+        let mut cat = Self::from_pairs(
+            EDIT_KINDS
+                .iter()
+                .map(|k| (k.to_string(), capitalize_first(k)))
+                .collect(),
+        );
+        for (kind, key, input) in [
+            ("markdown", "file", PresetFieldInput::FilePath),
+            ("image", "file", PresetFieldInput::FilePath),
+            ("html", "url", PresetFieldInput::Url),
+        ] {
+            cat.specs.push(KindSpec {
+                kind: kind.to_string(),
+                label: capitalize_first(kind),
+                icon: None,
+                fields: vec![PresetFieldSpec {
+                    id: key.into(),
+                    label_key: format!("preset.field.{key}"),
+                    target: PresetFieldTarget::Params(key.into()),
+                    derive_cwd: input == PresetFieldInput::FilePath,
+                    input,
+                    required: true,
+                    placeholder_key: Some(format!("preset.field.{key}_hint")),
+                    default: None,
+                }],
+            });
+        }
+        cat
     }
 
     /// 테스트·데모용 표시명과 fallback 필드로 만든 catalog.
@@ -183,14 +201,7 @@ impl KindCatalog {
     }
 }
 
-/// registry 미주입/미등록 kind 의 편집 필드 fallback. builtin/plugin 이 registry 에
-/// 선언하는 스키마와 동형이라 registry 주입 여부와 무관하게 같은 폼을 그린다.
-///
-/// - `terminal`: cwd(dir) + startup(text).
-/// - `explorer`: cwd(dir) 루트.
-/// - `markdown`/`image`: file(file_path, derive_cwd) — `PresetSurface.params.file`.
-/// - `html`: url(url) — `PresetSurface.params.url`.
-/// - 그 외/미지정: cwd(dir) 만(안전한 기본값).
+/// 등록 정보가 없을 때는 호스트 기본 필드만 제공하고 저장된 plugin params를 보존한다.
 fn fallback_fields(kind: &str) -> Vec<PresetFieldSpec> {
     fn cwd_field() -> PresetFieldSpec {
         PresetFieldSpec {
@@ -218,27 +229,6 @@ fn fallback_fields(kind: &str) -> Vec<PresetFieldSpec> {
                 derive_cwd: false,
             },
         ],
-        "explorer" => vec![cwd_field()],
-        "markdown" | "image" => vec![PresetFieldSpec {
-            id: "file".to_string(),
-            label_key: "preset.field.file".to_string(),
-            target: PresetFieldTarget::Params("file".to_string()),
-            input: PresetFieldInput::FilePath,
-            required: true,
-            placeholder_key: Some("preset.field.file_hint".to_string()),
-            default: None,
-            derive_cwd: true,
-        }],
-        "html" => vec![PresetFieldSpec {
-            id: "url".to_string(),
-            label_key: "preset.field.url".to_string(),
-            target: PresetFieldTarget::Params("url".to_string()),
-            input: PresetFieldInput::Url,
-            required: true,
-            placeholder_key: Some("preset.field.url_hint".to_string()),
-            default: None,
-            derive_cwd: false,
-        }],
         _ => vec![cwd_field()],
     }
 }
@@ -2249,10 +2239,39 @@ mod tests {
         }
     }
 
-    /// 테스트용 catalog — `EDIT_KINDS` 를 capitalize 라벨로 담아 registry 없이
-    /// 결정적으로 kind→표시명을 해석한다(`up` 과 동일 규칙).
     fn tc() -> KindCatalog {
-        KindCatalog::from_pairs(EDIT_KINDS.iter().map(|k| (k.to_string(), up(k))).collect())
+        KindCatalog::test_catalog()
+    }
+
+    #[test]
+    fn plugin_fields_follow_the_live_schema_and_preserve_custom_param_keys() {
+        use crate::runtime::surface_registry::{KindSource, SurfaceKindRegistry, test_definition};
+        let registry = std::sync::Arc::new(SurfaceKindRegistry::new());
+        let live = crate::runtime::kind_catalog::KindCatalog::new(registry.clone());
+        let mut def = test_definition("blueprint");
+        def.source = KindSource::Plugin("org.example.blueprint".into());
+        let mut file = KindCatalog::test_catalog().fields("image").remove(0);
+        file.target = PresetFieldTarget::Params("drawing".into());
+        def.preset_fields.push(file.clone());
+        registry.register(def);
+        let cat = KindCatalog::from_registry(&live);
+        assert_eq!(cat.fields("blueprint"), vec![file]);
+        assert_eq!(cat.candidates("terminal"), ["blueprint", "terminal"]);
+        registry.withdraw_plugin("org.example.blueprint");
+        let after = KindCatalog::from_registry(&live);
+        assert!(
+            !after
+                .candidates("terminal")
+                .contains(&"blueprint".to_string())
+        );
+        assert!(
+            after
+                .candidates("blueprint")
+                .contains(&"blueprint".to_string())
+        );
+        for kind in ["blueprint", "image", "markdown", "html"] {
+            assert_eq!(after.fields(kind), fallback_fields("unknown"));
+        }
     }
 
     #[test]
