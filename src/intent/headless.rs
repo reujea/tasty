@@ -334,16 +334,19 @@ pub(crate) fn settle_settings_saves(core: &mut AppServices) {
 }
 
 /// 작업 스레드가 남긴 시스템 알림을 알림 intent로 바꾼다. surface를 지정했으면 그 workspace가,
-/// 아니면 활성 workspace가 받는다. workspace가 없으면 그대로 둔다.
+/// 아니면 엔진에 저장한다.
 #[cfg(not(feature = "gui"))]
 pub(crate) fn queue_system_notices(state: &mut RequestContext, engine: &EngineMut<'_>) {
-    let Some(active) = engine
-        .workspace_at(state.active_workspace_index(engine.core))
-        .map(|ws| ws.id)
-    else {
-        return;
-    };
-    for notice in crate::system_notice::take() {
+    queue_notices(state, engine, crate::system_notice::take());
+}
+
+#[cfg(not(feature = "gui"))]
+fn queue_notices(
+    state: &mut RequestContext,
+    engine: &EngineMut<'_>,
+    notices: impl IntoIterator<Item = crate::system_notice::SystemNotice>,
+) {
+    for notice in notices {
         let owner = (notice.surface_id != 0)
             .then(|| {
                 engine
@@ -353,8 +356,7 @@ pub(crate) fn queue_system_notices(state: &mut RequestContext, engine: &EngineMu
             .flatten()
             .and_then(|(index, _)| engine.workspace_at(index))
             .map(|ws| ws.id);
-        let (ws_id, surface_id, belonging) =
-            system_notice_placement(owner, active, notice.surface_id);
+        let (ws_id, surface_id, belonging) = system_notice_placement(owner, notice.surface_id);
         state.dispatch_intent(
             crate::app::command::DomainIntent::PushNotification {
                 level: notice.level,
@@ -373,18 +375,16 @@ pub(crate) fn queue_system_notices(state: &mut RequestContext, engine: &EngineMu
     }
 }
 
-/// 지정 surface를 찾았으면 그 workspace에 속한 알림이고, 아니면 활성 workspace에 surface 0으로
-/// 놓일 뿐이다.
+/// 지정 surface를 찾았으면 그 workspace에 속한 알림이고, 아니면 엔진에 저장한다.
 #[cfg(not(feature = "gui"))]
 fn system_notice_placement(
     owner: Option<u32>,
-    active: u32,
     surface_id: u32,
 ) -> (u32, u32, crate::app::command::NotificationBelonging) {
     use crate::app::command::NotificationBelonging;
     match owner {
         Some(ws) => (ws, surface_id, NotificationBelonging::Workspace),
-        None => (active, 0, NotificationBelonging::Placed),
+        None => (0, 0, NotificationBelonging::Placed),
     }
 }
 
@@ -399,7 +399,7 @@ fn push_notification(
     level: crate::notification::NotificationLevel,
     merge: crate::app::command::NotificationMerge,
 ) -> bool {
-    if !engine.has_workspace(ws_id) {
+    if origin.workspace().is_some() && !engine.has_workspace(ws_id) {
         tracing::warn!(ws_id, "NotificationPushRequested: workspace not found");
         return false;
     }
@@ -619,18 +619,49 @@ mod tests {
         assert_eq!(engine.live.notifications.unread_count(), 4);
     }
 
+    #[cfg(not(feature = "gui"))]
+    #[test]
+    fn notices_for_missing_surfaces_reach_an_empty_engine() {
+        let (mut state, mut session) =
+            crate::state::tests::test_state_from_model(Default::default());
+        let mut engine = session.borrow_mut();
+        assert!(engine.workspaces().is_empty());
+        let mut core = crate::ipc::handler::cli_entry_tests::test_core();
+        queue_notices(
+            &mut state,
+            &engine,
+            [0, 42].map(|sid| {
+                crate::system_notice::SystemNotice::warning(
+                    "hook",
+                    "warning".into(),
+                    sid.to_string(),
+                )
+                .on_surface(sid)
+            }),
+        );
+        drain_pending_intents(&mut core, &mut state, &mut engine);
+        let rows = crate::ipc::handler::notification::handle_notification_list(
+            &engine.as_ref(),
+            serde_json::json!(1),
+        )
+        .result
+        .unwrap();
+        assert_eq!(rows.as_array().unwrap().len(), 2);
+        for row in rows.as_array().unwrap() {
+            assert_eq!(row["source_kind"], "host");
+            assert!(row["workspace_id"].is_null() && row["surface_id"].is_null());
+        }
+    }
+
     /// Given 시스템 사건, When 지정 surface를 엔진에서 찾았다/못 찾았다, Then 그 workspace에 속하거나
-    /// 활성 workspace에 surface 0으로 놓인다.
+    /// 엔진에 저장한다.
     #[cfg(not(feature = "gui"))]
     #[test]
     fn a_headless_system_notice_belongs_only_to_the_workspace_of_its_found_surface() {
         use crate::app::command::NotificationBelonging::{Placed, Workspace};
-        assert_eq!(system_notice_placement(Some(20), 10, 7), (20, 7, Workspace));
+        assert_eq!(system_notice_placement(Some(20), 7), (20, 7, Workspace));
         for surface_id in [7, 0] {
-            assert_eq!(
-                system_notice_placement(None, 10, surface_id),
-                (10, 0, Placed)
-            );
+            assert_eq!(system_notice_placement(None, surface_id), (0, 0, Placed));
         }
     }
 

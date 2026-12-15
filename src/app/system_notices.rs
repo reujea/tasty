@@ -6,9 +6,12 @@ use crate::runtime::engine_session::EngineId;
 
 impl App {
     /// surface를 지정한 알림은 그 surface의 workspace가 받는다. 나머지와 surface가 사라진 알림은
-    /// 포커스 창, 없으면 첫 창의 활성 workspace가 받는다. 창이 없으면 다음 회차까지 그대로 둔다.
+    /// 포커스 창, 없으면 첫 창이 받는다. 창이 없으면 다음 회차까지 그대로 둔다.
     pub(crate) fn poll_system_notices(&mut self) {
-        let Some(fallback) = self.system_notice_target() else {
+        let Some(fallback) = self
+            .notice_window_id()
+            .and_then(|wid| self.engines.of_window(wid))
+        else {
             return;
         };
         for notice in crate::system_notice::take() {
@@ -52,21 +55,11 @@ impl App {
             Some((session.id, engine.core.workspace_at(index)?.id))
         })
     }
-
-    fn system_notice_target(&self) -> Option<(EngineId, u32)> {
-        let wid = self.notice_window_id()?;
-        let (main, engine) = self.engines().window_pair(wid)?;
-        let index = main.state.active_workspace_index(engine.core);
-        let ws_id = engine.core.workspace_at(index)?.id;
-        Some((self.engines.of_window(wid)?, ws_id))
-    }
 }
-
-/// 지정 surface가 살아 있으면 그 workspace에 속한 알림이고, 아니면 대체 workspace에 surface 0으로
-/// 놓일 뿐이다.
+/// 살아 있는 화면만 출처가 된다. 나머지는 창의 엔진만 지정한다.
 fn notice_placement(
     surface_target: Option<(EngineId, u32)>,
-    fallback: (EngineId, u32),
+    fallback: EngineId,
     surface_id: u32,
 ) -> (
     EngineId,
@@ -77,7 +70,7 @@ fn notice_placement(
     use crate::app::command::NotificationBelonging;
     match surface_target {
         Some((engine, ws_id)) => (engine, ws_id, surface_id, NotificationBelonging::Workspace),
-        None => (fallback.0, fallback.1, 0, NotificationBelonging::Placed),
+        None => (fallback, 0, 0, NotificationBelonging::Placed),
     }
 }
 
@@ -87,11 +80,11 @@ mod tests {
     use crate::app::command::NotificationBelonging;
 
     /// Given 시스템 사건, When 지정 surface가 살아 있다/사라졌다(또는 지정이 없다), Then 그
-    /// workspace에 속하거나 대체 workspace에 surface 0으로 놓인다.
+    /// workspace에 속하거나 대체 엔진에 저장한다.
     #[test]
     fn a_system_notice_belongs_only_to_the_workspace_of_its_live_surface() {
         let (placed_on, owner) = (EngineId::for_test(), EngineId::for_test());
-        let fallback = (placed_on, 10);
+        let fallback = placed_on;
         assert_eq!(
             notice_placement(Some((owner, 20)), fallback, 7),
             (owner, 20, 7, NotificationBelonging::Workspace)
@@ -99,7 +92,7 @@ mod tests {
         for surface_id in [7, 0] {
             assert_eq!(
                 notice_placement(None, fallback, surface_id),
-                (placed_on, 10, 0, NotificationBelonging::Placed)
+                (placed_on, 0, 0, NotificationBelonging::Placed)
             );
         }
     }

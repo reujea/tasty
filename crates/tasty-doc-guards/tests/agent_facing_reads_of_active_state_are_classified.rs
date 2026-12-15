@@ -271,16 +271,10 @@ const ROSTER: &[(&str, Kind, usize, &str)] = &[
         "호출자가 ws 를 안 주면 채울 기본값 — 이벤트를 어디 것으로 셀지의 문제다",
     ),
     (
-        "src/adapters/ipc/handler/telemetry/anomaly.rs",
-        Attribution,
-        1,
-        "이상 판정이 볼 워크스페이스 스코프. 대상 선택이 아니라 표본의 귀속이다",
-    ),
-    (
         "src/adapters/ipc/handler/telemetry/cap.rs",
         Attribution,
-        2,
-        "상한 계산에서 사용량을 집계할 워크스페이스를 정한다. 요청의 실행 대상은 바꾸지 않는다.",
+        1,
+        "사용량 상한 승인 요청에 표시할 작업 공간을 기록한다. 경고 알림은 엔진에 직접 저장한다.",
     ),
     (
         "src/adapters/ipc/handler/debug_state.rs",

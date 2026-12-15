@@ -22,27 +22,21 @@ pub(in crate::adapters::ipc::handler) fn fire_anomaly_notification(
     ) {
         return;
     }
-    let Some(ws) = engine.workspace_at(window.active_workspace_index(engine)) else {
-        return;
-    };
-    let ws_id = ws.id;
     let templates = AnomalyNoticeTemplates {
         title: crate::i18n::t("telemetry_notice.anomaly_title"),
         window: crate::i18n::t("telemetry_notice.anomaly_window"),
         rss_samples: crate::i18n::t("telemetry_notice.anomaly_rss_samples"),
     };
     let (title, body) = anomaly_notice_text(anomaly, &templates);
-    let _ = engine; // 옛 직접 add 경로 제거 — cascade 가 라우팅 + add + host event 일괄.
     window.notify(crate::app::command::NotificationPush {
         level: crate::notification::NotificationLevel::Warning,
-        ws_id,
+        ws_id: 0,
         surface_id: 0,
         title,
         body,
         source: "telemetry.anomaly".to_string(),
         merge: crate::app::command::NotificationMerge::Coalesce,
         terminal_event: false,
-        // 활성 workspace는 표시 위치일 뿐이다.
         belonging: crate::app::command::NotificationBelonging::Placed,
         sound: true,
     });

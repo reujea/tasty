@@ -300,24 +300,27 @@ impl App {
                 surface_id,
                 title,
                 body,
-                source,
+                source: producer,
                 merge,
                 terminal_event,
                 belonging,
                 sound,
             } => {
-                self.cascade_notification_pushed(crate::app::command::NotificationPush {
-                    level,
-                    ws_id,
-                    surface_id,
-                    title,
-                    body,
-                    source,
-                    merge,
-                    terminal_event,
-                    belonging,
-                    sound,
-                });
+                self.cascade_notification_pushed(
+                    source.engine(),
+                    crate::app::command::NotificationPush {
+                        level,
+                        ws_id,
+                        surface_id,
+                        title,
+                        body,
+                        source: producer,
+                        merge,
+                        terminal_event,
+                        belonging,
+                        sound,
+                    },
+                );
             }
             CoreEvent::NotificationReadRequested { id } => {
                 self.cascade_notification_read(id);
@@ -790,6 +793,7 @@ impl App {
     /// 서로 다른 호스트 사건은 `merge: Separate`로 넣어 앞 알림과 합치지 않는다.
     pub(crate) fn cascade_notification_pushed(
         &mut self,
+        destination: crate::runtime::engine_session::EngineId,
         push: crate::app::command::NotificationPush,
     ) {
         let crate::app::command::NotificationPush {
@@ -806,14 +810,17 @@ impl App {
         } = push;
         // mirror가 같은 바이트로 만든 터미널 유래 알림은 서버가 원본을 만들고 소리를 넘겨준다.
         let server_sounds = terminal_event && self.mirror_receives_notification_sounds(ws_id);
-        let Some((_, mut engine)) = engines_mut!(self)
-            .sessions()
-            .find(|(_, engine)| engine.has_workspace(ws_id))
-        else {
-            tracing::warn!(
-                ws_id,
-                "cascade NotificationPushRequested: workspace not found"
-            );
+        let target = match belonging {
+            crate::app::command::NotificationBelonging::Workspace => engines_mut!(self)
+                .sessions()
+                .find(|(_, engine)| engine.has_workspace(ws_id))
+                .map(|(_, engine)| engine),
+            crate::app::command::NotificationBelonging::Placed => engines_mut!(self)
+                .resolve(destination)
+                .map(|ctx| ctx.engine),
+        };
+        let Some(mut engine) = target else {
+            tracing::warn!(ws_id, ?destination, "notification destination missing");
             return;
         };
         let origin = belonging.origin(ws_id, surface_id, &source);

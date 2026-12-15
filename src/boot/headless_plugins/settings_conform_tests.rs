@@ -299,8 +299,7 @@ fn the_first_read_in_the_start_round_sees_the_conformed_values() {
     }
 }
 
-/// 헤드리스 엔진의 기동 회차 맞춤은 그 엔진의 workspace 에 경고 한 건을 남긴다. workspace 가 없으면 경고를 남겨 두고,
-/// workspace 가 있는 엔진의 다음 pump 가 옮긴다. 맞춘 값으로 다시 pump 해도 경고는 늘지 않는다.
+/// 빈 엔진에도 기동 회차에 맞춤 경고 한 건을 남긴다. 다음 pump에서 중복되지 않는다.
 #[test]
 fn the_start_round_posts_one_warning_for_the_replaced_values() {
     crate::i18n::init("en");
@@ -315,16 +314,17 @@ fn the_start_round_posts_one_warning_for_the_replaced_values() {
     ]);
     let _stub = fx.manager().start_caller_stub_for_test(&package());
     fx.pump();
-    assert!(
-        fx.app.services.plugin_settings_notices.has_pending(),
-        "no workspace yet: the warning waits"
-    );
-    // workspace 가 있는 엔진(같은 저장값)으로 바꿔 다음 pump 가 경고를 옮기게 한다.
-    let values = fx.session.as_ref().read().settings.plugin_settings.clone();
-    let (state, mut session) = crate::state::tests::test_state();
-    session.borrow_mut().runtime.settings.plugin_settings = values;
-    fx.session = session;
-    fx.state = state;
+    assert!(!fx.app.services.plugin_settings_notices.has_pending());
+    let rows =
+        crate::ipc::handler::notification::handle_notification_list(&fx.session.as_ref(), json!(1))
+            .result
+            .unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["source_kind"], "plugin");
+    assert_eq!(rows[0]["plugin_id"], PLUGIN);
+    assert_eq!(rows[0]["workspace_id"], serde_json::Value::Null);
+    assert_eq!(rows[0]["surface_id"], serde_json::Value::Null);
+    assert_eq!(rows[0]["body"], "");
     fx.pump();
     fx.pump();
     let titles: Vec<String> = fx

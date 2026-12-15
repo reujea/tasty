@@ -46,7 +46,7 @@ pub(crate) enum RestoreScope {
 pub(crate) enum NotificationBelonging {
     /// 그 workspace(또는 그 안의 surface)에서 일어났거나 호출자가 그 대상을 지정했다.
     Workspace,
-    /// 대상이 없거나 사라져 표시 위치로만 그 workspace에 놓였다(활성·첫·하나뿐인 workspace).
+    /// 대상이 없거나 사라져 요청을 받은 엔진에 저장한다. ws_id와 surface_id는 사용하지 않는다.
     /// 원격 attach client에 소리를 넘기지 않는다.
     Placed,
 }

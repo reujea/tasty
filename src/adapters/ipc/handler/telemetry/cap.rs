@@ -367,11 +367,11 @@ pub(super) fn fire_cap_action(
     current: f64,
 ) {
     match cap.action {
-        CapAction::Notify => fire_notify(window, engine, cap, current),
+        CapAction::Notify => fire_notify(window, cap, current),
         CapAction::RequireApproval => fire_require_approval(core, window, engine, cap, current),
         CapAction::Pause => {
             // 차단은 진입 검사에서 하고 여기서는 사용자에게 이유를 알린다.
-            fire_notify(window, engine, cap, current);
+            fire_notify(window, cap, current);
             tracing::info!(
                 "cap triggered (action {:?}): cap={} agent={} metric={} value={} threshold={}",
                 cap.action,
@@ -483,29 +483,22 @@ pub(super) fn fire_require_approval(
     }
 }
 
-/// IPC를 거치지 않고 활성 workspace에 알림 intent를 추가한다.
+/// 요청을 받은 엔진에 알림 intent를 추가한다.
 pub(super) fn fire_notify(
     window: &mut crate::ipc::request_scope::GateScope,
-    engine: &mut crate::runtime::engine_access::EngineMut<'_>,
     cap: &CostCap,
     current: f64,
 ) {
-    let Some(ws) = engine.workspace_at(window.active_workspace_index(engine)) else {
-        tracing::warn!("cap notify: no active workspace, skipping cap {}", cap.id);
-        return;
-    };
-    let ws_id = ws.id;
     let (title, body) = cap_notify_text(cap, current, crate::i18n::t("telemetry_notice.cap_title"));
     window.notify(crate::app::command::NotificationPush {
         level: crate::notification::NotificationLevel::Warning,
-        ws_id,
+        ws_id: 0,
         surface_id: 0,
         title,
         body,
         source: "telemetry.cap".to_string(),
         merge: crate::app::command::NotificationMerge::Coalesce,
         terminal_event: false,
-        // 활성 workspace는 표시 위치일 뿐이다.
         belonging: crate::app::command::NotificationBelonging::Placed,
         sound: true,
     });

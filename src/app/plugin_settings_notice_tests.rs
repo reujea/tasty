@@ -1,4 +1,4 @@
-//! 맞춤 경고(E-12): 기동마다 한 건, 본문은 바꾼 값마다 한 줄, 보류 목록은 상한·억제 없이 workspace 를 기다린다.
+//! 맞춤 경고(E-12): 기동마다 한 건, 본문은 바꾼 값마다 한 줄, 보류 목록은 상한·억제 없이 알림 저장소를 기다린다.
 
 use tasty_plugin_manifest::{ConformedSetting, PluginPackage, SettingValue};
 

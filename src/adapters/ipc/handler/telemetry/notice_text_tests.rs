@@ -263,3 +263,28 @@ fn the_anomaly_notification_intent_carries_the_translated_text() {
         )]
     );
 }
+
+#[test]
+fn telemetry_warnings_survive_an_empty_engine() {
+    use crate::app::command::NotificationBelonging;
+    let (mut state, mut session) = crate::state::tests::test_state_from_model(Default::default());
+    let mut engine = session.borrow_mut();
+    assert!(engine.workspaces().is_empty());
+    let mut gate = crate::ipc::request_scope::GateScope::capture(&state, &engine);
+    fire_anomaly_notification(&mut gate, &mut engine, &burst());
+    super::cap::fire_notify(&mut gate, &cap(), 120.5);
+    gate.finish().apply(&mut state, engine.core);
+    let sources: Vec<_> = state
+        .pending_intents
+        .iter()
+        .filter_map(|i| match &i.body {
+            Intent::Domain(DomainIntent::PushNotification {
+                source,
+                belonging: NotificationBelonging::Placed,
+                ..
+            }) => Some(source.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sources, ["telemetry.anomaly", "telemetry.cap"]);
+}

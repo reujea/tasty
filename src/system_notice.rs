@@ -1,6 +1,6 @@
 //! 사용자 입력에서 시작하지 않은 작업(부팅 단계·자동 훅·웹훅·Lua 자동실행)의 결과를 알림 채널로 옮긴다.
 //! 작업 스레드는 [`post`]로 남기고, GUI·headless 메인 루프가 [`take`]로 꺼내 시스템 출처 알림
-//! intent로 바꾼다. 받을 workspace가 아직 없으면 꺼내지 않고 다음 회차를 기다린다.
+//! intent로 바꾼다. GUI에 받을 창이 아직 없으면 다음 회차를 기다린다.
 //!
 //! 같은 출처·레벨·제목·본문의 알림은 [`REPEAT_WINDOW`] 안에서 한 번만 남긴다. 대기 상한을
 //! 넘으면 가장 오래된 항목을 버리고 경고 로그를 남긴다.
@@ -22,7 +22,7 @@ pub(crate) struct SystemNotice {
     pub level: NotificationLevel,
     pub title: String,
     pub body: String,
-    /// 알림을 받을 surface. 0이거나 그 surface가 사라졌으면 활성 workspace가 받는다.
+    /// 알림을 받을 surface. 0이거나 그 surface가 사라졌으면 엔진에 저장한다.
     pub surface_id: u32,
     /// GUI `notification.created` 이벤트의 source. 저장소에는 남지 않는다.
     pub source: &'static str,
