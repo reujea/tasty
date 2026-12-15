@@ -21,6 +21,8 @@
 
 ### Fixed
 
+- 키 입력을 받는 웹페이지 위에 뜨는 알림을 모서리까지 불투명하게 그린다. [토스트](docs/design/systems/toast.md)
+
 - 로컬 플러그인을 설치할 때 복사 전후에 모든 파일의 경로·크기·내용을 대조한다. [설치 복사 확인](docs/concepts/plugins.md#로컬-설치-복사-확인)
 
 - 플러그인이 여러 화면에 같은 배너를 열 때 각 화면의 배너를 독립적으로 갱신하고 닫는다. [배너](docs/design/systems/banner.md)

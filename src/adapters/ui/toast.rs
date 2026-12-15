@@ -61,6 +61,7 @@ pub fn binding_hint(settings: &tasty_settings::Settings, binding_id: &str) -> Ve
 
 pub struct ToastManager {
     toasts: Vec<ToastState>,
+    pub(crate) keyed_pages: Vec<egui::Rect>,
     next_id: u64,
     /// 새 토스트/coalesce 갱신에 부여할 수명. `Settings.overlay.toast_duration_ms`
     /// 에서 매 프레임 동기화된다(설정 미로드 시 [`DEFAULT_LIFETIME`]).
@@ -81,6 +82,7 @@ impl ToastManager {
     pub fn new() -> Self {
         Self {
             toasts: Vec::new(),
+            keyed_pages: Vec::new(),
             next_id: 1,
             lifetime: DEFAULT_LIFETIME,
             card_rects: Vec::new(),
@@ -174,6 +176,10 @@ impl ToastManager {
         {
             self.toasts.remove(idx);
         }
+    }
+
+    pub(crate) fn has_cards(&self) -> bool {
+        !self.toasts.is_empty()
     }
 
     /// 테스트에서 현재 토스트 수를 확인한다.
@@ -298,7 +304,28 @@ impl ToastManager {
             theme: &th,
             scopes: &scopes,
         };
-        self.drawn_cards = draw_toast_view(ctx, &props);
+        self.drawn_cards = if self.keyed_pages.is_empty() {
+            draw_toast_view(ctx, &props)
+        } else {
+            let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("toast_layer"));
+            tasty_ui_widgets::draw_toast_scopes_over_pages(
+                &ctx.layer_painter(layer),
+                &props,
+                |id, rect| {
+                    if !self
+                        .keyed_pages
+                        .iter()
+                        .any(|page| page.intersect(rect).is_positive())
+                    {
+                        return None;
+                    }
+                    self.toasts
+                        .iter()
+                        .find(|t| t.id == id)
+                        .map(|t| now.duration_since(t.spawned_at) < t.lifetime)
+                },
+            )
+        };
         self.card_rects = self
             .drawn_cards
             .iter()

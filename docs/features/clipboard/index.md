@@ -160,14 +160,14 @@ IME preedit와 OS 후보창 위치도 같은 epoch·행 좌표를 사용한다. 
 |---|---|---|
 | 진입 | 포커스된 surface가 terminal이고 대체 화면이 아니다 | `toast.vi_copy_entered` — 이동·선택·복사·종료 키. 복사용 커서는 viewport 맨 위 행의 0열 |
 | 이미 활성 | 복사 모드가 이미 켜져 있다 | `toast.vi_copy_already_active` |
-| 터미널 없음 | 포커스된 surface가 없거나 terminal이 아니다 | `toast.vi_copy_needs_terminal`. 키를 받는 WebView surface에서는 가려진다(아래) |
+| 터미널 없음 | 포커스된 surface가 없거나 terminal이 아니다 | `toast.vi_copy_needs_terminal`. 키를 받는 WebView에서는 카드 영역만 비운다 |
 | 대체 화면 | terminal이 alternate screen(DECSET 1049 등)을 쓰고 있다 | `toast.vi_copy_blocked_alt_screen` |
 
 진입 토스트의 키는 복사 모드 키 처리(`src/view/main/vi_copy.rs`의 `handle_vi_key`)에 고정된 vi 키이며 `KeybindingSettings`로 바꾸지 않는다. 토스트는 입력을 받지 않으므로 이후 키는 그대로 복사 모드가 처리한다. 대체 화면 판정은 OS 윈도우의 최대화·전체 화면과 무관하다.
 
 모달, 포커스된 팝업, fullscreen stage처럼 단축키 처리보다 먼저 키를 가져가는 입력 격리 상태에서는 요청 자체가 접수되지 않아 토스트도 없다. OS나 IME가 키 이벤트를 앱에 전달하지 않은 경우도 같다.
 
-**한계 — 키를 받는 WebView 위에서는 사유가 보이지 않는다.** markdown·html surface가 키를 받는 중에 진입 키를 누르면 요청은 접수되고(host 포워딩 경로) `toast.vi_copy_needs_terminal`이 그 surface 범위에 쌓인다. 그러나 [토스트](../../design/systems/toast.md#native-webview-위의-토스트) 정책상 지금 키를 받는 WebView는 숨기지 않으므로 카드가 WebView 아래에 가려 사용자에게 보이지 않는다. 진입하지 않고 화면·데이터도 바뀌지 않는다는 점은 같다. 이 판단은 코드와 토스트 정책 문서를 읽은 결과이며 실제 실행으로 확인하지 않았다. 표시 방식은 토스트 설계의 과제로 남긴다.
+키를 받는 WebView에는 포커스를 유지하고 [토스트 카드별로 영역을 비운다](../../design/systems/toast.md#native-webview-위의-토스트). 영역을 비울 수 없는 백엔드에서는 카드가 가릴 수 있다.
 
 마우스 선택은 기본적으로 **마우스 트래킹이 꺼진 화면에서만** 동작한다. 앱이 마우스 트래킹(DECSET 1000/1002/1003)을 켜면(vim `:set mouse=a`, htop, Claude Code 등) 마우스 이벤트를 앱에 전달하므로 plain 좌클릭 드래그는 앱으로 보고된다 — 근거: [터미널 (Terminal)](../../surfaces/terminal/index.md).
 

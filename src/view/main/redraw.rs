@@ -305,6 +305,26 @@ impl MainView {
             return None;
         };
         self.state.ensure_frame_key_focus(engine);
+        self.state.toasts.keyed_pages.clear();
+        if self.state.toasts.has_cards() && !self.webviews.is_empty() {
+            let scale = self.base.gpu.scale_factor();
+            let work_area = self.compute_terminal_rect();
+            for (&sid, webview) in &self.webviews {
+                if let Some(rect) =
+                    self.state
+                        .surface_rect_by_id(engine.core, sid, work_area, scale)
+                    && webview.receives_keyboard_input()
+                {
+                    let mut page = crate::adapters::ui::to_egui_rect(rect, scale);
+                    if let Some(inset) = self.state.html_content_insets.get(&sid) {
+                        page.min.y += inset.value();
+                    }
+                    if page.is_positive() {
+                        self.state.toasts.keyed_pages.push(page);
+                    }
+                }
+            }
+        }
         self.base.begin_surface_frame();
         if self.state.dialogs.remote_row_popup.take_dropped() {
             self.hovered_link = None;

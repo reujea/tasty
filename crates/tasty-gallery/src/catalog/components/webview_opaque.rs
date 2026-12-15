@@ -429,6 +429,78 @@ fn grid(ui: &mut egui::Ui, _theme: &Theme, cols: &[Mode], scene: fn(&mut egui::U
     }
 }
 
+/// Four outcomes in the design's toast-over-page specimen.
+pub(crate) fn draw_page_toasts(ui: &mut egui::Ui, _: &Theme) {
+    use crate::catalog::toast_card::ToastKind;
+    use tasty_ui_widgets::{
+        ToastEntryView, ToastScopeView, ToastStackBottom, ToastViewProps,
+        draw_toast_scopes_over_pages,
+    };
+    let mocha = tasty_themes::mocha_fallback();
+    let latte = crate::host_shell::latte_theme();
+    for (label, stack, mode) in [
+        ("Page taking keys", false, Mode::Opaque),
+        ("Stack", true, Mode::Opaque),
+        ("Page without keys", false, Mode::Hidden),
+        ("No cutout", false, Mode::Transparent),
+    ] {
+        spec::stage(ui, &mocha, StageVariant::Wrap, |ui| {
+            for (name, base) in [("Mocha", &mocha), ("Latte", &latte)] {
+                spec::cluster(ui, base, &format!("{name} · {label}"), |ui| {
+                    let th = Theme::with_colors_and_zoom(base.to_colors(), base.is_light, 0.5);
+                    let (frame, _) =
+                        ui.allocate_exact_size(egui::vec2(200.0, 110.0), egui::Sense::hover());
+                    let mut body = frame;
+                    body.min.y += th.tab_bar_height.value();
+                    let painter = ui.painter_at(frame);
+                    painter.rect_filled(frame, 0.0, th.bg_sidebar().to_egui());
+                    painter.text(
+                        frame.left_top(),
+                        egui::Align2::LEFT_TOP,
+                        "release-notes.md",
+                        egui::FontId::proportional(th.font_size_caption.value()),
+                        th.text_primary().to_egui(),
+                    );
+                    ground(ui, &th, body, mode);
+                    let entries = ["toast.copied", "toast.cut"]
+                        .into_iter()
+                        .take(if stack { 2 } else { 1 })
+                        .enumerate()
+                        .map(|(i, k)| ToastEntryView {
+                            id: i as u64,
+                            kind: ToastKind::Success,
+                            message: crate::i18n::t(k).into(),
+                            hint: vec![],
+                            alpha: 1.0,
+                        })
+                        .collect();
+                    let scopes = [ToastScopeView {
+                        scope_rect: body,
+                        bottom: ToastStackBottom::ScopeMargin,
+                        entries,
+                    }];
+                    let cards = draw_toast_scopes_over_pages(
+                        &painter,
+                        &ToastViewProps {
+                            theme: &th,
+                            scopes: &scopes,
+                        },
+                        |_, _| (mode == Mode::Opaque).then_some(true),
+                    );
+                    if mode == Mode::Transparent {
+                        ground(ui, &th, body, mode);
+                    }
+                    if mode != Mode::Hidden {
+                        for (_, rect) in cards {
+                            host_outline(ui, &th, rect);
+                        }
+                    }
+                });
+            }
+        });
+    }
+}
+
 /// 계약 — 불투명 모드에서 페이지 위 팝업이 따르는 여섯 결정.
 pub fn draw_contract(ui: &mut egui::Ui, theme: &Theme) {
     spec::meta(

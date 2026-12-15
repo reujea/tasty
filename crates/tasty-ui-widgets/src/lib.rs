@@ -460,7 +460,7 @@ pub use toast::{
     card_width_cap as toast_card_width_cap, draw_card as draw_toast_card,
     draw_single_card as draw_toast_single_card,
     draw_single_card_capped as draw_toast_single_card_capped, draw_toast_scopes,
-    fade_alpha as toast_fade_alpha, layout_card as toast_layout_card,
+    draw_toast_scopes_over_pages, fade_alpha as toast_fade_alpha, layout_card as toast_layout_card,
     stack_anchor as toast_stack_anchor,
 };
 pub use toggle::{

@@ -111,6 +111,17 @@ pub fn draw_toast_scopes(
     painter: &egui::Painter,
     props: &ToastViewProps<'_>,
 ) -> Vec<(u64, egui::Rect)> {
+    draw_toast_scopes_over_pages(painter, props, |_, _| None)
+}
+
+/// A card covering a page that keeps the keyboard uses a square, opaque
+/// cutout. Some(false) removes both the card and its cutout on expiry.
+/// None keeps the ordinary fade and rounded corners.
+pub fn draw_toast_scopes_over_pages(
+    painter: &egui::Painter,
+    props: &ToastViewProps<'_>,
+    mut cutout: impl FnMut(u64, egui::Rect) -> Option<bool>,
+) -> Vec<(u64, egui::Rect)> {
     let th = props.theme;
     let ctx = painter.ctx().clone();
     let mut drawn = Vec::new();
@@ -124,11 +135,6 @@ pub fn draw_toast_scopes(
 
         // 새것부터 그리며 위로 올라간다 (id 오름차순으로 받았으므로 reverse).
         for entry in scope.entries.iter().rev() {
-            let alpha = entry.alpha;
-            if alpha <= 0.0 {
-                continue;
-            }
-
             // 카드마다 내용 폭을 쓰고 상한은 `toast_max_width`다. 공유 스택 폭이 없어 카드가
             // 들고 나도 다른 카드가 다시 흐르지 않는다. 좁은 영역에서는 왼쪽 여백도 넘지 않는다.
             let max_width =
@@ -141,22 +147,28 @@ pub fn draw_toast_scopes(
             let bottom_y = cursor_y;
             let top_y = bottom_y - toast_h;
             // 위쪽 경계를 넘는 카드부터는 그리지 않는다.
-            if top_y < scope_rect.min.y {
-                break;
-            }
             let left_x = max_x - toast_w;
 
             let rect =
                 egui::Rect::from_min_max(egui::pos2(left_x, top_y), egui::pos2(max_x, bottom_y));
 
-            draw_card(
+            let (alpha, radius) = match cutout(entry.id, rect.intersect(scope_rect)) {
+                Some(true) => (1.0, th.webview_opaque_radius()),
+                Some(false) => continue,
+                None if entry.alpha <= 0.0 => continue,
+                None => (entry.alpha, th.corner_radius),
+            };
+            if top_y < scope_rect.min.y {
+                break;
+            }
+            paint_card(
                 &painter,
                 th,
                 rect,
                 card_colors(th, entry.kind, alpha),
                 galley,
                 &entry.hint,
-                alpha,
+                (alpha, radius),
             );
             drawn.push((entry.id, rect.intersect(scope_rect)));
 
@@ -296,10 +308,30 @@ pub fn draw_card(
     hint: &[String],
     alpha: f32,
 ) {
-    painter.rect_filled(rect, theme.corner_radius.value(), colors.bg);
+    paint_card(
+        painter,
+        theme,
+        rect,
+        colors,
+        galley,
+        hint,
+        (alpha, theme.corner_radius),
+    );
+}
+
+fn paint_card(
+    painter: &egui::Painter,
+    theme: &Theme,
+    rect: egui::Rect,
+    colors: CardColors,
+    galley: std::sync::Arc<egui::Galley>,
+    hint: &[String],
+    (alpha, radius): (f32, LogicalPx),
+) {
+    painter.rect_filled(rect, radius.value(), colors.bg);
     painter.rect_stroke(
         rect,
-        theme.corner_radius.value(),
+        radius.value(),
         egui::Stroke::new(theme.border_width.value(), colors.border),
         egui::StrokeKind::Inside,
     );
@@ -308,8 +340,8 @@ pub fn draw_card(
     let bar_rect =
         egui::Rect::from_min_max(rect.min, egui::pos2(rect.min.x + accent_w, rect.max.y));
     let bar_radius = egui::CornerRadius {
-        nw: theme.corner_radius.value() as u8,
-        sw: theme.corner_radius.value() as u8,
+        nw: radius.value() as u8,
+        sw: radius.value() as u8,
         ne: 0,
         se: 0,
     };
@@ -351,6 +383,40 @@ mod card_rect_tests {
     };
     use egui::{Pos2, RawInput, Rect, vec2};
     use tasty_type_appearance::toast_kind::ToastKind;
+
+    #[test]
+    fn a_keyed_page_card_is_square_at_full_opacity_even_on_its_first_frame() {
+        let ctx = egui::Context::default();
+        let theme = tasty_themes::mocha_fallback();
+        let scopes = [ToastScopeView {
+            scope_rect: Rect::from_min_size(Pos2::ZERO, vec2(500.0, 300.0)),
+            bottom: ToastStackBottom::ScopeMargin,
+            entries: vec![
+                entry(1, "uncovered", 0.0),
+                entry(2, "visible", 0.0),
+                entry(3, "expired", 0.5),
+            ],
+        }];
+        let mut drawn = Vec::new();
+        let out = ctx.run(RawInput::default(), |ctx| {
+            drawn = super::draw_toast_scopes_over_pages(
+                &ctx.debug_painter(),
+                &ToastViewProps {
+                    theme: &theme,
+                    scopes: &scopes,
+                },
+                |id, _| match id {
+                    2 => Some(true),
+                    3 => Some(false),
+                    _ => None,
+                },
+            );
+        });
+        assert_eq!(drawn.len(), 1);
+        assert_eq!(drawn[0].0, 2);
+        let fill = card_colors(&theme, ToastKind::Info, 1.0).bg;
+        assert!(out.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Rect(r) if r.fill==fill && r.corner_radius==egui::CornerRadius::ZERO)));
+    }
 
     fn entry(id: u64, message: &str, alpha: f32) -> ToastEntryView {
         ToastEntryView {

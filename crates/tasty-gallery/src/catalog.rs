@@ -658,6 +658,12 @@ pub fn pages() -> Vec<Page> {
                             components::toast::draw,
                         ),
                         spec(
+                            "toast-over-page",
+                            "Toast over a page",
+                            Some("Keyboard focus, per-card cutouts and fallback"),
+                            components::webview_opaque::draw_page_toasts,
+                        ),
+                        spec(
                             "help-hint",
                             "HelpHint · Tooltip",
                             Some("Inline (?) glyph + hover tooltip bubble"),
