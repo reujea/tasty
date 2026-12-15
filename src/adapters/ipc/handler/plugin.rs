@@ -30,7 +30,30 @@ pub fn handle_list(mgr: Option<&PluginManager>, id: Value) -> JsonRpcResponse {
             })
         })
         .collect();
-    JsonRpcResponse::success(id, json!({ "plugins": arr }))
+    // 등록을 거절한 매니페스트는 실행 가능한 목록과 섞지 않는다.
+    let attention: Vec<_> = mgr
+        .rejected
+        .iter()
+        .map(|p| {
+            json!({
+                "id": p.id,
+                "version": p.version,
+                "reason": attention_reason(p.reason),
+            })
+        })
+        .collect();
+    JsonRpcResponse::success(id, json!({ "plugins": arr, "needs_attention": attention }))
+}
+
+fn attention_reason(reason: tasty_host_plugin::discovery::RejectionReason) -> &'static str {
+    use tasty_host_plugin::{discovery::RejectionReason, install_approval::record::Problem};
+    match reason {
+        RejectionReason::ApprovalRequired(Problem::Missing) => "approval_missing",
+        RejectionReason::ApprovalRequired(Problem::Changed) => "files_changed",
+        RejectionReason::ApprovalRequired(Problem::Damaged) => "approval_invalid",
+        RejectionReason::UnknownKey => "unknown_key",
+        RejectionReason::SignatureInvalid => "signature_invalid",
+    }
 }
 
 /// 기동 실패 한 건. `generation` 은 그 실패가 속한 기동 세대다.
@@ -445,6 +468,20 @@ mod tests {
         assert_eq!(taken["registered"], json!(false));
         assert_eq!(taken["effective_rendering"], Value::Null);
         assert_eq!(taken["registered_by"], json!("host"));
+    }
+
+    #[test]
+    fn list_distinguishes_approval_problems_from_signature_failures() {
+        use tasty_host_plugin::{discovery::RejectionReason::*, install_approval::record::Problem};
+        for (reason, expected) in [
+            (ApprovalRequired(Problem::Missing), "approval_missing"),
+            (ApprovalRequired(Problem::Changed), "files_changed"),
+            (ApprovalRequired(Problem::Damaged), "approval_invalid"),
+            (UnknownKey, "unknown_key"),
+            (SignatureInvalid, "signature_invalid"),
+        ] {
+            assert_eq!(attention_reason(reason), expected);
+        }
     }
 
     #[test]

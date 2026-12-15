@@ -106,7 +106,7 @@ params는 바꾸지 않고, 소유자의 답은 호출자에게 같은 call id�
 
 | 메서드 | 읽는 것 |
 |--------|---------|
-| `plugin.list` | `plugin_manager.packages` |
+| `plugin.list` | 등록 목록 `plugins`와 등록을 거절한 `needs_attention`(ID·버전·사유) |
 | `plugin.show` | `plugin_manager.packages` + config + `EngineRuntime.surface_registry`(선언한 kind 가 등록됐는지) |
 | `plugin.extension.list` | `plugin_manager.extensions` |
 | `plugin.audit_query` | `Core` 의 audit store |

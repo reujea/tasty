@@ -139,6 +139,7 @@ kind 대기 placeholder 로 두었다가 다시 켜면 채운다.
 - Installed 에서 enable/disable 토글이 동작하고, 오류 플러그인에 health 인디케이터가 뜬다.
 - Given 창 최소 폭 720 또는 기본 폭 880 과 열 폭보다 긴 설치 경로, When 그 플러그인을 고르면, Then `Open folder` 와 설치 경로·로그 경로 전체가 창 안에 보인다.
 - Install 탭에서 디렉터리 설치 시 매니페스트 미리보기와 신뢰 검증을 거친다.
+- `tasty plugin list`와 `plugin.list`는 GUI와 헤드리스 모두 등록된 항목을 `plugins`에, 확인이 필요한 항목을 `needs_attention`에 담는다. 확인이 필요한 항목은 매니페스트의 `id`·`version`과 거절 사유 `reason`만 포함한다. 승인 기록 없음은 `approval_missing`, 승인 뒤 파일 변경은 `files_changed`, 기록 손상은 `approval_invalid`, 알 수 없는 서명 키는 `unknown_key`, 서명 검증 실패는 `signature_invalid`다.
 - `tasty plugin list/install/remove/enable/disable` CLI 가 동일 동작을 수행한다.
 - Given 신뢰 판정에서 거부되는 플러그인과 같은 ID의 비활성 표시, When 설치하면, Then 실제 원인이 담긴 오류로 끝나고 플러그인 폴더·`plugins.toml`·신뢰 DB가 설치 전과 같다.
 - Given 서명하지 않은 키의 공개 키 파일, When 그 키를 신뢰하고 설치하면, Then 공개 키 불일치 오류로 끝나고 신뢰 DB에 항목이 남지 않는다.
