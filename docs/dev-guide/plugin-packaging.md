@@ -1,6 +1,6 @@
 # Plugin 패키징 — 서명 + staging 동기화 + 생태계 정책
 
-번들 plugin 을 release/dist 빌드에 포함시키는 절차: **공식 플러그인 잠금 파일의 산출물 받기** + **Ed25519 매니페스트 서명** + **패키지별 배치와 대조**. 런타임 라이프사이클(자동 install/upgrade)과 작성 형식·신뢰·호환성 정책은 아래 [생태계 정책](#생태계-정책--자동-upgrade--호환성-분류) 절, 제작은 [plugin-development](plugin-development.md).
+release·dist 빌드는 잠금 파일에 지정된 공식 플러그인을 받고 증명을 검증한다. 증명이 없는 기존 번들은 매니페스트에 서명한다. 패키지별로 파일을 배치하고 원본과 대조한다. 설치 승인과 업데이트과 작성 형식·신뢰·호환성 정책은 아래 [생태계 정책](#생태계-정책--업데이트--호환성-분류) 절, 제작은 [plugin-development](plugin-development.md).
 
 ## 번들 plugin 목록 (SoT)
 
@@ -287,9 +287,9 @@ dist 스크립트는 플러그인을 빌드하지 않는다. 서명 키를 준�
 
 비-staging(번들 산출물 아님): `~/.tasty/known-plugins.toml`(사용자 trust DB, 런타임 생성) · `.pub` sidecar(번들 plugin 은 없음 — 공개키는 호스트 바이너리 embed. 커스텀 plugin 은 위 서명 표).
 
-## 생태계 정책 — 자동 upgrade · 호환성 분류
+## 생태계 정책 — 업데이트 · 호환성 분류
 
-plugin 시스템의 작성 형식·배포·신뢰·호환성·hot reload 정책과, 번들 plugin 자동 upgrade 동작. 3 카테고리(host-native/bundled/user) 정의는 [concepts/plugins](../concepts/plugins.md), 패키징/서명은 위 [서명](#서명) · [배포 패키지의 번들 플러그인](#배포-패키지의-번들-플러그인) 절. 이 절의 "built-in"/`BUILTINS` 는 *bundled plugin* 을 가리킨다.
+plugin 시스템의 작성 형식·배포·신뢰·호환성·hot reload 정책과, 번들 plugin 업데이트 동작. 3 카테고리(host-native/bundled/user) 정의는 [concepts/plugins](../concepts/plugins.md), 패키징/서명은 위 [서명](#서명) · [배포 패키지의 번들 플러그인](#배포-패키지의-번들-플러그인) 절. 이 절의 "built-in"/`BUILTINS` 는 *bundled plugin* 을 가리킨다.
 
 ### 정책 (현행)
 
@@ -310,11 +310,11 @@ Lua는 호스트에 등록한 사용자 스크립트 실행 기능이며 플러�
 
 현재 handshake는 HOST_API_VERSION의 메이저 일치를 검사한다. optional+default 필드 추가는 기존 reader와 양립하고, required 필드·타입·의미·enum 변경은 기존 소비자를 깨뜨릴 수 있다. 이 영향은 검토하되 패키지 버전·유예 여부를 자동으로 강제하지 않는다. [호환성 원칙](../principles/platform-and-compatibility.md)에 따라 개발자가 결정한다. 프로토콜의 현재 형식은 crates/tasty-plugin-protocol, 변경 안내는 그 CHANGELOG에 있다.
 
-### 번들 plugin 자동 upgrade
+### 번들 plugin 업데이트
 
-호스트와 함께 배포되는 builtin 은 사용자 디렉토리에 1 회 복사된 후에도 부팅 시 bundle 의 새 버전이 있으면 자동 갱신된다. 기준은 **매니페스트 `version`(semver)** — mtime 은 tarball 압축 해제 시 보존돼 1차 신호로 부적합.
+배포 빌드는 동봉된 새 버전이 있어도 부팅할 때 복사하거나 교체하지 않는다. 새 설치는 첫 실행 설정에서 선택한다. 설치본을 바꾸려면 `tasty plugin upgrade-builtins`를 실행한다. 변경 후보와 제외 사유를 검토한 뒤 한 묶음에 대해 운영체제 승인을 받는다. 파일과 승인 기록은 [설치 승인 절차](../features/plugin-system/index.md#설치-승인과-실행-전-대조)에 따라 저장한다.
 
-#### 동작 (`install_builtins_if_needed`)
+#### 개발 빌드의 부팅 동기화 (`install_builtins_if_needed`)
 
 BUILTINS 각 항목에 대해 bundle vs 설치본 매니페스트 version 비교:
 
@@ -325,7 +325,7 @@ BUILTINS 각 항목에 대해 bundle vs 설치본 매니페스트 version 비교
 
 #### bundle signature 검증
 
-bundle 의 `tasty-plugin.toml` 은 ed25519 detached signature(`.sig` sidecar)로 보호. 검증은 plugin 로드 시점(`discovery.rs` 의 `trust_outcome`)과 `upgrade-builtins` 경로(`verify_builtin_bundle_trust`)에서 한다. release 빌드는 검증 실패 시 차단하고, debug 빌드는 로드 시점 검증을 건너뛰고 upgrade 경로에서는 `tracing::debug!` 로만 남긴다(`#[cfg(debug_assertions)]`). 키·회전은 위 [서명](#서명) 절.
+매니페스트의 `.sig`와 전체 파일을 대상으로 하는 [배포 증명](release.md#전체-배포-파일의-증명)은 별개다. 매니페스트 서명만으로 산출물을 인증하지 않는다. 서명이나 증명이 일치하지 않는 항목은 설치와 업데이트에서 제외한다. 배포 빌드는 실행 전에도 승인 기록과 설치본을 대조한다.
 
 #### 수동 재설치 — `tasty plugin upgrade-builtins`
 
@@ -341,11 +341,11 @@ builtin 디렉토리는 **host-owned** — 자동/수동 upgrade 가 `overwrite_
 
 #### 매니페스트 version bump
 
-plugin 작성자가 의미적 변경 시 `tasty-plugin.toml::version` 을 수동 bump 해야 자동 upgrade 가 동작한다. 루트 앱 버전과는 별개다. plugin을 바꾸면 해당 매니페스트·Cargo 버전과 lock 파일을 함께 갱신한다. version 그대로면 동일버전 분기(내용 resync)로 떨어져 파일은 옮겨지지만, 같은 버전 이름으로 서로 다른 산출물이 존재하게 된다.
+plugin 작성자가 의미적 변경 시 `tasty-plugin.toml::version` 을 올려야 새 버전으로 판정한다. 루트 앱 버전과는 별개다. plugin을 바꾸면 해당 매니페스트·Cargo 버전과 lock 파일을 함께 갱신한다. 개발 빌드에서 버전이 같으면 동일 버전 동기화로 파일은 옮겨지지만, 같은 버전 이름으로 서로 다른 산출물이 존재하게 된다.
 
 #### 개발용 자동 reload — `TASTY_PLUGIN_AUTO_RELOAD`
 
-실행 중 plugin 의 설치된 패키지(`~/.tasty/plugins/<id>/`) entry binary 가 바뀌면 수동 disable/enable 없이 새 binary 를 즉시 적용한다. 이 레포에는 플러그인 크레이트가 없다. 공식 플러그인을 고쳤다면 빌드·스테이징(`just build-plugins --from-checkout`)과 설치본 반영(`upgrade-builtins`)은 따로 한다([plugin-development §9](plugin-development.md#9-빌드--설치)). env 가 빈 문자열/`"0"` 아니면 부팅 시 활성(production 기본 off — flag off 면 pump tick 부담 0). 신호: 실행 중 plugin 의 entry binary mtime 또는 매니페스트 version 변화. polling `AUTO_RELOAD_POLL_INTERVAL`(2 초). swap 은 `--restart-running` 과 동일 helper(`plugins.toml::disabled` 미수정). respawn 실패 시 warn + baseline 갱신(무한 swap 차단), 재시도 반복을 막는다. swap은 등록 때 읽은 매니페스트를 그대로 쓰므로 바꾼 매니페스트 선언(`min_tasty_version` 포함)은 반영하지 않는다. 앱을 다시 시작하면 부팅 탐색이 새 선언을 읽는다.
+개발 빌드에서 이 옵션을 켜면 실행 중인 플러그인의 실행 파일이 바뀔 때 다시 시작한다. 배포 빌드에서는 이 옵션을 켜도 프로세스 시작 전에 승인 기록과 파일을 대조하므로 변경된 파일을 그대로 실행할 수 없다. 이 레포에는 플러그인 크레이트가 없다. 공식 플러그인을 고쳤다면 빌드·스테이징(`just build-plugins --from-checkout`)과 설치본 반영(`upgrade-builtins`)은 따로 한다([plugin-development §9](plugin-development.md#9-빌드--설치)). env 가 빈 문자열/`"0"` 아니면 부팅 시 활성(production 기본 off — flag off 면 pump tick 부담 0). 신호: 실행 중 plugin 의 entry binary mtime 또는 매니페스트 version 변화. polling `AUTO_RELOAD_POLL_INTERVAL`(2 초). swap 은 `--restart-running` 과 동일 helper(`plugins.toml::disabled` 미수정). respawn 실패 시 warn + baseline 갱신(무한 swap 차단), 재시도 반복을 막는다. swap은 등록 때 읽은 매니페스트를 그대로 쓰므로 바꾼 매니페스트 선언(`min_tasty_version` 포함)은 반영하지 않는다. 앱을 다시 시작하면 부팅 탐색이 새 선언을 읽는다.
 
 ### i18n 키 충돌
 

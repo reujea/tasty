@@ -77,6 +77,15 @@ impl Screen {
             cli: None,
         }
     }
+    pub(crate) fn installed_ids(&self) -> impl Iterator<Item = &String> {
+        self.wizard
+            .effects()
+            .iter()
+            .flat_map(|effect| match effect {
+                ExternalEffect::PluginsInstalled(ids) => ids.as_slice(),
+                _ => &[],
+            })
+    }
     pub fn busy(&self) -> bool {
         self.wizard.is_pending() || self.loading.is_some()
     }

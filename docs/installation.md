@@ -21,6 +21,12 @@ Linux 산출물은 형식과 아키텍처(x86_64·aarch64)에 관계없이 glibc
 | Windows | x86_64 | `tasty-headless-{ver}-windows-x64.zip` | 헤드리스 빌드 |
 | Windows | ARM64 | `tasty-{ver}-windows-arm64.zip` / `.msi` / `tasty-headless-{ver}-windows-arm64.zip` | 지원 대상([플랫폼 원칙](principles/platform-and-compatibility.md)). 0.12.2 보다 새 릴리스부터 포함한다. Windows ARM 기기에서 설치·실행은 미측정([릴리스](dev-guide/release.md#windows-arm64)). 0.12.2 이하의 x64 산출물을 Windows ARM 기기에서 실행하는 것도 확인하지 않았다 |
 
+## 첫 실행과 플러그인 설치
+
+설정 파일이 없는 GUI 환경에서는 [첫 실행 설정](features/settings/index.md#첫-실행-설정)이 열린다. 배포 패키지에 동봉된 플러그인 중 설치할 항목을 선택한다. 모두 해제하면 운영체제 인증 없이 다음 단계로 넘어간다. 나중에 도구 메뉴나 설정의 일반 탭에서 마법사를 다시 열 수 있다.
+
+배포 빌드는 부팅할 때 사용자 폴더의 플러그인을 자동으로 설치하거나 교체하지 않는다. 설치·업데이트·제거에는 운영체제 승인이 필요하다. 이전 설치에 승인 기록이 없거나 파일이 바뀌면 플러그인 창의 **확인 필요**에서 출처와 파일을 검토하거나 원본으로 재설치한다. 헤드리스에서의 설치와 복구는 [설치 승인과 실행 전 대조](features/plugin-system/index.md#설치-승인과-실행-전-대조)를 참고한다.
+
 ## Linux
 
 ```bash
@@ -65,7 +71,7 @@ tar -xzf tasty-{ver}-linux-x64.tar.gz && ./tasty-linux-x64/tasty
 xattr -dr com.apple.quarantine /Applications/Tasty.app
 ```
 
-Tasty는 이 속성을 스스로 지우지 않는다. 기본 제공 플러그인은 부팅 때 앱 번들에서 `~/.tasty/plugins`로 복사되며 복사본이 번들 파일의 속성을 그대로 가질 수 있다. 기본 제공 플러그인이 실행되지 않으면 플러그인 로그(`tasty plugin logs <id>`)를 확인하고, 필요하면 사용자가 직접 앱과 복사본의 속성을 지운다(`xattr -dr com.apple.quarantine ~/.tasty/plugins`).
+Tasty는 이 속성을 스스로 지우지 않는다. 기본 제공 플러그인은 설치를 승인하면 앱 번들에서 `~/.tasty/plugins`로 복사되며 복사본이 번들 파일의 속성을 그대로 가질 수 있다. 기본 제공 플러그인이 실행되지 않으면 플러그인 로그(`tasty plugin logs <id>`)를 확인하고, 필요하면 사용자가 직접 앱과 복사본의 속성을 지운다(`xattr -dr com.apple.quarantine ~/.tasty/plugins`).
 
 ## Windows
 
@@ -87,7 +93,7 @@ Authenticode 서명이 없어 첫 실행 시 "Windows의 PC 보호" 경고가 �
 
 - `Program Files\tasty\` 의 바이너리·플러그인 일체, 시작 메뉴 바로가기, PATH 항목은 항상 정리된다.
 - **체크박스를 끈 채 제거하면 사용자 데이터(`~/.tasty/`)가 남는다.** 나중에 다시 설치하면 설정과 기록을 그대로 쓴다.
-- 데이터를 남기면 `~/.tasty/plugins/` 의 번들 플러그인 사본과 `plugins.toml` 의 `[removed_builtins]` 기록도 남는다. 다시 설치해 실행하면 번들 버전이 사본과 같거나 높은 플러그인은 번들 내용으로 다시 맞추고, 사본 버전이 더 높으면 그대로 둔다(`tasty plugin upgrade-builtins --force` 로 번들로 되돌린다). 사용자가 제거한 번들 플러그인은 다시 설치하지 않는다. 더 낮은 버전이나 다른 서명 키로 빌드한 패키지를 다시 설치했을 때 남은 사본이 정상으로 로드되는지는 확인하지 않았다.
+- 데이터를 남기면 `~/.tasty/plugins/`의 설치본과 `plugin-approvals/`의 승인 기록, `plugins.toml`의 제거 기록도 유지된다. 앱을 다시 설치해도 기존 플러그인은 자동으로 교체되지 않는다. 동봉된 버전으로 업데이트하려면 `tasty plugin upgrade-builtins`를 실행한다. 동일하거나 더 낮은 버전으로 교체하려면 대상 버전을 확인한 뒤 `--force`를 사용한다.
 - **체크박스를 켜고 제거할 때만 `~/.tasty/` 를 지운다.** 지우는 시점은 제거가 성공한 뒤다. 제거가 실패하거나 취소되면 데이터는 남는다.
 - 파일이 사용 중이라 일부를 지우지 못해도 제거는 성공하고, 폴더가 남았다는 메시지 상자가 뜬다. 실행 중인 Tasty 가 있으면 데이터베이스와 플러그인 사본 등이 남을 수 있으니 Tasty 를 닫고 다시 지운다.
 - **체크박스 화면이 없는 제거는 데이터를 지우지 않는다.** 설정 앱 목록의 **제거** 는 진행 표시만 띄우는 기본 UI 제거(`msiexec /qb /x {제품 코드}`)이고, `msiexec /x {제품 코드} /qn` 과 `winget uninstall --silent` 는 화면 없는 제거다. 어느 쪽도 체크박스를 거치지 않으며 프로퍼티로도 삭제를 켤 수 없다.

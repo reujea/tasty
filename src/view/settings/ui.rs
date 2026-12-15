@@ -203,6 +203,7 @@ enum SettingsTab {
 pub struct SettingsUiState {
     pub(super) setup: Option<Box<crate::app::first_run::Screen>>,
     pub(super) setup_only: bool,
+    setup_installs: Vec<String>,
     active_tab: SettingsTab,
     /// Working copy of settings being edited.
     draft: Option<Settings>,
@@ -474,6 +475,7 @@ impl SettingsUiState {
         Self {
             setup: None,
             setup_only: false,
+            setup_installs: Vec::new(),
             active_tab: SettingsTab::General,
             draft: None,
             languages: None,
@@ -717,6 +719,9 @@ pub fn draw_settings_panel(ctx: &egui::Context, panel: SettingsPanelCtx<'_>) -> 
             let was_busy = setup.busy();
             let action = setup.action;
             if let Some(next) = setup.advance_reopened(ctx) {
+                ui_state
+                    .setup_installs
+                    .extend(setup.installed_ids().cloned());
                 ui_state.setup = None;
                 ui_state.draft = Some(*next);
                 let mut result = None;
@@ -1801,6 +1806,7 @@ impl SettingsUiState {
         registry.extend(std::mem::take(&mut self.fh_edit_draft).into_edits());
         registry.extend(std::mem::take(&mut self.hook_edit_draft).into_edits());
         SettingsEdits {
+            setup_installs: std::mem::take(&mut self.setup_installs),
             registry,
             clear_scrollback,
         }

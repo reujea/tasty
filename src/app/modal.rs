@@ -81,14 +81,17 @@ impl App {
             };
             let plugin_draft = settings_modal.take_plugin_shortcut_draft();
             // Only footer Save returns execution edits; Cancel leaves application services unchanged.
-            let execution_edits = settings_modal.take_execution_edits();
+            let mut execution_edits = settings_modal.take_execution_edits();
 
-            if execution_edits.is_some() {
+            if let Some(edits) = &mut execution_edits {
                 let origin =
                     crate::app::command::DomainIntent::UpdateSettings(new_settings.clone())
                         .from_user_menu(crate::app::font_rejection::SETTINGS_SAVE_MENU)
                         .origin;
-                self.cascade_settings_updated(new_settings, &origin, None);
+                let completion = crate::app::settings_change::SettingsDone::for_setup(
+                    std::mem::take(&mut edits.setup_installs),
+                );
+                self.cascade_settings_updated(new_settings, &origin, completion);
             }
 
             for main in self.main_windows_iter_mut() {

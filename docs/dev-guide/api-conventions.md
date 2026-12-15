@@ -498,7 +498,7 @@ Codex는 대응 훅에서 `codex notify-caller`를 호출한다([Codex](https://
 ## 관련
 
 - [reference/api](../reference/api.md) — 전체 IPC/CLI 메서드 카탈로그
-- [plugin-development](plugin-development.md) · [plugin-packaging 생태계 정책](plugin-packaging.md#생태계-정책--자동-upgrade--호환성-분류) · [release](release.md)
+- [plugin-development](plugin-development.md) · [plugin-packaging 생태계 정책](plugin-packaging.md#생태계-정책--업데이트--호환성-분류) · [release](release.md)
 
 ### child 상태 전달의 채널
 

@@ -159,6 +159,8 @@ impl SettingsOutcome {
 /// 결과를 넣는 쪽. 처음 넣은 결과만 유효하다. 결과 없이 모든 사본이 버려지면 받는 쪽은 그 사실을 안다.
 #[derive(Clone)]
 pub(crate) struct SettingsDone {
+    #[cfg(feature = "gui")]
+    setup_installs: Vec<String>,
     tx: SyncSender<SettingsOutcome>,
     wake: Arc<dyn Fn() + Send + Sync>,
     /// 원 요청에 이미 답한 접수의 결과. 받는 쪽이 없으므로 자체 로그 없이 끝나는 결과를 여기서 남긴다.
@@ -186,11 +188,23 @@ impl std::fmt::Debug for SettingsDone {
 }
 
 impl SettingsDone {
+    #[cfg(feature = "gui")]
+    pub(crate) fn for_setup(ids: Vec<String>) -> Option<Self> {
+        if ids.is_empty() {
+            return None;
+        }
+        let mut done = Self::detached("reopened plugin setup");
+        done.setup_installs = ids;
+        Some(done)
+    }
+
     /// 이미 접수 응답을 보낸 변경의 결과 자리. 결과를 받는 쪽이 없다. `what`은 경고에 쓰는 변경 이름이다.
     pub(crate) fn detached(what: &'static str) -> Self {
         let (tx, _rx) = sync_channel(1);
         Self {
             tx,
+            #[cfg(feature = "gui")]
+            setup_installs: Vec::new(),
             wake: Arc::new(|| {}),
             detached: Some(Arc::new(DetachedResult {
                 what,
@@ -264,6 +278,8 @@ pub(crate) fn pair(wake: Arc<dyn Fn() + Send + Sync>) -> (SettingsDone, Settings
     (
         SettingsDone {
             tx,
+            #[cfg(feature = "gui")]
+            setup_installs: Vec::new(),
             wake,
             detached: None,
         },
@@ -290,6 +306,11 @@ impl crate::app::App {
             );
         }
         if let Some(done) = done {
+            if saved.is_ok() {
+                for id in &done.setup_installs {
+                    self.register_setup_install(id.clone());
+                }
+            }
             done.finish(SettingsOutcome::Applied {
                 changed: true,
                 saved,

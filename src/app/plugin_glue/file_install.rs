@@ -32,6 +32,20 @@ impl std::fmt::Display for RestoreFailed {
 }
 impl std::error::Error for RestoreFailed {}
 
+fn read_setup_install(home: &std::path::Path, id: &str) -> anyhow::Result<Installed> {
+    use install_approval::record::{Status, check};
+    let _guard = install_approval::file_lock(home, false)?;
+    let dir = home.join("plugins").join(id);
+    anyhow::ensure!(
+        matches!(check(home, &dir, id), Status::Approved(_)),
+        "setup installation requires review: {id}"
+    );
+    let manifest = Manifest::load_for_host(&dir)?;
+    anyhow::ensure!(manifest.id == id, "setup plugin identity changed");
+    crate::plugin_bridge::manifest_validate::validate_bin_extras(&manifest)?;
+    Ok(Installed { manifest, dir })
+}
+
 fn failure(error: anyhow::Error) -> Failure {
     if error.is::<RestoreFailed>() {
         return Failure {
@@ -408,8 +422,8 @@ impl App {
             let bytes = recovery_bytes
                 + source.as_os_str().len()
                 + reviewed.as_ref().map_or(0, String::len);
-            app.run_plugin_file(
-                (bytes, 0),
+            app.finish_install_on_worker(
+                bytes,
                 move || {
                     InstallRequest {
                         recovery,
@@ -422,31 +436,81 @@ impl App {
                     }
                     .execute()
                 },
-                |result| match result {
-                    Ok(ready) => {
-                        format!("{:?}", ready.manifest).len() + ready.dir.as_os_str().len()
-                    }
-                    Err(e) => e
-                        .message
-                        .len()
-                        .saturating_add(crate::app::file_writer::command::value_bytes(&e.details)),
-                },
-                crate::app::plugin_file_lifecycle::classify_failure,
-                move |app, result| match result.and_then(|result| result) {
-                    Err(error) => finish(app, Err(error)),
-                    Ok(ready) => {
-                        app.after_plugin_retired(ready.manifest.id.clone(), move |app, retired| {
-                            let result = retired
-                                .map_err(Failure::after_file_receipt)
-                                .and_then(|()| app.apply_installed(ready));
-                            finish(app, result);
-                        })
-                    }
-                },
+                finish,
             );
         })?;
         (self.services.reply_wake())();
         Ok(())
+    }
+
+    fn finish_install_on_worker(
+        &mut self,
+        bytes: usize,
+        work: impl FnOnce() -> Result<Installed, Failure> + Send + 'static,
+        finish: impl FnOnce(&mut App, Result<Value, Failure>) + 'static,
+    ) {
+        self.run_plugin_file(
+            (bytes, 0),
+            work,
+            |result| match result {
+                Ok(ready) => format!("{:?}", ready.manifest).len() + ready.dir.as_os_str().len(),
+                Err(e) => e
+                    .message
+                    .len()
+                    .saturating_add(crate::app::file_writer::command::value_bytes(&e.details)),
+            },
+            crate::app::plugin_file_lifecycle::classify_failure,
+            move |app, result| match result.and_then(|result| result) {
+                Err(error) => finish(app, Err(error)),
+                Ok(ready) => {
+                    app.after_plugin_retired(ready.manifest.id.clone(), move |app, retired| {
+                        let result = retired
+                            .map_err(Failure::after_file_receipt)
+                            .and_then(|()| app.apply_installed(ready));
+                        finish(app, result);
+                    })
+                }
+            },
+        );
+    }
+
+    /// The reopened wizard already installed these files. Only a successful settings
+    /// save reaches this path. Do not adopt a stale or unapproved installation.
+    pub(crate) fn register_setup_install(&mut self, id: String) {
+        let Some(home) = tasty_utils::path::tasty_home() else {
+            self.toast_settings_result(
+                "plugin home unavailable".into(),
+                crate::adapters::ui::ToastKind::Error,
+            );
+            return;
+        };
+        let bytes = id.len().saturating_add(home.as_os_str().len());
+        let result = self.plugin_files.enqueue_sized(bytes, move |app| {
+            if app
+                .plugin_manager
+                .as_ref()
+                .is_some_and(|mgr| mgr.is_running(&id))
+            {
+                return;
+            }
+            app.finish_install_on_worker(
+                bytes,
+                move || read_setup_install(&home, &id).map_err(Failure::before),
+                |app, result| {
+                    if let Err(error) = result {
+                        app.toast_settings_result(
+                            error.message,
+                            crate::adapters::ui::ToastKind::Error,
+                        );
+                    }
+                },
+            );
+        });
+        if let Err(error) = result {
+            self.toast_settings_result(error.message, crate::adapters::ui::ToastKind::Error);
+        } else {
+            (self.services.reply_wake())();
+        }
     }
 
     fn apply_installed(&mut self, ready: Installed) -> Result<Value, Failure> {
@@ -521,6 +585,76 @@ command="unused"
             recovery: None,
         }
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn setup_activation_waits_for_save_and_preserves_disabled_state() {
+        use crate::app::{
+            plugin_settings_conform::test_support::{self as fixture, ID, gui},
+            settings_change::SettingsDone,
+        };
+        if crate::test_support::rerun_alone(
+            module_path!(),
+            "setup_activation_waits_for_save_and_preserves_disabled_state",
+        ) {
+            return;
+        }
+        let event_loop = crate::x11_test_loop::x11_event_loop::<crate::AppEvent>();
+        for enabled in [false, true] {
+            let _home = crate::test_support::IsolatedHome::new();
+            let home = fixture::current_home();
+            let dir = fixture::install_in_home(&home, 10, enabled);
+            let mut app = gui::app(&event_loop, &home);
+            app.plugin_manager = Some(gui::manager(&app));
+            assert!(read_setup_install(&home, ID).is_err());
+            let review = Review::prepare(Operation::Install, Origin::Host, [dir.clone()])
+                .unwrap()
+                .0
+                .unwrap();
+            let reply = review
+                .request()
+                .clone()
+                .finish(install_approval::AuthResult::Approved);
+            install_approval::record::persist_bundle(&home, review.complete(reply).unwrap())
+                .unwrap();
+            let extra = dir.join("unreviewed");
+            std::fs::write(&extra, "changed").unwrap();
+            assert!(read_setup_install(&home, ID).is_err());
+            std::fs::remove_file(extra).unwrap();
+            let save = |app: &mut App, saved| {
+                app.settle_settings(
+                    &crate::intent::IntentOrigin::System,
+                    SettingsDone::for_setup(vec![ID.into()]),
+                    crate::settings::Settings::default(),
+                    saved,
+                )
+            };
+            save(&mut app, Err("storage unavailable".into()));
+            assert_eq!(app.plugin_files_pending(), 0);
+            assert!(fixture::started_pids(&dir).is_empty());
+            save(&mut app, Ok(()));
+            gui::tick_until(&mut app, "setup registration", |app| {
+                app.plugin_files_pending() == 0
+                    && app
+                        .plugin_manager
+                        .as_ref()
+                        .unwrap()
+                        .packages()
+                        .iter()
+                        .any(|p| p.manifest.id == ID)
+            });
+            assert_eq!(
+                app.plugin_manager.as_ref().unwrap().config.is_disabled(ID),
+                !enabled
+            );
+            if enabled {
+                assert_eq!(fixture::wait_started_pids(&dir, 1).len(), 1);
+            } else {
+                assert!(fixture::started_pids(&dir).is_empty());
+            }
+            gui::shut_down(&mut app);
+        }
+    }
+
     #[test]
     fn recovery_keeps_the_original_on_stale_input_and_record_write_failure() {
         use std::fs;

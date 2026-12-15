@@ -17,14 +17,14 @@
 | 카테고리 | 위치 | 목록 표시 | 설치 | 교체 |
 |----------|------|-----------|------|------|
 | **host-native** (기본 내장) | host 코드(본 바이너리) | ✗ | tasty 바이너리 자체 | 불가 |
-| **bundled plugin** (기본 플러그인) | `~/.tasty/plugins/<id>/` | ✓ | 첫 부팅 시 `BUILTINS` 자동 install | ✓ disable/remove |
+| **bundled plugin** (기본 플러그인) | `~/.tasty/plugins/<id>/` | ✓ | 첫 실행 설정에서 선택 설치 | ✓ disable/remove |
 | **user plugin** (사용자 플러그인) | `~/.tasty/plugins/<id>/` | ✓ | `tasty plugin install <path>` | ✓ |
 
 - **host-native**는 플러그인 메커니즘을 거치지 않는 호스트 코드다. `explorer`와 `workflow_graph`가 여기에 속한다([구조 계층](hierarchy.md)). 사용자가 교체할 수 없는 내장 기능으로 제공해야 할 때 선택한다.
-- **bundled plugin**은 Tasty에 동봉되어 첫 부팅에 자동 설치된다. 이후 활성·비활성·제거는 외부 플러그인과 같다. 제거한 번들은 `removed_builtins`에 기록해 자동으로 다시 설치하지 않는다.
-- **user plugin**은 사용자가 직접 설치한다. 자동 설치 대상이 아니라는 점 외에는 번들 플러그인과 같은 디렉터리·수명 관리를 사용한다.
+- **bundled plugin**은 Tasty에 동봉되며 배포 빌드에서는 [첫 실행 설정](../features/settings/index.md#첫-실행-설정)에서 선택하고 운영체제 승인을 거쳐 설치한다. 이후 활성·비활성·제거는 외부 플러그인과 같다. 제거한 번들은 `removed_builtins`에 기록해 자동으로 다시 설치하지 않는다.
+- **user plugin**은 사용자가 직접 설치한다. 번들 플러그인과 같은 사용자 디렉터리와 설치 승인 절차를 쓴다.
 
-신규 추가 시 판단이 어려우면 **bundled 를 기본값**으로 검토한다(disable 여지를 남기는 편이 안전). 자세한 카테고리 결정 기준·`BUILTINS` 자동 upgrade 절차는 dev-guide(아래).
+신규 추가 시 판단이 어려우면 **bundled 를 기본값**으로 검토한다(disable 여지를 남기는 편이 안전). 자세한 카테고리 결정 기준·동봉 플러그인의 업데이트 절차는 dev-guide(아래).
 
 ### 통합 축 — host 에 무엇을 기여하나
 
