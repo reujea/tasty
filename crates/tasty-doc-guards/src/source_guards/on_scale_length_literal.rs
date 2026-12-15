@@ -103,7 +103,7 @@ fn is_in_unit_space(hit: &Hit) -> bool {
 const AREAS: &[(&str, Option<usize>, &str)] = &[
     (
         "src/adapters/ui/popup/",
-        Some(46),
+        Some(45),
         // popup의 기본 크기·열 최소폭·스크롤 상한 중 대응하는 역할의 토큰이 없는 값이 남아 있다.
         // 같은 숫자의 폭·점 크기 토큰을 높이·간격에 대신 쓰지 않는다.
         // approval-width(480)는 승인 팝업 폭의 역할 토큰이라 popup의 다른 480 자리(높이 상한·최소 폭)에 대신 쓰지 않는다.
@@ -218,7 +218,8 @@ const AREAS: &[(&str, Option<usize>, &str)] = &[
         // 원격 호스트 배지의 글리프 크기 13은 FpHostBadge 고유 치수다.
         // +2: 설정 창 Display 배율 카드 96×76(DISPLAY_CARD_WIDTH·HEIGHT)은 본체 설정 화면에서 공용 위젯으로 옮긴
         // 카드 고정 치수다. 본체와 갤러리가 함께 쓰고 역할 토큰이 없다.
-        Some(40),
+        // 포트 검색칸의 고정 폭 200은 팝업에서 공용 머리로 이동했다. Process 열의 최소 폭과 용도가 다르다.
+        Some(41),
         "공용 위젯",
     ),
     (

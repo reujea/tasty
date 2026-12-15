@@ -21,12 +21,11 @@ use crate::state::MainViewState;
 use crate::theme;
 use crate::theme::Theme;
 use tasty_portscan::PortState;
-use tasty_ui_widgets::tokens::{STRUCT_GAP_2, STRUCT_GAP_4, TAG_PILL_CORNER_RADIUS};
+use tasty_ui_widgets::tokens::STRUCT_GAP_2;
 use tasty_ui_widgets::{
-    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Input, PortsColumn,
-    StatusKind, TableAlign, TableColumn, TableColumnWidth, TableSortDir, checkbox, hspace,
-    in_selected_table_row, margin_sym, ports_favorite_detail_and_state, ports_process_cell,
-    ports_star_column_width, ports_table, status_dot, table_cell_ink, vspace,
+    Button, ButtonVariant, PortsColumn, StatusKind, TableAlign, TableColumn, TableColumnWidth,
+    TableSortDir, checkbox, hspace, in_selected_table_row, ports_favorite_detail_and_state,
+    ports_process_cell, ports_star_column_width, ports_table, status_dot, table_cell_ink, vspace,
 };
 
 /// popup 좌우 안쪽 여백(정본 `--tasty-ports-pad-x`). 헤더·필터·즐겨찾기 캡션·푸터가 같은 세로선에 선다.
@@ -1118,100 +1117,35 @@ fn hover_text(resp: egui::Response, text: impl Into<egui::WidgetText>) -> egui::
     if open { resp } else { resp.on_hover_text(text) }
 }
 
-/// accent Tag pill 렌더 (pid 뱃지 패턴 재사용, accent 변형).
-fn draw_header_count_tag(ui: &mut egui::Ui, th: &Theme, text: &str) {
-    egui::Frame::default()
-        .fill(th.accent_primary().into())
-        .corner_radius(TAG_PILL_CORNER_RADIUS)
-        // structural: 검색줄 control-internal nudge (size-4), spacing 리듬 아님. 높이는 부른 쪽 칸(tag-size)이다.
-        .inner_margin(margin_sym(STRUCT_GAP_4, LogicalPx(0.0)))
-        .show(ui, |ui| {
-            ui.label(
-                egui::RichText::new(text)
-                    .color(th.text_on_accent())
-                    .size(th.font_size_caption.value()),
-            );
-        });
-}
-
-/// 1줄 헤더: 좌측 포트 아이콘 + heading + accent count Tag, 우측 search +
-/// Columns + Refresh + close.
-///
-/// 오른쪽 묶음은 크기를 지키며 먼저 줄 오른쪽 끝에 자리를 잡고, 왼쪽에서 오른쪽 순서로 만든다(Tab 순서가
-/// 화면 순서와 같다). 왼쪽 묶음은 남은 폭에 잘라 그려 좁은 창에서 끝이 잘린다.
 fn draw_header_row(ui: &mut egui::Ui, props: &PortScannerProps<'_>) -> Option<PortScannerAction> {
-    let th = props.theme;
-    let mut out: Option<PortScannerAction> = None;
-    // 헤더 글자 선택이 창 드래그를 막지 않도록 헤더 안에서만 텍스트 선택을 끈다.
-    ui.style_mut().interaction.selectable_labels = false;
-    let gap = LogicalPx(ui.spacing().item_spacing.x);
-    let button_side = LogicalPx(ControlSize::Md.height(th));
-    let filter_width = LogicalPx(200.0);
-    let cluster_width = filter_width + (gap + button_side) * 3.0;
-    let row_height = th.input_height().max(button_side);
-    let (row, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), row_height.value()),
-        egui::Sense::hover(),
-    );
-    let (left, cluster) = row.split_left_right_at_x(row.right() - cluster_width.value());
-    let left = left.with_max_x((cluster.left() - gap.value()).max(row.left()));
-    let row_layout = egui::Layout::left_to_right(egui::Align::Center);
-    let slot = |rect| egui::UiBuilder::new().max_rect(rect).layout(row_layout);
-    ui.scope_builder(slot(cluster), |ui| {
-        let mut buf = props.filter.query.to_string();
-        let resp = Input::new()
-            .placeholder(props.label_search_placeholder)
-            .width(filter_width.value())
-            .icon(&|ui, rect, c| {
-                icons::SEARCH
-                    .image(th.icon_glyph_size_row_action.value(), c)
-                    .paint_at(ui, rect)
-            })
-            .show(ui, th, &mut buf);
-        if resp.changed() && buf != props.filter.query {
-            out = Some(PortScannerAction::SetQuery(buf));
+    use tasty_ui_widgets::{PortsHeader, PortsHeaderButton};
+    let mut out = None;
+    let mut buf = props.filter.query.to_string();
+    let changed = PortsHeader {
+        heading: props.label_heading,
+        tag: header_tag_text(props).as_deref(),
+        placeholder: props.label_search_placeholder,
+    }
+    .show(ui, props.theme, &mut buf, |ui, button, resp| match button {
+        PortsHeaderButton::Columns => {
+            let popup_id = egui::Id::new(COLUMN_CHOOSER_POPUP_ID).with(ui.layer_id());
+            let columns = hover_text(resp, props.label_columns_button);
+            out = draw_column_chooser(ui, props, &columns, popup_id);
         }
-        // 본문 tooltip 도 열림을 읽도록 id 를 창 레이어로 정한다(`hover_text`).
-        let popup_id = egui::Id::new(COLUMN_CHOOSER_POPUP_ID).with(ui.layer_id());
-        let glyph = th.icon_glyph_size_md.value();
-        let button = |ui: &mut egui::Ui, icon: icons::Icon, hover: &str| {
-            let paint = |ui: &mut egui::Ui, rect, c| icon.image(glyph, c).paint_at(ui, rect);
-            let resp = IconButton::new()
-                .variant(IconButtonVariant::Ghost)
-                .show(ui, th, &paint);
-            hover_text(resp, hover)
-        };
-        let columns = button(ui, icons::COLUMNS, props.label_columns_button);
-        if let Some(a) = draw_column_chooser(ui, props, &columns, popup_id) {
-            out = Some(a);
+        PortsHeaderButton::Refresh => {
+            if hover_text(resp, props.label_refresh).clicked() {
+                out = Some(PortScannerAction::Refresh)
+            }
         }
-        use PortScannerAction::{Close, Refresh};
-        let buttons = [
-            (icons::REFRESH, props.label_refresh, Refresh),
-            (icons::CLOSE, props.label_close, Close),
-        ];
-        for (icon, hover, action) in buttons {
-            if button(ui, icon, hover).clicked() {
-                out = Some(action);
+        PortsHeaderButton::Close => {
+            if hover_text(resp, props.label_close).clicked() {
+                out = Some(PortScannerAction::Close)
             }
         }
     });
-    ui.scope_builder(slot(left), |ui| {
-        ui.set_clip_rect(left.intersect(ui.clip_rect()));
-        ui.add(icons::PORT.image(th.icon_glyph_size_md.value(), th.text_muted().into()));
-        ui.label(
-            egui::RichText::new(props.label_heading)
-                .color(th.text_primary())
-                .size(th.font_size_max.value())
-                .strong(),
-        );
-        if let Some(tag) = header_tag_text(props) {
-            // 가운데 정렬 줄 안의 Frame 은 받은 칸의 높이를 다 채우므로 정본 Tag 높이(tag-size)의 칸에 그린다.
-            let size = egui::vec2(ui.available_width(), th.tag_size().value());
-            ui.allocate_ui_with_layout(size, row_layout, |ui| draw_header_count_tag(ui, th, &tag));
-        }
-    });
-    out
+    out.or_else(|| {
+        (changed && buf != props.filter.query).then_some(PortScannerAction::SetQuery(buf))
+    })
 }
 
 /// 컬럼별 표시 라벨 (props 의 i18n 컬럼 라벨로 투영).

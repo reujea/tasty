@@ -21,6 +21,7 @@ fn theme() -> Theme {
 struct Window {
     ctx: egui::Context,
     th: Theme,
+    ids: Option<Vec<String>>,
     options: Vec<String>,
     selected: usize,
     enabled: bool,
@@ -32,6 +33,7 @@ impl Window {
         Self {
             ctx: egui::Context::default(),
             th: theme(),
+            ids: None,
             options: (1..=COUNT)
                 .map(|n| format!("Toolbar {n} · Top bar"))
                 .collect(),
@@ -45,6 +47,7 @@ impl Window {
         let Self {
             ctx,
             th,
+            ids,
             options,
             selected,
             enabled,
@@ -61,7 +64,18 @@ impl Window {
             |c| {
                 egui::CentralPanel::default().show(c, |ui| {
                     *popup = ui.make_persistent_id(("tasty_select", "t"));
-                    select(ui, th, "t", selected, &refs, 200.0, *enabled);
+                    if let Some(ids) = ids {
+                        let opts: Vec<_> = ids
+                            .iter()
+                            .zip(&refs)
+                            .map(|(id, label)| tasty_ui_widgets::SelectOption { id, label })
+                            .collect();
+                        tasty_ui_widgets::select_by_id(
+                            ui, th, "t", selected, &opts, 200.0, *enabled,
+                        );
+                    } else {
+                        select(ui, th, "t", selected, &refs, 200.0, *enabled);
+                    }
                 });
             },
         ));
@@ -422,5 +436,22 @@ fn tab_after_the_pointer_reaches_the_triggers_neighbours() {
             assert_eq!(f.focused(), Some(next), "track={track} shift={shift}");
             assert_eq!(f.selected, 0);
         }
+    }
+}
+
+#[test]
+fn disappearing_value_does_not_select_a_namesake_or_reopen_the_list() {
+    for key in [Key::Enter, Key::Space] {
+        let mut w = Window::new();
+        w.options = vec!["A".into(), "B".into(), "B".into()];
+        w.ids = Some(vec!["one".into(), "two".into(), "three".into()]);
+        w.open();
+        w.key(Key::ArrowDown);
+        w.key(Key::ArrowDown);
+        w.ids.as_mut().unwrap().pop();
+        w.options.pop();
+        w.key(key);
+        assert!(w.list().is_none());
+        assert_eq!(w.selected, 0);
     }
 }

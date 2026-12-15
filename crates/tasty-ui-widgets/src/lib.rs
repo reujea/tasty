@@ -93,6 +93,7 @@ mod plugin_detail;
 mod plugin_paths;
 mod popup_focus_border;
 mod popup_title;
+mod ports_header;
 mod ports_table;
 mod remote_mark;
 mod remote_row_menu;
@@ -365,6 +366,7 @@ pub use popup_title::{
     elide_popup_title, paint_popup_title_glyph, popup_title_font, popup_title_text_rect,
     show_popup_title_tooltip,
 };
+pub use ports_header::{PortsHeader, PortsHeaderButton};
 pub use ports_table::{
     ElidedLabel, PortsColumn, ports_favorite_detail_and_state, ports_process_cell,
     ports_star_column_width, ports_table,
@@ -416,8 +418,8 @@ pub use searchable_select::{
 };
 pub use segmented::{segment_row, segmented};
 pub use select::{
-    SelectLook, select, select_list, select_list_width, select_on, select_or_placeholder,
-    select_or_placeholder_on, select_pinned,
+    SelectLook, SelectOption, select, select_by_id, select_list, select_list_width, select_on,
+    select_or_placeholder, select_or_placeholder_on, select_pinned,
 };
 pub use selectable_text::{TextWrap, selectable_label, selectable_text};
 pub use sequence_editor::{

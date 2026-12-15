@@ -9,7 +9,7 @@ pub(crate) use browse::FieldBrowseRequest;
 
 use tasty_type_appearance::theme::Theme;
 use tasty_ui_widgets::tokens::STRUCT_GAP_3;
-use tasty_ui_widgets::{Button, ButtonVariant, Input, select};
+use tasty_ui_widgets::{Button, ButtonVariant, Input, SelectOption, select_by_id};
 
 use crate::adapters::ui::icons;
 use crate::i18n::{t, t_fmt};
@@ -287,12 +287,16 @@ fn draw_form(
     field_label(ui, theme, t("preset.edit.kind"));
     let candidates = catalog.candidates(cfg.draft.kind());
     let labels: Vec<String> = candidates.iter().map(|k| catalog.label(k)).collect();
-    let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let label_refs: Vec<_> = candidates
+        .iter()
+        .zip(&labels)
+        .map(|(id, label)| SelectOption { id, label })
+        .collect();
     let mut idx = candidates
         .iter()
         .position(|k| k == cfg.draft.kind())
         .unwrap_or(0);
-    if select(ui, theme, "preset_cfg_kind", &mut idx, &label_refs, w, true) {
+    if select_by_id(ui, theme, "preset_cfg_kind", &mut idx, &label_refs, w, true) {
         cfg.switch_kind(&candidates[idx], catalog);
     }
 

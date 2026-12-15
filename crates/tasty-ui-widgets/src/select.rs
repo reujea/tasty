@@ -40,6 +40,7 @@ pub fn select_on(
         id_salt,
         Some(*selected),
         options,
+        options,
         None,
         width,
         enabled,
@@ -69,6 +70,7 @@ pub(crate) fn select_rect(
         Ground::Panel,
         id_salt,
         Some(*selected),
+        options,
         options,
         None,
         width,
@@ -133,6 +135,7 @@ pub fn select_or_placeholder_on(
         id_salt,
         *selected,
         options,
+        options,
         Some(placeholder),
         width,
         enabled,
@@ -162,6 +165,7 @@ fn select_impl(
     id_salt: &str,
     selected: Option<usize>,
     options: &[&str],
+    ids: &[&str],
     placeholder: Option<&str>,
     width: f32,
     enabled: bool,
@@ -174,7 +178,7 @@ fn select_impl(
     if !live && ui.memory(|m| m.is_popup_open(popup_id)) {
         ui.memory_mut(|m| m.close_popup());
     }
-    let mut list = ListState::load(ui, popup_id, live, options);
+    let mut list = ListState::load(ui, popup_id, live, ids);
     // 이번 프레임의 트리거보다 먼저 키를 읽는다. Enter·Space가 트리거의 클릭으로 바뀌어 목록을 닫지 않게 한다.
     let mut picked = list.take_keys(ui, options.len(), selected);
     let (rect, resp) = alloc_trigger(ui, theme, width, enabled);
@@ -235,7 +239,7 @@ fn select_impl(
             picked = picked.or((selected != Some(i)).then_some(i));
         }
     }
-    list.store(ui, popup_id, options);
+    list.store(ui, popup_id, ids);
     (picked.filter(|i| *i < options.len()), rect)
 }
 
@@ -252,22 +256,29 @@ impl ListState {
         popup_id.with("active")
     }
 
-    /// 열린 목록의 활성 행을 되읽는다. 활성 행은 위치와 글자로 기억한다: 열린 동안 옵션 목록이 바뀌면 같은 글자를 현재
+    /// 열린 목록의 활성 행을 되읽는다. 활성 행은 위치와 값 ID로 기억한다. 열린 동안 옵션 목록이 바뀌면 같은 ID를 현재
     /// 목록에서 다시 찾고, 없으면 목록을 닫는다. 같은 위치의 다른 옵션이나 범위 밖 위치를 고르지 않게 한다.
     fn load(ui: &egui::Ui, popup_id: egui::Id, live: bool, options: &[&str]) -> Self {
         let mut open = live && ui.memory(|m| m.is_popup_open(popup_id));
         let mut active = None;
+        let mut previous = None;
         if open {
             let stored = ui
                 .data(|d| d.get_temp::<Option<(usize, String)>>(Self::active_id(popup_id)))
                 .flatten();
             if let Some((at, label)) = stored {
+                previous = Some(at);
                 active = if options.get(at) == Some(&label.as_str()) {
                     Some(at)
                 } else {
                     options.iter().position(|o| *o == label)
                 };
                 if active.is_none() {
+                    // 사라진 행에 보낸 확정 키가 바로 아래 트리거를 다시 열지 않도록 한다.
+                    ui.input_mut(|input| {
+                        input.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+                        input.consume_key(egui::Modifiers::NONE, egui::Key::Space);
+                    });
                     ui.memory_mut(|m| m.close_popup());
                     open = false;
                 }
@@ -276,7 +287,7 @@ impl ListState {
         Self {
             open,
             active,
-            scroll_to_active: false,
+            scroll_to_active: active.is_some_and(|i| Some(i) != previous),
             refocus: false,
         }
     }
@@ -630,4 +641,41 @@ pub(crate) fn paint_chevron(
         ],
         egui::Stroke::new(STROKE_W, color),
     ));
+}
+
+/// A dynamic option has a stable value even when translated labels coincide.
+pub struct SelectOption<'a> {
+    pub id: &'a str,
+    pub label: &'a str,
+}
+
+/// Select by value identity across frames. The index returned refers to the current slice.
+pub fn select_by_id(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    id_salt: &str,
+    selected: &mut usize,
+    options: &[SelectOption<'_>],
+    width: f32,
+    enabled: bool,
+) -> bool {
+    let (labels, ids): (Vec<_>, Vec<_>) = options.iter().map(|o| (o.label, o.id)).unzip();
+    let (picked, _) = select_impl(
+        ui,
+        theme,
+        Ground::Panel,
+        id_salt,
+        Some(*selected),
+        &labels,
+        &ids,
+        None,
+        width,
+        enabled,
+    );
+    if let Some(i) = picked {
+        *selected = i;
+        true
+    } else {
+        false
+    }
 }

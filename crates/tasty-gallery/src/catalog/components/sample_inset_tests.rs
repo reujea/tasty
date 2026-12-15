@@ -166,3 +166,12 @@ fn the_ports_sample_header_pads_its_row_by_space_md() {
         "헤더 필터 칸 {field:?} 아래와 구분선 {separator} 사이 {below} 가 spacing_md {pad} 가 아니다"
     );
 }
+
+#[test]
+fn narrow_ports_headers_keep_the_frame_width() {
+    let th = theme();
+    let p = paint(|ui| super::port_scanner::draw(ui, &th));
+    for width in [390., 480.] {
+        assert!(p.shapes.iter().any(|s|matches!(s,egui::Shape::Rect(r) if r.fill==th.bg_panel().to_egui() && (r.rect.width()-width).abs()<0.5 && r.stroke.color==th.border_strong().to_egui())),"{width}");
+    }
+}

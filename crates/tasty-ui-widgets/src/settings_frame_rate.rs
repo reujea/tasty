@@ -6,7 +6,7 @@
 
 use tasty_type_appearance::theme::Theme;
 
-use crate::{SettingsRow, select, settings_label_column, settings_row_caption};
+use crate::{SelectOption, SettingsRow, select_by_id, settings_label_column, settings_row_caption};
 
 /// 섹션의 행 라벨·도움말·캡션 문구.
 pub struct FrameRateCopy<'a> {
@@ -51,8 +51,14 @@ fn fps_select(ui: &mut egui::Ui, theme: &Theme, field: FpsField) {
         .iter()
         .position(|(v, _)| *v == *field.value)
         .unwrap_or(0);
-    let labels: Vec<&str> = field.choices.iter().map(|(_, l)| l.as_str()).collect();
-    if select(
+    let ids: Vec<_> = field.choices.iter().map(|(v, _)| v.to_string()).collect();
+    let labels: Vec<_> = field
+        .choices
+        .iter()
+        .zip(&ids)
+        .map(|((_, label), id)| SelectOption { id, label })
+        .collect();
+    if select_by_id(
         ui,
         theme,
         field.salt,
