@@ -1900,7 +1900,7 @@ reason_permission = "没有读取此目录的权限。"
 
 [filepicker.error_conn]
 title = "连接已断开"
-reconnect = "重新连接"
+reconnect = "重试"
 session_lost = "远程会话已不再附加。"
 timeout = "远程主机未及时响应。"
 

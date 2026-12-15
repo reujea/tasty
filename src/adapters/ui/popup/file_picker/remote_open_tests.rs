@@ -355,7 +355,7 @@ fn glyphs(shapes: &[egui::epaint::ClippedShape]) -> Vec<(egui::Rect, egui::Color
         .collect()
 }
 
-/// 세션 소실(출처 mirror 워크스페이스 없음)이면 경로 막대 Up 버튼만 비활성 잉크로 그린다. Up 은 Refresh 바로 왼쪽이다.
+/// 세션 소실(출처 mirror 워크스페이스 없음)이면 경로 막대 Up과 Refresh 버튼을 비활성 잉크로 그린다. Up 은 Refresh 바로 왼쪽이다.
 #[test]
 fn a_lost_session_draws_the_up_button_disabled() {
     let mut f = open_remote(None);
@@ -391,8 +391,11 @@ fn a_lost_session_draws_the_up_button_disabled() {
         .map(|(_, l)| *l)
         .collect();
     let disabled = crate::theme::theme().state_disabled_fg().to_egui();
-    assert_eq!(changed.len(), 1, "글리프 하나만 바뀐다: {changed:?}");
-    let (up, ink) = changed[0];
+    assert_eq!(changed.len(), 2, "Up과 Refresh: {changed:?}");
+    let (up, ink) = *changed
+        .iter()
+        .min_by(|a, b| a.0.left().total_cmp(&b.0.left()))
+        .unwrap();
     assert_eq!(ink, disabled);
     let right_of_up: Vec<_> = lost
         .iter()
@@ -403,7 +406,7 @@ fn a_lost_session_draws_the_up_button_disabled() {
         1,
         "Up 오른쪽에는 Refresh 하나: {right_of_up:?}"
     );
-    assert_ne!(right_of_up[0].1, disabled, "Refresh 는 활성이다");
+    assert_eq!(right_of_up[0].1, disabled);
 }
 
 /// 세션 소실이면 상위 폴더 이동(Up·Alt+↑가 내는 NavigateUp)이 아무것도 하지 않는다. 세션이 있으면 상위로 간다.
@@ -424,6 +427,15 @@ fn a_lost_session_ignores_navigate_up() {
         ),
         crate::adapters::ui::popup::PopupAction::None
     ));
+    for action in [
+        super::FilePickerAction::NavigateTo(0),
+        super::FilePickerAction::Refresh,
+    ] {
+        let before = format!("{:?}", d.load);
+        let _action =
+            super::apply::apply_action(d, &mut |_| panic!("disabled action"), &read, action);
+        assert_eq!(before, format!("{:?}", d.load));
+    }
     assert_eq!(d.current_dir, "/srv/app", "세션 소실: 그대로");
     d.mirror_ws_id = Some(f.ws);
     assert!(matches!(

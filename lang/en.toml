@@ -1943,7 +1943,7 @@ reason_permission = "You don't have permission to read this directory."
 
 [filepicker.error_conn]
 title = "Connection lost"
-reconnect = "Reconnect"
+reconnect = "Retry"
 session_lost = "The remote session is no longer attached."
 timeout = "The remote host did not respond in time."
 

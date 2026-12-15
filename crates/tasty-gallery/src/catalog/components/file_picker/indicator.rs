@@ -125,7 +125,7 @@ pub(super) fn after_title(ui: &mut egui::Ui, theme: &Theme, v: Variant) {
             ui.label(
                 egui::RichText::new(text)
                     .font(font)
-                    .color(theme.accent_info_raised().to_egui()),
+                    .color(theme.fp_host_badge_fg().to_egui()),
             );
         }
         Indicator::Border => {}

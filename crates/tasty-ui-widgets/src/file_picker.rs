@@ -160,7 +160,7 @@ pub enum FilePickerAction {
     NavigateTo(usize),
     /// 상위 폴더로.
     NavigateUp,
-    /// path bar 의 refresh 버튼 또는 에러 상태의 Retry/Reconnect 버튼.
+    /// path bar 의 refresh 버튼 또는 에러 상태의 Retry 버튼.
     Refresh,
     /// footer primary 버튼 — 열기는 현재 `selected`, 저장은 이름 칸으로 확정.
     Confirm,
@@ -450,6 +450,7 @@ fn draw_body(
             let out = CenterState::error(props.error_conn_title)
                 .sub_line(Some(reason.as_str()))
                 .action(props.error_conn_reconnect, Some(icons::REFRESH))
+                .action_enabled(props.up_enabled)
                 .show(ui, th, Some(body_height));
             if out.action_clicked {
                 *action = FilePickerAction::Refresh;

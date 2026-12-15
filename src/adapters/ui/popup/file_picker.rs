@@ -212,7 +212,7 @@ fn refresh_remote(
     // popup 에서 읽지 않고, mirror workspace 가 사라졌는지로 판별한다.
     if let Some(mirror_ws_id) = data.mirror_ws_id
         && engine.find_workspace_index_for_id(mirror_ws_id).is_none()
-        && !matches!(data.load, FpLoadState::ErrorConn(_))
+        && !matches!(&data.load, FpLoadState::ErrorConn(reason) if reason == t("filepicker.error_conn.session_lost"))
     {
         data.load = FpLoadState::ErrorConn(t("filepicker.error_conn.session_lost").to_string());
     }

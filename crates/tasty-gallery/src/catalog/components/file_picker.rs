@@ -457,7 +457,7 @@ pub fn draw_states(ui: &mut egui::Ui, theme: &Theme) {
                 "error",
                 "danger glyph · title · reason · action below the block",
             ),
-            ("perm vs. conn", "Retry vs. Reconnect (resumes)"),
+            ("perm vs. conn", "Retry · disabled after session loss"),
             (
                 "remote sentences",
                 "every frame draws the app's values: loading filepicker.loading + loading_body_remote · connection lost filepicker.error_conn.title with session_lost or timeout by cause · with or without a host, so no profile name (--ssh, --target-port, a profile saved with an empty name) needs no new key · never 127.0.0.1:<port>",
@@ -977,7 +977,7 @@ fn body(ui: &mut egui::Ui, theme: &Theme, v: Variant, body_h: LogicalPx) {
                 } else {
                     "filepicker.error_conn.session_lost"
                 })))
-                .action(crate::i18n::t("filepicker.error_conn.reconnect"), Some(icons::REFRESH)),
+                .action(crate::i18n::t("filepicker.error_conn.reconnect"), Some(icons::REFRESH)).action_enabled(v.state != FpState::ErrorConn),
         ),
     }
 }

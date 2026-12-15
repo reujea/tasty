@@ -65,9 +65,12 @@ pub(super) fn path_bar(ui: &mut egui::Ui, theme: &Theme, v: Variant) -> Option<H
             .layout(egui::Layout::right_to_left(egui::Align::Center)),
     );
     child.spacing_mut().item_spacing.x = theme.fp_section_gap().value();
-    // 세션 소실(원격 error-conn)에는 Up 을 끈다 — 정본 FilePickerFrame `sessionLost`, 앱 `up_enabled`.
+    // 세션 소실(원격 error-conn)에는 Up과 Refresh를 끈다 — 정본 FilePickerFrame `sessionLost`, 앱 `up_enabled`.
     let session_lost = v.remote && v.state == super::FpState::ErrorConn;
-    for (glyph, enabled) in [(icons::REFRESH, true), (icons::CHEVRON_UP, !session_lost)] {
+    for (glyph, enabled) in [
+        (icons::REFRESH, !session_lost),
+        (icons::CHEVRON_UP, !session_lost),
+    ] {
         IconButton::new()
             .variant(IconButtonVariant::Ghost)
             .size(ControlSize::Sm)
@@ -86,7 +89,7 @@ pub(super) fn path_bar(ui: &mut egui::Ui, theme: &Theme, v: Variant) -> Option<H
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     crumbs_ui.set_clip_rect(crumbs_rect.intersect(ui.clip_rect()));
-    crumbs(&mut crumbs_ui, theme, v.path)
+    crumbs(&mut crumbs_ui, theme, v.path, session_lost)
 }
 
 /// 경로 칸의 가용 폭 — 디자인 measure: 막대 − 좌우 inset − Up − Refresh − 간격 둘(팝업 폭이 아니다).
@@ -242,7 +245,7 @@ fn allocate(ui: &egui::Ui, theme: &Theme, kind: PathKind, available: f32) -> Pla
 }
 
 /// 브레드크럼 — root(mono) → 조상(accent 링크) → 현재 폴더(text-primary, 비클릭).
-fn crumbs(ui: &mut egui::Ui, theme: &Theme, kind: PathKind) -> Option<HiddenCrumbs> {
+fn crumbs(ui: &mut egui::Ui, theme: &Theme, kind: PathKind, lost: bool) -> Option<HiddenCrumbs> {
     let all = items(kind);
     let plan = allocate(ui, theme, kind, ui.available_width());
     ui.spacing_mut().item_spacing.x = STRUCT_GAP_2.value();
@@ -266,19 +269,41 @@ fn crumbs(ui: &mut egui::Ui, theme: &Theme, kind: PathKind) -> Option<HiddenCrum
                     placed.width,
                 );
                 let (rect, _) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
-                ui.painter()
-                    .galley(rect.min, galley, theme.text_primary().to_egui());
+                if lost && placed.role != Role::Current {
+                    ui.painter().galley_with_override_text_color(
+                        rect.min,
+                        galley,
+                        theme.state_disabled_fg().to_egui(),
+                    );
+                } else {
+                    ui.painter()
+                        .galley(rect.min, galley, theme.text_primary().to_egui());
+                }
             }
             CrumbSlot::Hidden(range) => {
                 let font = crumb_font(theme, false);
                 let galley = ui.painter().layout_no_wrap(
                     "…".to_owned(),
                     font,
-                    theme.accent_primary().to_egui(),
+                    if lost {
+                        theme.state_disabled_fg().to_egui()
+                    } else {
+                        theme.accent_primary().to_egui()
+                    },
                 );
                 let (rect, resp) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
-                ui.painter()
-                    .galley(rect.min, galley, theme.accent_primary().to_egui());
+                ui.painter().galley(
+                    rect.min,
+                    galley,
+                    if lost {
+                        theme.state_disabled_fg().to_egui()
+                    } else {
+                        theme.accent_primary().to_egui()
+                    },
+                );
+                if lost {
+                    continue;
+                }
                 resp.on_hover_text(hidden_tooltip(range.len()));
                 hidden = Some(HiddenCrumbs {
                     anchor: rect,

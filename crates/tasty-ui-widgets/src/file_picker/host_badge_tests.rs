@@ -136,7 +136,7 @@ fn the_host_badge_no_host_word_takes_the_ja_label_family_in_a_probe_process() {
 
 /// 배지의 글리프와 글자 잉크는 accent-info-raised 다(디자인 FpHostBadge). 채움·테두리만 accent-info 틴트다.
 #[test]
-fn the_host_badge_paints_its_glyph_and_text_in_the_raised_info_ink() {
+fn the_host_badge_paints_its_glyph_and_text_in_the_host_badge_ink() {
     let th = tasty_themes::theme();
     let ctx = egui::Context::default();
     egui_extras::install_image_loaders(&ctx);
@@ -166,7 +166,7 @@ fn the_host_badge_paints_its_glyph_and_text_in_the_raised_info_ink() {
             }
         }
     }
-    let raised: egui::Color32 = th.accent_info_raised().into();
+    let raised: egui::Color32 = th.fp_host_badge_fg().into();
     assert_eq!(glyphs, vec![raised]);
     assert_eq!(texts, vec![raised]);
 }

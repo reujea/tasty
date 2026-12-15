@@ -73,12 +73,12 @@ src/catalog/components/explorer_sidebar.rs	Files	explorer.sidebar.tree
 src/catalog/components/explorer_sidebar.rs	Go up	explorer.state.read_error_go_up
 src/catalog/components/explorer_sidebar.rs	No favorites yet	explorer.sidebar.favorites_empty
 src/catalog/components/explorer_sidebar.rs	Permission denied	explorer.state.no_permission,filepicker.error_perm.title
-src/catalog/components/explorer_sidebar.rs	Retry	explorer.properties.retry,explorer.state.read_error_retry,filepicker.error_perm.retry,remote.size_sync.retry,remote_attach.retry,transfer.error.retry
+src/catalog/components/explorer_sidebar.rs	Retry	explorer.properties.retry,explorer.state.read_error_retry,filepicker.error_conn.reconnect,filepicker.error_perm.retry,remote.size_sync.retry,remote_attach.retry,transfer.error.retry
 src/catalog/components/explorer_states.rs	Can't read this folder	explorer.state.read_error
 src/catalog/components/explorer_states.rs	Go up	explorer.state.read_error_go_up
 src/catalog/components/explorer_states.rs	Loading…	explorer.state.loading,filepicker.loading,loading.generic,webview.loading
 src/catalog/components/explorer_states.rs	Permission denied	explorer.state.no_permission,filepicker.error_perm.title
-src/catalog/components/explorer_states.rs	Retry	explorer.properties.retry,explorer.state.read_error_retry,filepicker.error_perm.retry,remote.size_sync.retry,remote_attach.retry,transfer.error.retry
+src/catalog/components/explorer_states.rs	Retry	explorer.properties.retry,explorer.state.read_error_retry,filepicker.error_conn.reconnect,filepicker.error_perm.retry,remote.size_sync.retry,remote_attach.retry,transfer.error.retry
 src/catalog/components/explorer_states.rs	This folder is empty	explorer.state.empty
 src/catalog/components/explorer_states.rs	You don't have access to read this folder.	explorer.state.no_permission_sub
 src/catalog/components/explorer_states/popups.rs	Add	button.add,explorer.popup.add_favorite.add,settings.terminal.input_add,settings.terminal.mouse_capture_banner_blacklist_add_button,settings.terminal.mouse_capture_blacklist_add_button
@@ -127,7 +127,7 @@ src/catalog/components/file_handler_picker/frame.rs	yesterday	file_handler.picke
 src/catalog/components/file_handler_picker/frame.rs	you	file_handler.picker.origin_user
 src/catalog/components/file_picker.rs	Open	button.open,explorer.props.open,file_handler.picker.open_button,filepicker.open_button
 src/catalog/components/file_picker.rs	Permission denied	explorer.state.no_permission,filepicker.error_perm.title
-src/catalog/components/file_picker.rs	Retry	explorer.properties.retry,explorer.state.read_error_retry,filepicker.error_perm.retry,remote.size_sync.retry,remote_attach.retry,transfer.error.retry
+src/catalog/components/file_picker.rs	Retry	explorer.properties.retry,explorer.state.read_error_retry,filepicker.error_conn.reconnect,filepicker.error_perm.retry,remote.size_sync.retry,remote_attach.retry,transfer.error.retry
 src/catalog/components/file_picker.rs	disabled	settings.file_handler.common.disabled
 src/catalog/components/file_picker.rs	open	workflow.run_state.open
 src/catalog/components/file_picker.rs	—	port_scanner.external_dash,workflow.detail.none
@@ -146,7 +146,7 @@ src/catalog/components/image_viewer.rs	Cancel	button.cancel,download_run.dialog.
 src/catalog/components/image_viewer.rs	New Image	pane_context_menu.new_image
 src/catalog/components/image_viewer.rs	OK	button.ok
 src/catalog/components/image_viewer.rs	Permission denied	explorer.state.no_permission,filepicker.error_perm.title
-src/catalog/components/image_viewer.rs	Retry	explorer.properties.retry,explorer.state.read_error_retry,filepicker.error_perm.retry,remote.size_sync.retry,remote_attach.retry,transfer.error.retry
+src/catalog/components/image_viewer.rs	Retry	explorer.properties.retry,explorer.state.read_error_retry,filepicker.error_conn.reconnect,filepicker.error_perm.retry,remote.size_sync.retry,remote_attach.retry,transfer.error.retry
 src/catalog/components/image_viewer.rs	Save	button.save,filepicker.save.save_button,remote_tool.save
 src/catalog/components/image_viewer.rs	—	port_scanner.external_dash,workflow.detail.none
 src/catalog/components/info_modal.rs	Notifications	fullscreen.notifications.title,notification_panel.window_title,settings.bars.widget_notifications,settings.notifications.heading,settings.tab.notifications
@@ -261,8 +261,6 @@ src/catalog/components/port_scanner.rs	Copy address	port_scanner.copy_address
 src/catalog/components/port_scanner.rs	Deselect all	port_scanner.state_filter_deselect_all,remote_tool.filter_deselect_all
 src/catalog/components/port_scanner.rs	Favorites	explorer.sidebar.favorites,port_scanner.favorites_heading
 src/catalog/components/port_scanner.rs	Filter by state	port_scanner.state_filter_title
-src/catalog/components/port_scanner.rs	Filter…	port_scanner.search_placeholder
-src/catalog/components/port_scanner.rs	Listening ports	port_scanner.heading
 src/catalog/components/port_scanner.rs	NONE	port_scanner.state_none_label
 src/catalog/components/port_scanner.rs	Port	port_scanner.column_port,remote_tool.field_port
 src/catalog/components/port_scanner.rs	Process	port_scanner.column_process
@@ -314,7 +312,7 @@ src/catalog/components/prim_button.rs	Small	settings.appearance.ui_scale_small
 src/catalog/components/prim_button.rs	default	file_handler.picker.default_tag
 src/catalog/components/prim_button.rs	disabled	settings.file_handler.common.disabled
 src/catalog/components/prim_button.rs	enabled	settings.file_handler.common.enabled
-src/catalog/components/prim_center_state.rs	Retry	explorer.properties.retry,explorer.state.read_error_retry,filepicker.error_perm.retry,remote.size_sync.retry,remote_attach.retry,transfer.error.retry
+src/catalog/components/prim_center_state.rs	Retry	explorer.properties.retry,explorer.state.read_error_retry,filepicker.error_conn.reconnect,filepicker.error_perm.retry,remote.size_sync.retry,remote_attach.retry,transfer.error.retry
 src/catalog/components/prim_chips.rs	99+	badge.overflow
 src/catalog/components/prim_chips.rs	default	file_handler.picker.default_tag
 src/catalog/components/prim_chips.rs	disabled	settings.file_handler.common.disabled
@@ -470,7 +468,7 @@ src/catalog/components/remote_attach/new_row.rs	on remote	remote_attach.new_work
 src/catalog/components/remote_attach/panes.rs	Can't connect	remote_attach.cant_connect
 src/catalog/components/remote_attach/panes.rs	Connecting…	remote.row.popup.connecting,remote_attach.connecting
 src/catalog/components/remote_attach/panes.rs	New workspace	remote_attach.new_workspace
-src/catalog/components/remote_attach/panes.rs	Retry	explorer.properties.retry,explorer.state.read_error_retry,filepicker.error_perm.retry,remote.size_sync.retry,remote_attach.retry,transfer.error.retry
+src/catalog/components/remote_attach/panes.rs	Retry	explorer.properties.retry,explorer.state.read_error_retry,filepicker.error_conn.reconnect,filepicker.error_perm.retry,remote.size_sync.retry,remote_attach.retry,transfer.error.retry
 src/catalog/components/remote_attach/rows.rs	busy	remote_attach.busy
 src/catalog/components/remote_attach/rows.rs	in use	remote_attach.in_use
 src/catalog/components/remote_attach/rows.rs	inactive	remote_attach.inactive,remote_tool.attach_inactive
@@ -623,7 +621,7 @@ src/catalog/components/tools_menu.rs	built-in	file_handler.picker.origin_host,pl
 src/catalog/components/transfer.rs	Cancel	button.cancel,download_run.dialog.cancel,explorer.op.cancel,preset.popup.cancel_button,quit_modal.cancel_button,remote_attach.cancel,remote_tool.cancel,settings.keybindings.key_recorder_cancel,setup.cancel,transfer.progress.cancel
 src/catalog/components/transfer.rs	Dismiss	explorer.result.dismiss,remote.size_sync.dismiss,transfer.error.dismiss
 src/catalog/components/transfer.rs	Receiving file	transfer.progress.title
-src/catalog/components/transfer.rs	Retry	explorer.properties.retry,explorer.state.read_error_retry,filepicker.error_perm.retry,remote.size_sync.retry,remote_attach.retry,transfer.error.retry
+src/catalog/components/transfer.rs	Retry	explorer.properties.retry,explorer.state.read_error_retry,filepicker.error_conn.reconnect,filepicker.error_perm.retry,remote.size_sync.retry,remote_attach.retry,transfer.error.retry
 src/catalog/components/transfer.rs	Transfer failed	transfer.error.title
 src/catalog/components/transfer.rs	close	command_palette.hint_close
 src/catalog/components/transfer.rs	{} / {}	explorer.op.bytes
@@ -789,7 +787,7 @@ src/catalog/theme.rs	Open	button.open,explorer.props.open,file_handler.picker.op
 src/catalog/theme.rs	plugin	file_handler.picker.origin_plugin
 src/catalog/typography.rs	Attach connections	settings.remote_attach.section
 src/catalog/typography.rs	Workspaces	settings.bars.widget_workspaces
-src/catalog/widgets/attach_size_sync.rs	Retry	explorer.properties.retry,explorer.state.read_error_retry,filepicker.error_perm.retry,remote.size_sync.retry,remote_attach.retry,transfer.error.retry
+src/catalog/widgets/attach_size_sync.rs	Retry	explorer.properties.retry,explorer.state.read_error_retry,filepicker.error_conn.reconnect,filepicker.error_perm.retry,remote.size_sync.retry,remote_attach.retry,transfer.error.retry
 src/catalog/widgets/banner.rs	Add	button.add,explorer.popup.add_favorite.add,settings.terminal.input_add,settings.terminal.mouse_capture_banner_blacklist_add_button,settings.terminal.mouse_capture_blacklist_add_button
 src/catalog/widgets/banner.rs	Shift	settings.general.shift_display_style_shift
 src/catalog/widgets/banner.rs	default	file_handler.picker.default_tag

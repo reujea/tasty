@@ -1893,7 +1893,7 @@ reason_permission = "このディレクトリを読み取る権限がありま�
 
 [filepicker.error_conn]
 title = "接続が切断されました"
-reconnect = "再接続"
+reconnect = "再試行"
 session_lost = "リモートセッションは既に切断されています。"
 timeout = "リモートホストが時間内に応答しませんでした。"
 

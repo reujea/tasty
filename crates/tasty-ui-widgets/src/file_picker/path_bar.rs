@@ -31,6 +31,7 @@ pub(super) fn path_bar(
     if IconButton::new()
         .variant(IconButtonVariant::Ghost)
         .size(ControlSize::Sm)
+        .enabled(props.up_enabled)
         .show(&mut buttons, th, &|ui, rect, c| {
             icons::REFRESH.image(rect.height(), c).paint_at(ui, rect)
         })
@@ -207,6 +208,14 @@ fn draw_crumbs(
     let plan = plan(&measure, previous);
     ui.memory_mut(|m| m.data.insert_temp(memory_id, plan.step));
 
+    if !props.up_enabled {
+        let id = ui.make_persistent_id("file_picker_hidden_crumbs");
+        ui.memory_mut(|m| {
+            if m.is_popup_open(id) {
+                m.close_popup()
+            }
+        });
+    }
     let mut hidden_menu = None;
     for (slot_idx, placed) in plan.placed.iter().enumerate() {
         if slot_idx > 0 {
@@ -227,15 +236,23 @@ fn draw_crumbs(
                     is_current,
                     placed.width,
                 );
-                let sense = if is_current {
+                let sense = if is_current || !props.up_enabled {
                     egui::Sense::hover()
                 } else {
                     egui::Sense::click()
                 };
                 let (rect, resp) = ui.allocate_exact_size(galley.size(), sense);
-                ui.painter()
-                    .galley(rect.min, galley, crumb_color(th, is_current));
-                if !is_current {
+                if !props.up_enabled && !is_current {
+                    ui.painter().galley_with_override_text_color(
+                        rect.min,
+                        galley,
+                        th.state_disabled_fg().to_egui(),
+                    );
+                } else {
+                    ui.painter()
+                        .galley(rect.min, galley, crumb_color(th, is_current));
+                }
+                if !is_current && props.up_enabled {
                     if resp.hovered() {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
@@ -245,7 +262,17 @@ fn draw_crumbs(
                 }
             }
             CrumbSlot::Hidden(range) => {
-                hidden_menu = Some(hidden_crumbs(ui, props, range.clone(), action));
+                if props.up_enabled {
+                    hidden_menu = Some(hidden_crumbs(ui, props, range.clone(), action));
+                } else {
+                    let galley = crumb_galley(ui, th, "…", false, false, placed.width);
+                    let (rect, _) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
+                    ui.painter().galley_with_override_text_color(
+                        rect.min,
+                        galley,
+                        th.state_disabled_fg().to_egui(),
+                    );
+                }
             }
         }
     }

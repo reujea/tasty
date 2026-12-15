@@ -58,7 +58,9 @@ fn the_glyph_indicator_host_text_is_the_host_badge_font_size() {
         .iter()
         .filter_map(|c| match &c.shape {
             egui::epaint::Shape::Text(t) if t.galley.text() == HOST => {
-                Some(t.galley.job.sections[0].format.font_id.size)
+                let format = &t.galley.job.sections[0].format;
+                assert_eq!(format.color, theme.fp_host_badge_fg().to_egui());
+                Some(format.font_id.size)
             }
             _ => None,
         })

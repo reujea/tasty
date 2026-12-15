@@ -71,6 +71,13 @@ pub(super) fn apply_action(
             });
             PopupAction::None
         }
+        FilePickerAction::NavigateTo(_)
+        | FilePickerAction::NavigateUp
+        | FilePickerAction::Refresh
+            if !up_enabled(d, engine) =>
+        {
+            PopupAction::None
+        }
         FilePickerAction::NavigateTo(idx) => {
             let is_remote = d.mirror_ws_id.is_some();
             let targets = path_ancestors(is_remote, &d.current_dir);
@@ -79,7 +86,7 @@ pub(super) fn apply_action(
             }
             PopupAction::None
         }
-        FilePickerAction::NavigateUp if !up_enabled(d, engine) => PopupAction::None,
+
         FilePickerAction::NavigateUp => {
             let is_remote = d.mirror_ws_id.is_some();
             let targets = path_ancestors(is_remote, &d.current_dir);
