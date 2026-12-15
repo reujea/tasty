@@ -113,21 +113,6 @@ pub fn html_address_height(theme: &Theme, kind: HtmlAddressKind, error: bool) ->
     }
 }
 
-/// Shared inset arithmetic; banner heights are measured by their views in size→script order.
-pub fn html_address_content_inset(
-    theme: &Theme,
-    band: LogicalPx,
-    banners: &[LogicalPx],
-) -> LogicalPx {
-    if banners.is_empty() {
-        band
-    } else {
-        banners.iter().fold(band + theme.banner_margin(), |h, b| {
-            h + *b + theme.banner_inset_gap()
-        })
-    }
-}
-
 fn nav(
     ui: &mut egui::Ui,
     theme: &Theme,

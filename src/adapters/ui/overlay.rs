@@ -64,6 +64,22 @@ pub(crate) fn draw_overlays(
         reduced_motion,
         &more_menu_open_for,
     );
+    for action in banner_result.web_actions.script {
+        state.dispatch_intent(
+            crate::intent::Intent::Frame(crate::app::frame_effect::DrawEffect::Html(action).into())
+                .from_user_menu("html-script-banner"),
+        );
+    }
+
+    for action in banner_result.web_actions.receive {
+        state.dispatch_intent(
+            crate::intent::Intent::Frame(
+                crate::app::frame_effect::DrawEffect::HtmlReceive(action).into(),
+            )
+            .from_user_menu("html-receive-banner"),
+        );
+    }
+
     state.banner_hovered = banner_result.hovered;
     state.banner_layer = Some(banner_result.layer);
     if let Some((scope, trigger_rect)) = banner_result.more_clicked {

@@ -1,19 +1,19 @@
 //! Received-design size decisions and page state; all transport effects remain App-owned.
 use crate::runtime::html_receive::{ReceiveAction, ReceiveActionKind, ReceiveSnapshot};
 use tasty_type_appearance::theme::Theme;
-use tasty_type_geometry::length::LogicalPx;
+
 use tasty_ui_widgets::{
     HtmlReceiveKind, HtmlReceiveView, HtmlSizeAction, HtmlSizeBannerView, HtmlSizeDetail,
-    html_receive_state, html_size_banner, inset_banner_zone,
+    html_receive_state, html_size_banner,
 };
 
 pub(crate) fn size_banner(
     ui: &mut egui::Ui,
     theme: &Theme,
     snapshot: &ReceiveSnapshot,
-    panel: egui::Rect,
+    narrow: bool,
     actions: &mut Vec<ReceiveAction>,
-) -> Option<LogicalPx> {
+) -> Option<egui::Rect> {
     let size = snapshot.size_notice;
     if size.is_none() && !snapshot.paused {
         return None;
@@ -50,11 +50,9 @@ pub(crate) fn size_banner(
         } else {
             "html_remote.continue"
         }),
-        narrow: LogicalPx(panel.width()) < theme.banner_narrow_below(),
+        narrow,
     };
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inset_banner_zone(panel, theme)));
-    child.set_clip_rect(ui.clip_rect().intersect(panel));
-    let result = html_size_banner(&mut child, theme, &view);
+    let result = html_size_banner(ui, theme, &view);
     let kind = match (result.action, size.is_some()) {
         (HtmlSizeAction::Allow, true) => Some(ReceiveActionKind::Allow),
         (HtmlSizeAction::Allow, false) => Some(ReceiveActionKind::Continue),
@@ -65,7 +63,7 @@ pub(crate) fn size_banner(
     if let Some(action) = kind.and_then(|kind| snapshot.action(kind)) {
         actions.push(action);
     }
-    Some(LogicalPx(result.rect.height()))
+    Some(result.rect)
 }
 pub(crate) fn page(ui: &mut egui::Ui, theme: &Theme, snapshot: &ReceiveSnapshot, rect: egui::Rect) {
     if snapshot.ready && (!snapshot.receiving || !snapshot.connected) {

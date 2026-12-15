@@ -312,12 +312,13 @@ impl HtmlScriptState {
         self.remote.reshown = true;
     }
 
-    /// 스크립트 안내가 원격 안내와 함께 보이며 원격 스크립트도 막혀 있어 `body_remote` 본문을 써야 하는지.
+    /// 원격 안내를 닫은 뒤에도 원격 스크립트가 막혀 있어 `body_remote` 본문을 써야 하는지.
     /// `http(s)` 페이지는 두 안내가 함께 보이지 않아 쓰지 않는다.
     pub fn script_banner_needs_remote_body(&self) -> bool {
         !self.current_is_web_page()
             && self.display_scan().is_some_and(|s| s.remote_scripts)
-            && self.remote_banner_phase() != BannerPhase::Hidden
+            && self.remote_supported()
+            && !self.remote_effectively_allowed()
     }
 }
 

@@ -37,7 +37,7 @@ HTML / 웹 콘텐츠를 보는 **`html` surface 종류**를 제공한다. `rende
   - 파일 열기와 정규 파일 확인은 host(`src/host_api/webview/script_gate.rs`)가 한다. `tasty_html_script::scan`은 받은 바이트로 감지와 지문만 계산하며 파일 시스템에 접근하지 않는다.
   - Linux html surface는 WebKit page cache를 끈다. 뒤로·앞으로 가기도 캐시 복원이 아니라 파일을 다시 읽는 새 로드가 되어 같은 게이트를 거친다.
   - 배너 발화 판정은 `tasty_html_script::banner`에 있다. 사용자가 그 문서를 봤을 때만 배너 단계가 `blocked`가 되고, 에이전트가 연 문서·세션 복원·보이지 않는 탭의 문서는 `pending_view`만 기록한다. 판정은 포커스와 활성 탭을 바꾸지 않는다.
-  - 배너 그리기: `src/adapters/ui/surface/html_script_banner.rs`가 webview chrome 위에 inset 배너를 그린다([배너 시스템 §inset 배치](../../design/systems/banner.md#inset-배치)). 그린 카드 아래 `banner_inset_gap`까지의 높이를 MainViewState에 남기면 같은 프레임의 WebView 동기화가 그만큼 WebView를 내리고 줄인다. surface 폭이 `banner_narrow_below` 미만이면 narrow 배치(액션이 다음 줄)로 그린다. surface가 새 문서를 로드하는 동안(로드 시작부터 main frame commit 전까지) 단계는 `loading`이고 허용 버튼은 비활성이며 hover하면 위쪽 툴팁으로 이유를 보인다. 이 동안 모델도 허용을 받지 않는다(`AllowError::Loading`). commit 뒤 새 문서에 스크립트가 있으면 `blocked`로 돌아오고 없으면 배너가 사라진다. 허용을 누르면 재로드 중 배너가 액션 자리에 스피너를 보이고, 새 문서가 commit되어 단계가 `hidden`이 되면 `banner_fade` 동안 흐려지며 사라진다. 닫기(×)와 문서 교체는 즉시 사라진다. 배너는 키보드 포커스를 가져가지 않는다.
+  - 배너 그리기에는 [공용 관리자](../../design/systems/banner.md#webview-위의-html-안내)를 쓴다. 폭이 `banner_narrow_below` 미만이면 버튼이 다음 줄에 놓인다. main frame commit 전에는 허용 버튼이 비활성이고 본문 아래에 스피너와 설명이 나온다. 모델도 이때 허용을 거절한다(`AllowError::Loading`). commit 후 스크립트가 있으면 `blocked`로 돌아온다. 허용을 누르면 재로드 중 스피너를 표시하고 단계가 `hidden`이 되면 카드를 지운다. 키보드 포커스는 유지한다.
   - 로드 실패: backend가 main frame 로드 실패를 알리면(WebKitGTK `load-failed`·web process 종료, WKWebView `didFail`·`didFailProvisional`·web content process 종료, WebView2 `NavigationCompleted` 실패·렌더러/브라우저 프로세스 종료) `HtmlScriptState::on_load_failed`가 실패 표지를 세운다. 표지가 있는 동안 배너 단계는 `hidden`이고 탭 표지는 없다. 재로드 중 배너도 페이드 없이 바로 내린다. 둘 다 이전 문서를 가리키고 허용할 문서가 없기 때문이다. 다음 main frame commit이 표지를 지우고 배너·표지를 새 문서로 다시 정한다. commit 전의 재로드 시작만으로는 지우지 않는다.
     - chrome의 Failed와 이 실패 표지는 같은 로드의 실패에만 선다. 앞 로드의 실패로 판정한 신호는 둘 다 바꾸지 않는다. 앞 로드의 늦은 성공도 새 로드의 Loading을 Done으로 바꾸지 않는다(로드 세대 판정, [OS별 적용](#os별-적용)). web process 종료는 세대와 관계없이 둘 다 세운다. 화면 문서를 잃었기 때문이다. Linux는 요청과 WebKitGTK 신호 순서로 로드 세대를 구분한다.
   - 탭 표지: `HtmlScriptState::marker`가 표지를 정한다. 차단된 배너를 닫았으면 lock(`Blocked`), 현재 문서를 허용했으면 scriptFile(`Allowed`)이고 sandbox가 꺼져 있으면 없다. 탭 바는 이동 글리프 왼쪽에 `html_script_marker_hit` 칸과 `tab_status_gap`을 잡아 표지를 그린다. 탭에 html surface가 여럿이면 `Blocked`를 먼저 보인다. lock 클릭은 배너만 다시 보이며 탭 전환·포커스 변경은 하지 않는다. scriptFile은 툴팁만 있다. 표지 툴팁은 [탭 스트립 툴팁 규칙](../../design/systems/banner.md#탭-스트립-툴팁)을 따라 탭 위쪽에 뜨므로 html 탭이 활성이어도 WebView에 가려지지 않는다.
@@ -95,7 +95,7 @@ html surface 위쪽에 host가 주소 띠를 그린다. 주소 띠는 leaf 맨 �
 - **오류 행** — 거절하면 입력란 테두리가 `input-border-invalid`가 되고 띠 아래에 24px 오류 행이 생긴다. 편집 중인 입력과 이전 문서·주소는 그대로다. 다음 키 입력, Esc, 성공한 열기에서 지운다. 타이머로 지우지 않는다.
 - **열기** — 확정한 주소만 `WebViewUserNav::Open`으로 사용자 탐색 큐에 넣는다. 사용자 출처 로드이므로 스크립트가 있는 문서는 commit 뒤 배너가 바로 뜬다. `allow_remote_content` 설정과 문서 단위 원격 허용은 연 주소의 top-level 요청을 막지 않고, 새 문서의 하위 원격 요청에만 적용된다([top-level 탐색](#top-level-탐색)). 연 뒤에는 편집을 끝내 띠가 시도 주소와 commit 주소를 보인다.
 - **빈 탭** — 호스트 주소가 없는 html surface(`tasty new tab --type html`)는 처음에 native WebView가 없다. 띠로 주소를 열어 사용자 탐색 큐에 들어오면 그 redraw에서 WebView를 만들고 같은 큐로 첫 로드를 한다. 그 뒤로 WebView를 유지한다. 빈 상태 chrome은 html 글리프, "No page loaded", 그리고 "Type a path or URL in the address bar · <단축키>" 힌트를 보인다. 힌트의 단축키는 주소창 포커스 바인딩의 첫 값이며 바인딩이 없으면 힌트를 그리지 않는다.
-- **배치** — 쌓는 순서는 탭 스트립 → 띠(+오류 행) → 크기 안내(mirror) → 원격 콘텐츠 안내 → 스크립트 배너 → 페이지다. 안내는 합치지 않고 따로 카드로 쌓는다. 카드마다 위에 `banner_margin`, 아래에 `banner_inset_gap`을 두며 다음 카드는 앞 카드의 간격 끝에서 `banner_inset_gap`만큼 올라가 시작하므로 카드 사이 간격도 8이다(`html_script_banner::draw_stack`). egui 패스가 띠와 배너의 높이 합을 `MainViewState::html_content_insets`에 남기고, WebView 동기화(`MainView::html_content_top`)가 같은 프레임에 물리 px로 바꿔 페이지를 그만큼 내린다. 배너가 사라지면 페이지는 띠 바로 아래로 돌아온다. 빈 상태·로딩·실패 chrome도 띠 아래에 그린다.
+- **배치** — 탭 스트립 아래에 주소 띠와 오류 행이 있고 그 아래 페이지가 시작한다. `MainViewState::html_content_insets`에는 주소 띠와 오류 행의 높이만 기록한다. 크기·원격·스크립트 안내는 페이지 위에 한 장씩 뜬다. 크기 안내는 `inset_notices`, 원격·스크립트 안내는 `script_gate`로 결정한다. 주소 띠가 없어도 동작한다.
 - **포커스와 키** — 입력란을 누르거나 주소창 포커스 단축키를 누르면 egui 입력란이 키보드 포커스를 받는다. 띠가 포커스를 가진 동안에는 키가 띠에서 시작한다([입력 계층의 키 입력 경로](../../architecture/input-layer.md#키-입력-경로)). 입력란이 쓰는 키는 입력란이 받고 터미널로 가지 않는다. 명령 키는 같은 키의 Tasty 단축키가 있으면 단축키가 동작한다(정본 `key_route::start_takes`·`text_or_up`). IME와 키 경로를 지나지 않는 키는 host 팝업·복원 안내 입력과 같은 키보드 게이트(`MainViewState::keyboard_overlay_open`)로 egui에 간다. 포커스를 가진 띠가 그 프레임에 그려지지 않으면(탭·workspace 전환) 포커스를 놓아 게이트를 닫는다. 띠가 포커스를 새로 얻으면 WebView 동기화가 그 surface의 native 페이지에서 OS 키보드 포커스를 회수한다. Linux X는 포커스 창의 자손 위에 포인터가 있으면 키를 그 자손에 보내므로, 띠가 포커스를 가진 동안 그 페이지 창 전체를 입력 shape에서 뺀다. 그래서 포인터가 페이지 위에 있어도 키가 페이지로 가지 않는다. 이 동안 페이지는 포인터도 받지 않으며, 페이지 자리를 누르면 그 누름으로 띠의 편집이 끝나고 shape가 돌아온다(XFixes가 없으면 shape를 바꾸지 못한다). macOS·Windows는 키를 키보드 포커스 창에만 보내므로 shape를 바꾸지 않는다. 띠가 포커스를 가진 동안 페이지가 포커스를 새로 얻으면 띠의 편집을 끝낸다. 회수 요청이 늦게 반영되는 동안 남은 페이지 포커스는 새로 얻은 것으로 보지 않는다. OS 포커스 조회는 띠가 포커스를 가진 동안에만 한다. 띠의 포커스는 주소 입력과 사용 가능한 탐색 버튼(뒤로·앞으로·새로고침. 비활성 버튼, 숨은 앞으로, 로딩 중 Spinner는 제외)을 모두 포함한다. 그 안에서 `Tab`·`Shift+Tab`은 버튼과 주소 입력 사이를 순서대로 돈다. Ctrl·Alt·Cmd를 함께 누른 `Tab`은 돌지 않는다. 띠의 위젯은 `Tab`과 방향키를 focus lock filter로 잡아 egui 기본 순회가 띠 밖 host 위젯으로 포커스를 옮기지 않게 하고, 다음 대상은 띠가 고른다. 포커스를 받은 버튼은 `Enter`·`Space`로 눌리고 공용 IconButton의 컨트롤 포커스 링을 그린다(모양의 정본은 디자인 소스 vendor/README.md "States via overlays"). 주소 입력에서 Tab으로 떠나면 다른 곳으로 포커스를 옮길 때처럼 거절되지 않은 초안은 지금 주소로 돌아가고 편집 표시가 꺼진다. 주소 입력으로 돌아오면 주소 전체를 고른다. 미러의 읽기 전용 주소는 고르지 않고 편집 상태도 되지 않는다. `Esc`와 페이지의 포커스 획득은 버튼 포커스도 놓는다. 포커스를 가진 버튼이 그 동작으로 사라지거나 비활성이 되면(새로고침이 Spinner로 바뀌거나 뒤로가 히스토리 처음에 닿을 때) 포커스가 풀리고 게이트가 닫힌다.
 - **주소창 포커스 단축키** — 설정 키 `explorer_focus_address`(라벨 "주소창으로 이동", 기본 `Alt+L`, macOS `⌘L`, 단축키 설정의 Surface 탭)를 탐색기와 함께 쓴다. 포커스된 surface가 주소 띠를 가진 kind(`address_band` 선언, 번들 html)면 그 surface의 띠에 포커스를 주고 주소 전체를 고른다. 다른 surface의 띠는 바꾸지 않는다. 주소 띠가 있는 html 페이지(mirror 제외)가 키보드 포커스를 가진 상태에서도 host가 이 키를 가져간다([WebView 단축키](../../design/systems/webview.md)). markdown 페이지는 주소 입력이 host 띠가 아니라 문서 DOM 안에 있으므로 가져가지 않고 페이지로 보내며, 페이지가 같은 바인딩으로 자기 주소 입력을 고른다([markdown 주소 띠](../markdown/index.md)). 띠가 이미 포커스를 가진 동안 이 키를 다시 누르면 주소 전체를 다시 고른다. 키를 바꾸면 새 키만 가져가고 이전 키는 페이지로 간다. 뒤로·앞으로에는 새 단축키를 두지 않는다. 페이지가 처리하는 `Alt+←`·`Alt+→`와 겹치지 않게 하기 위해서다.
 - **주소 입력의 편집 키** — 띠가 포커스를 가진 동안 단축키 설정의 `copy`·`cut`·`paste`·`select_all`·`page_undo`·`page_redo` 바인딩은 주소 입력에만 적용한다. 바인딩한 키는 그 키의 egui 기본 효과(글자 입력, 기본 복사·잘라내기·붙여넣기, 삭제·이동) 대신 바인딩한 편집 하나만 한 번 실행한다. 예를 들어 `paste`에 `Ctrl+X`를 주면 잘라내지 않고 붙여넣기만 한다. 복사·잘라내기·붙여넣기는 [편집 키 판정](../../design/policies/key-mapping.md#편집-키-판정)을 egui-winit보다 먼저 거친다. 실행할 수 없으면(선택 없는 복사·잘라내기, 빈 클립보드 붙여넣기) Tasty가 소비하지 않고 원래 키 효과를 낸다. 예를 들어 빈 클립보드에서 `Alt+V`는 `v`를 입력한다. 어느 편집에도 바인딩하지 않은 egui 기본 편집 키(Ctrl/⌘+C·X·V·A 등)는 그대로 동작하므로 바인딩을 지워도 남는다. 실행 취소·다시 실행 바인딩은 egui 입력의 실행 취소·다시 실행 하나로 바뀐다. 단어 이동·삭제, Shift 확장 선택은 egui 입력의 기본 키다. 페이지 본문·터미널·Explorer로 키가 새지 않는다. 읽기 전용 mirror 주소도 눌러 포커스를 준 뒤 전체 선택·복사로 말줄임 라벨이 아닌 원문 전체를 복사하며, 붙여넣기·Enter는 값을 바꾸거나 이동하지 않는다. mirror 주소에서 `cut` 바인딩은 주소를 지우지 못하므로 Tasty가 잘라내지도 복사하지도 않고 원래 키를 넘긴다. 넘긴 키가 egui 기본 잘라내기 키(Ctrl/⌘+X)면 egui가 선택을 복사한다. 페이지 본문의 편집 키는 [WebView 편집 액션](../../design/systems/webview.md#편집-액션)을 따른다.
@@ -119,7 +119,7 @@ html surface 위쪽에 host가 주소 띠를 그린다. 주소 띠는 leaf 맨 �
 - 요소의 `on*` 이벤트 핸들러 속성.
 - `javascript:` 스킴 URL. `href`, `src`, `action`, `formaction` 속성의 값을 검사한다.
 
-스크립트 배너는 지금 실행될 수 있는 스크립트가 있을 때만 뜬다. 감지 결과가 `http(s)` `src` 스크립트뿐(`ScriptsRemoteOnly`)이면 그 view에서 원격이 열려 있을 때만 배너를 띄운다. 막혀 있으면 허용해도 실행되지 않기 때문이다. 로컬 문서는 전역 설정이나 이 문서의 원격 허용이 있을 때, entry mirror는 늘 막으므로 띄우지 않고, HTTP view는 같은 origin 스크립트를 endpoint가 허용하므로 원래대로 띄운다. 감지 결과(`ScriptDetection`)는 `<base href>`를 보지 않는다. 원격 base 아래의 상대 `src` 스크립트는 로컬 스크립트로 세므로 배너가 뜨지만, 원격을 막는 동안에는 허용해도 그 스크립트는 받지 못한다. base를 반영한 원격 스크립트 여부는 따로 둔다([원격 콘텐츠 차단](#원격-콘텐츠-차단)). 원격 스크립트가 있고 원격 안내도 보이면 스크립트 배너 본문을 원격 안내 문구(`bodyRemote`)로 바꾼다. 로컬 view에 연 top-level `http(s)` 페이지는 파일을 읽지 않아 스크립트 유무를 모르므로 원격이 열려 있으면 배너를 띄운다([`http(s)` 페이지의 허용](#https-페이지의-허용)).
+스크립트 배너는 지금 실행될 수 있는 스크립트가 있을 때만 뜬다. 감지 결과가 `http(s)` `src` 스크립트뿐(`ScriptsRemoteOnly`)이면 그 view에서 원격이 열려 있을 때만 배너를 띄운다. 막혀 있으면 허용해도 실행되지 않기 때문이다. 로컬 문서는 전역 설정이나 이 문서의 원격 허용이 있을 때, entry mirror는 늘 막으므로 띄우지 않고, HTTP view는 같은 origin 스크립트를 endpoint가 허용하므로 원래대로 띄운다. 감지 결과(`ScriptDetection`)는 `<base href>`를 보지 않는다. 원격 base 아래의 상대 `src` 스크립트는 로컬 스크립트로 세므로 배너가 뜨지만, 원격을 막는 동안에는 허용해도 그 스크립트는 받지 못한다. base를 반영한 원격 스크립트 여부는 따로 둔다([원격 콘텐츠 차단](#원격-콘텐츠-차단)). 원격 스크립트가 막혀 있으면 스크립트 배너 본문을 원격 안내 문구(`bodyRemote`)로 바꾼다. 로컬 view에 연 top-level `http(s)` 페이지는 파일을 읽지 않아 스크립트 유무를 모르므로 원격이 열려 있으면 배너를 띄운다([`http(s)` 페이지의 허용](#https-페이지의-허용)).
 
 ### 스캔
 
@@ -395,13 +395,13 @@ backend는 실효값 `전역 설정 || 문서 단위 허용` 하나를 한 곳�
 
 안내 판정은 스크립트 배너와 같은 열람 규칙([사용자가 봤다는 판정](#사용자가-봤다는-판정))을 따른다. 정적 원격 참조가 있고 원격이 막혀 있으며 닫지 않은 문서에서 안내가 필요하다. 정적 참조 없이 OS가 차단을 알린 문서는 안내 대신 표지를 남기고, 표지를 누르면 안내를 보인다(허용하지 않는다). 허용한 문서는 `allowed` 표지가 된다. 전역 설정이 켜져 있으면 안내와 표지가 없다. 상태는 `surface.script_gate`의 `remote` 객체로 조회한다.
 
-- **안내 카드** — 공용 view `tasty_ui_widgets::html_remote_banner`다. 스크립트 배너와 같은 inset 셸·단계(`blocked`·`loading`·`reloading`)·좁은 배치·닫기 규칙을 쓰고 글리프만 globeOff(`html-remote-banner-glyph`, accent-info)다. 제목 "Remote content in this document is blocked", 본문은 막는 종류(스타일시트·이미지·글꼴·프레임·스크립트)와 허용 범위(이 문서만)를 말하고, 액션은 [Allow remote content]다. 제목은 정적 참조와 OS 관측을 구분하지 않는다. 문구 키는 `banner.html_script.*` 옆의 `banner.html_remote.*`다. mirror 원격 수신 문구 `[html_remote]`와 헷갈리지 않게 하려는 이름이며, 디자인 leaf `allow`·`allow_loading`은 앱 `action`·`action_loading`에 대응한다.
-- **위치** — 주소 띠 아래, mirror 크기 안내 뒤, 스크립트 배너 앞이다([주소 표시줄](#주소-표시줄)의 배치). 원격 스크립트가 있는 문서에서 두 안내가 함께 보이면 스크립트 배너 본문은 `banner.html_script.body_remote` 문구다.
-- **동작** — 허용·닫기·다시 보이기는 스크립트 배너와 같은 문서 묶음 요청(`HtmlActionKind::RemoteAllow`·`RemoteDismiss`·`RemoteReshow`)으로 다음 프레임에 적용한다. 요청을 만든 문서가 바뀌었으면 버린다. 허용은 사용자 출처 요청만 받는다. 허용을 누르면 재로드 중 카드가 스피너를 보이고, 새 문서가 commit되면 `banner_fade` 동안 흐려지며 사라진다. 원격 허용과 스크립트 허용은 서로 바꾸지 않는다. 배너는 키보드 포커스를 가져가지 않는다.
-- **페이드 분리** — 원격·스크립트 카드는 페이드 메모를 따로 둔다. 한 카드가 사라지는 동안 다른 카드의 위치는 사라지는 카드의 높이가 빠진 뒤 한 번 바뀐다.
+- **안내 카드** — 공용 view `tasty_ui_widgets::html_remote_banner`다. 스크립트 배너와 같은 공용 셸·단계(`blocked`·`loading`·`reloading`)·좁은 배치·닫기 규칙을 쓰고 글리프만 globeOff(`html-remote-banner-glyph`, accent-info)다. 제목 "Remote content in this document is blocked", 본문은 막는 종류(스타일시트·이미지·글꼴·프레임·스크립트)와 허용 범위(이 문서만)를 말하고, 액션은 [Allow remote content]다. 제목은 정적 참조와 OS 관측을 구분하지 않는다. 문구 키는 `banner.html_script.*` 옆의 `banner.html_remote.*`다. mirror 원격 수신 문구 `[html_remote]`와 헷갈리지 않게 하려는 이름이며, 디자인 leaf `allow`·`allow_loading`은 앱 `action`·`action_loading`에 대응한다.
+- **위치** — 같은 순간에 생긴 안내는 크기, 원격 콘텐츠, 스크립트 순서로 하나씩 표시한다. 원격 스크립트가 막힌 로컬 문서에는 원격 안내를 닫은 뒤에도 `banner.html_script.body_remote`를 쓴다.
+- **동작** — 허용·닫기·다시 보이기는 스크립트 배너와 같은 문서 묶음 요청(`HtmlActionKind::RemoteAllow`·`RemoteDismiss`·`RemoteReshow`)으로 다음 프레임에 적용한다. 요청을 만든 문서가 바뀌었으면 버린다. 허용은 사용자 출처 요청만 받는다. 허용을 누르면 재로드 중 카드가 스피너를 보이고, 새 문서가 commit되면 바로 사라진다. 원격 허용과 스크립트 허용은 서로 바꾸지 않는다. 배너는 키보드 포커스를 가져가지 않는다.
+- **대기 표시** — 대기 중인 원격 안내는 주소 칸 지구본, 스크립트 안내는 탭 자물쇠로 표시한다. 표지를 눌러도 큐 순서는 유지한다.
 - **`http(s)` 페이지** — 로컬 view에 연 `http(s)` 페이지([`http(s)` 페이지의 허용](#https-페이지의-허용))는 정적 참조·OS 관측과 관계없이 안내가 필요한 문서다. 페이지는 스캔이 없고 OS 관측은 Windows만 알리므로, 관측에 걸면 Linux·macOS에서 안내가 뜨지 않는다. 표지 규칙도 OS와 관계없이 같다(닫으면 `blocked`, 허용하면 `allowed`). 열람 규칙·닫기·다시 보이기는 로컬 문서와 같고, 안내는 commit 뒤 `blocked`로 처음 뜬다. 허용하지 않은 페이지를 새로고침하는 동안에는 이미 떠 있던 안내가 `loading`으로 남는다. 허용한 페이지를 새로고침하는 동안에는 화면 문서와 허용 기록이 commit까지 그대로라 안내가 없고 두 표지가 `allowed`로 남는다. 그 새로고침이 commit되면 두 허용이 함께 풀리고 원격 안내가 `blocked`로 다시 뜬다.
   - 스크립트 배너는 원격 허용 뒤 두 번째 선택이다. sandbox 켬, 이 페이지에 스크립트 허용 없음, 원격이 열려 있음(문서 원격 허용 또는 전역 원격 허용), 닫지 않음일 때 뜬다. 원격이 막힌 동안에는 원격 안내만 보이고, 원격 안내를 닫기만 하면 스크립트 배너는 나오지 않는다. 그래서 페이지에서는 두 안내가 함께 보이지 않고 `body_remote`를 쓰지 않는다. sandbox가 꺼져 있으면 스크립트 배너와 표지가 없다.
-  - 모양·토큰·쌓임 순서는 로컬 문서 안내와 같고 문구만 다르다. 원격 안내는 `banner.html_remote.title_web`·`body_web`(전역 sandbox가 꺼져 있으면 네트워크 스크립트를 목록에 넣고 스크립트 허용 문장을 뺀 `body_web_sandbox_off`), 스크립트 배너는 `banner.html_script.title_web`·`body_web`·`action_web`을 쓴다. 두 표지의 allowed 툴팁은 `marker_allowed_web`이고 blocked 툴팁은 공유 `marker_blocked`다. 그 밖의 키(`action`·`reloading`·`action_loading`)는 로컬 문서와 공유한다. 판정은 모델 한 곳(`current_is_web_page`, 배너 스냅샷의 `web`·`sandbox`)에서 읽는다. 스냅샷은 매 프레임 만들므로 안내가 떠 있는 동안 sandbox 설정이 바뀌면 다음 프레임의 본문이 바뀐다.
+  - 모양·토큰·대기 순서는 로컬 문서 안내와 같고 문구만 다르다. 원격 안내는 `banner.html_remote.title_web`·`body_web`(전역 sandbox가 꺼져 있으면 네트워크 스크립트를 목록에 넣고 스크립트 허용 문장을 뺀 `body_web_sandbox_off`), 스크립트 배너는 `banner.html_script.title_web`·`body_web`·`action_web`을 쓴다. 두 표지의 allowed 툴팁은 `marker_allowed_web`이고 blocked 툴팁은 공유 `marker_blocked`다. 그 밖의 키(`action`·`reloading`·`action_loading`)는 로컬 문서와 공유한다. 판정은 모델 한 곳(`current_is_web_page`, 배너 스냅샷의 `web`·`sandbox`)에서 읽는다. 스냅샷은 매 프레임 만들므로 안내가 떠 있는 동안 sandbox 설정이 바뀌면 다음 프레임의 본문이 바뀐다.
 
 ## 인터페이스
 
@@ -425,7 +425,7 @@ backend는 실효값 `전역 설정 || 문서 단위 허용` 하나를 한 곳�
 - Given html 플러그인 활성 When 탐색기에서 `.svg` 파일을 더블클릭 Then 핸들러 선택 창 없이 html surface 새 탭이 열려 SVG 를 렌더한다.
 - Given sandbox scripts가 켜져 있고 에이전트가 스크립트가 있는 `file://` 문서를 html 탭으로 열었다 When `tasty surface script-gate --surface <id>` Then `document.detection`은 `scripts`, `javascript`는 `false`, `banner.phase`는 `hidden`, `banner.pending_view`는 `true`이고 조회 전후 상태가 같다.
 - Given 같은 문서 When 사용자가 그 surface를 선택한다 Then 다음 조회의 `banner.phase`는 `blocked`다.
-- Given 사용자가 보고 있는 surface의 배너가 `blocked` When 배너를 그린다 Then WebView는 배너 카드 아래 `banner_inset_gap` 뒤에서 시작하고, 배너가 사라지면 콘텐츠 위 끝으로 돌아간다.
+- Given 차단 안내가 떠 있다 When 배너를 닫는다 Then WebView 위쪽과 높이는 그대로다.
 - Given surface 폭이 `banner_narrow_below` 미만 When 배너를 그린다 Then 허용 버튼이 본문 아래 줄에 놓인다.
 - Given 사용자가 배너의 ×를 눌렀다 When 탭 바를 그린다 Then 그 탭에 lock 표지가 보이고 조회의 `banner.dismissed`는 `true`다.
 - Given lock 표지가 있는 탭이 비활성 When 사용자가 lock을 누른다 Then 조회의 `banner.phase`는 `blocked`이고 활성 탭은 바뀌지 않는다.
@@ -443,10 +443,10 @@ backend는 실효값 `전역 설정 || 문서 단위 허용` 하나를 한 곳�
 - Given 원격을 허용한 문서 When 파일 내용을 바꾼 뒤 재로드하거나 다른 문서를 연다 Then 허용 기록이 풀리고 새 문서의 원격 요청은 가지 않는다(Linux 실제 실행).
 - Given 원격을 허용한 로컬 문서 When 클릭·meta refresh·`location`으로 `http(s)` 문서로 바로 또는 리다이렉트를 거쳐 이동한다 Then 새 문서가 commit되고 새 문서의 하위 원격 요청은 0건이며 `remote.allowance`가 없다(Linux 실제 실행).
 - Given 원격 허용 여부와 관계없는 html surface When 주소창 Enter나 `tasty html open`으로 `http(s)` 주소를 연다 Then 그 문서가 commit되고 하위 원격 요청은 0건이다. 그 문서에서 사용자가 누른 링크와 새로고침·뒤로·앞으로는 이동하고, 문서 자신의 meta refresh·스크립트 이동과 원격 iframe은 요청하지 않는다(Linux 실제 실행).
-- Given 에이전트가 원격 참조가 있는 로컬 문서를 html 탭으로 열었다 When 사용자가 그 탭을 선택한다 Then 원격 안내 카드가 주소 띠 아래에 보이고 WebView는 카드 아래 `banner_inset_gap` 뒤에서 시작하며, 원격 요청은 가지 않는다(Linux 실제 실행).
+- Given 에이전트가 원격 참조가 있는 로컬 문서를 열었다 When 사용자가 탭을 선택한다 Then 원격 안내가 주소 띠 아래 페이지 위에 뜬다. 원격 요청은 보내지 않는다.
 - Given 원격 안내가 보인다 When 사용자가 ×를 누른다 Then 카드가 사라지고 주소 입력란 끝에 globeOff 표지가 보이며 조회의 `remote.marker`는 `blocked`다. When 그 표지를 누른다 Then 안내가 다시 `blocked`로 보이고 `remote.allowance`는 `null`이며 활성 탭은 그대로다(Linux 실제 실행).
 - Given 원격 안내가 보인다 When 사용자가 [Allow remote content]를 누른다 Then 재로드 중 카드가 스피너를 보인 뒤 사라지고, 원격 요청이 서버에 도착하며, 주소 입력란 끝에 globe 표지가 보이고 스크립트 허용과 JS 값은 그대로다(Linux 실제 실행).
-- Given 원격 참조와 인라인 스크립트가 함께 있는 문서(sandbox 켜짐) When 사용자가 본다 Then 주소 띠 아래에 원격 안내, 그 아래 스크립트 배너 순서로 두 카드가 따로 쌓인다(Linux 실제 실행).
+- Given 원격 참조와 인라인 스크립트가 함께 있고 sandbox가 켜져 있다 When 사용자가 문서를 본다 Then 원격 안내가 먼저 뜨고 닫으면 같은 위치에 스크립트 안내가 뜬다.
 - Given 전역 원격 허용이 켜져 있다 When 원격 참조가 있는 문서를 본다 Then 원격 안내와 표지가 없다(Linux 실제 실행).
 - Given 전역 원격 차단, sandbox 켬 When 로컬 html surface에서 주소창이나 `tasty html open`으로 CSS·이미지가 있는 `http(s)` 페이지 B를 열고 사용자가 본다 Then B가 commit되고 하위 요청은 0건이며, 원격 안내가 `title_web`·`body_web` 문구로 `blocked`이고 스크립트 배너는 없다. 조회의 `web_page`는 참, `document.fingerprint`는 `null`이다.
 - Given B의 원격 안내 When 사용자가 [Allow remote content]를 누른다 Then B가 한 번 재로드되고 하위 요청이 서버에 도착하며, 주소 칸 표지는 `allowed`(툴팁 `marker_allowed_web`), `remote.allowance`는 B의 URL이고 지문은 `null`이다. `javascript`는 거짓 그대로이고 스크립트 배너가 `title_web`·`body_web`·`action_web` 문구로 뜬다(모델 시험 `the_script_notice_comes_second_and_both_allowances_last_one_showing`).
@@ -479,7 +479,7 @@ backend는 실효값 `전역 설정 || 문서 단위 허용` 하나를 한 곳�
 - Given 편집 중 When Esc Then 편집이 취소되고 commit 주소로 돌아간다.
 - Given WebView 페이지에 키보드 포커스 When 주소창 포커스 단축키 Then 그 surface의 주소창에 포커스가 가고 주소 전체가 선택되며 키가 페이지로 가지 않는다. When 설정에서 단축키를 바꾼다 Then 새 키로 동작하고 이전 키는 페이지로 간다.
 - Given 사전 확인을 통과한 주소의 실제 로드가 실패한다 Then chrome은 "Failed to load", 띠는 시도한 주소를 보이고 `surface.html_nav`의 `url`은 이전 문서다.
-- Given 띠로 스크립트가 있는 문서를 연다(sandbox 켜짐) Then commit 뒤 배너가 바로 뜨고 띠 → 배너 → 페이지 순서로 쌓이며 WebView는 둘의 높이만큼 내려간다. When 배너를 닫는다 Then WebView가 띠 바로 아래로 올라온다.
+- Given 주소 띠로 스크립트가 있는 문서를 연다 When 로드가 끝나 안내를 닫는다 Then 페이지는 계속 주소 띠 바로 아래에 있다.
 - Given 띠에서 입력 중 When 에이전트가 `tasty html open <url>` Then 입력 텍스트와 포커스는 그대로다.
 - Given 히스토리 처음 Then 뒤로가, 끝이면 앞으로가 비활성이다. Given 폭 440 미만 Then 앞으로 버튼이 숨는다.
 - Given 띠로 연 문서 When 재시작 Then 생성 때의 URL(빈 탭이면 빈 탭)로 복원된다.
@@ -507,9 +507,9 @@ HTML·SVG 파일 열기, 탭 스트립 메뉴 **새 HTML...**(파일 피커), �
 ### UI 요소 인벤토리
 
 - **주소 띠** — 높이 40(`html-address-bar-height`), `bg-sidebar`, 아래 1px separator. 뒤로·앞으로·새로고침(IconButton sm 24)과 주소 입력란(높이 28, 최소 96). 입력 오류 때 24px 오류 행이 더해진다. 동작은 [주소 표시줄](#주소-표시줄).
-- **안내 카드** — 주소 띠 아래 inset 배너. mirror 크기 안내 → 원격 콘텐츠 안내(globeOff) → 스크립트 안내(lock) 순서로 따로 쌓는다. 동작은 [안내와 표지](#안내와-표지)와 스크립트 배너 절.
+- **안내 카드** — Surface 범위에 한 장씩 표시한다. 동시에 발생하면 mirror 크기 안내 → 원격 콘텐츠 안내(globeOff) → 스크립트 안내(lock) 순서다. 동작은 [안내와 표지](#안내와-표지)를 따른다.
 - **원격 콘텐츠 표지** — 주소 입력란 끝의 globeOff(차단)·globe(허용) 표지. 칸 20, 글리프 14.
-- **WebView 콘텐츠** — URL/파일의 웹 렌더. 타일 rect 에서 주소 띠와 배너 아래에 오버레이로 정렬.
+- **WebView 콘텐츠** — 주소 띠 아래에서 URL 또는 파일을 렌더링한다. 카드가 겹치는 부분은 오버레이가 처리한다.
 - 탭 표시명은 파일명/URL.
 
 ### 상태별 시각

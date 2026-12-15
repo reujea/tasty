@@ -417,7 +417,7 @@ impl App {
                 w.compute_terminal_rect(),
                 scale_factor,
             );
-            // 띠 kind면 띠 행의 아래 경계(물리 px), 아니면 null. 주소 띠·배너 높이(물리 px)는 그 아래에 더한다.
+            // 띠 kind면 띠 행의 아래 경계(물리 px), 아니면 null. 주소 띠 높이(물리 px)는 그 아래에 더한다.
             let edge_bottom = rect
                 .filter(|_| crate::state::surface_focus::reserves_edge(&engine.read(), surface_id))
                 .map(|r| {

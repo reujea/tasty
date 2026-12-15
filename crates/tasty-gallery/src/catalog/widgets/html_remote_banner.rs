@@ -7,8 +7,8 @@ use tasty_type_geometry::length::LogicalPx;
 use tasty_ui_widgets::{
     HtmlAddressKind, HtmlAddressLabels, HtmlAddressState, HtmlAddressView, HtmlRemoteBannerState,
     HtmlRemoteBannerView, HtmlRemoteMarkerKind, HtmlRemoteMarkerView, HtmlScriptBannerState,
-    HtmlScriptBannerView, HtmlScriptMarkerKind, html_address_bar, html_address_content_inset,
-    html_remote_banner, html_script_banner, paint_dashed_outline,
+    HtmlScriptBannerView, HtmlScriptMarkerKind, html_address_bar, html_remote_banner,
+    html_script_banner, paint_dashed_outline,
 };
 
 use super::html_script_banner::{
@@ -26,14 +26,14 @@ const STATE_PANEL_W: LogicalPx = LogicalPx(560.0);
 const MARKER_PANEL_W: LogicalPx = LogicalPx(460.0);
 /// 변형 그리드 한 칸의 폭. 디자인은 `--tasty-size-480`을 쓴다.
 const VARIANT_W: LogicalPx = LogicalPx(480.0);
-/// 변형 surface의 높이. 디자인 `HtmlRemoteSurfaceG`의 `height={300}`, 두 안내가 쌓이면 400이다.
+/// 변형 surface의 높이. 디자인 `HtmlRemoteSurfaceG`의 `height={300}`, 두 안내가 대기하면 400이다.
 const VARIANT_H: LogicalPx = LogicalPx(300.0);
 const VARIANT_STACKED_H: LogicalPx = LogicalPx(400.0);
 /// 좁은 surface의 폭(`--tasty-size-360`)과 9a·9b의 높이(340, 520).
 const NARROW_W: LogicalPx = LogicalPx(360.0);
 const NARROW_ONE_H: LogicalPx = LogicalPx(340.0);
 const NARROW_TWO_H: LogicalPx = LogicalPx(520.0);
-/// 세 안내를 쌓은 mirror 예제의 크기. 디자인은 `--tasty-size-560`과 `height={460}`을 쓴다.
+/// 세 안내가 있는 mirror 예제의 크기. 디자인은 `--tasty-size-560`과 `height={460}`을 쓴다.
 const MIRROR_STACK_W: LogicalPx = LogicalPx(560.0);
 const MIRROR_STACK_H: LogicalPx = LogicalPx(460.0);
 /// 원격 CSS가 빠진 페이지 대역의 막대 폭 비율. 디자인 `RcUnstyledPage`의 40%·92%·75%다.
@@ -86,7 +86,7 @@ pub(super) fn remote_view(
     }
 }
 
-/// 스크립트 안내. 원격 안내가 함께 보이면 `body_remote`를 쓴다. `web`이면 페이지 문구를 쓰고
+/// 스크립트 안내. 원격 스크립트가 차단되면 `body_remote`를 쓴다. `web`이면 페이지 문구를 쓰고
 /// `body_remote`는 쓰지 않는다(페이지에서는 두 안내가 함께 보이지 않는다).
 pub(super) fn script_view(
     state: HtmlScriptBannerState,
@@ -147,7 +147,7 @@ pub(super) fn labels() -> HtmlAddressLabels<'static> {
     }
 }
 
-fn address_view(
+pub(super) fn address_view(
     mirror: bool,
     skipped: Option<(&'static str, &'static str)>,
     marker: Option<HtmlRemoteMarkerView<'static>>,
@@ -284,7 +284,7 @@ pub(super) struct Variant {
     pub(super) page_loading: bool,
 }
 
-/// surface 하나: 탭 스트립 → 주소 띠(끝에 원격 표지) → inset 안내 묶음(크기 → 원격 → 스크립트) → 페이지.
+/// surface 하나: 탭 스트립 → 주소 띠(끝에 원격 표지) → 페이지 위 카드 한 장.
 pub(super) fn remote_surface(
     ui: &mut egui::Ui,
     theme: &Theme,
@@ -294,15 +294,27 @@ pub(super) fn remote_surface(
 ) {
     ui.painter()
         .rect_filled(rect, 0.0, theme.bg_panel().to_egui());
-    let marker = v.script_marker.map(|k| {
-        let tip = match k {
-            HtmlScriptMarkerKind::Blocked if v.web => SCRIPT_MARKER_BLOCKED,
-            HtmlScriptMarkerKind::Allowed if v.web => SCRIPT_MARKER_ALLOWED_WEB,
-            _ => SCRIPT_MARKER_ALLOWED,
-        };
-        (k, t(tip))
-    });
-    let label = if v.web { WEB_LABEL } else { "report.html" };
+    let marker = v
+        .script_marker
+        .or_else(|| {
+            ((v.size || v.remote.is_some()) && v.script.is_some())
+                .then_some(HtmlScriptMarkerKind::Blocked)
+        })
+        .map(|k| {
+            let tip = match k {
+                HtmlScriptMarkerKind::Blocked => SCRIPT_MARKER_BLOCKED,
+                HtmlScriptMarkerKind::Allowed if v.web => SCRIPT_MARKER_ALLOWED_WEB,
+                _ => SCRIPT_MARKER_ALLOWED,
+            };
+            (k, t(tip))
+        });
+    let label = if v.web {
+        WEB_LABEL
+    } else if v.mirror {
+        "index.html"
+    } else {
+        "report.html"
+    };
     let scope = tab_strip(ui, theme, rect, label, icons::HTML, true, marker);
     let mut band = ui.new_child(
         egui::UiBuilder::new()
@@ -310,7 +322,10 @@ pub(super) fn remote_surface(
             .max_rect(scope)
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
-    let marker = v.remote_marker.map(|k| marker_view(k, false, v.web));
+    let marker = v
+        .remote_marker
+        .or_else(|| (v.size && v.remote.is_some()).then_some(HtmlRemoteMarkerKind::Blocked))
+        .map(|k| marker_view(k, false, v.web));
     let view = if v.web {
         web_address_view(v.loading, marker)
     } else {
@@ -328,46 +343,7 @@ pub(super) fn remote_surface(
     .rect;
 
     let narrow = rect.width() < theme.banner_narrow_below().value();
-    let margin = theme.banner_margin().value();
-    let mut top = band_rect.bottom() + margin;
-    let mut heights = Vec::new();
-    let mut place = |ui: &mut egui::Ui, i: usize, draw: &dyn Fn(&mut egui::Ui) -> egui::Rect| {
-        let area = egui::Rect::from_min_max(
-            egui::pos2(rect.left() + margin, top),
-            egui::pos2(rect.right() - margin, rect.bottom()),
-        );
-        let mut child = ui.new_child(egui::UiBuilder::new().id_salt((salt, i)).max_rect(area));
-        child.set_clip_rect(rect);
-        let card = draw(&mut child);
-        heights.push(LogicalPx(card.height()));
-        top = card.bottom() + theme.banner_inset_gap().value();
-    };
-    if v.size {
-        place(ui, 0, &|ui| size_card(ui, theme, narrow, false, false));
-    }
-    if let Some(state) = v.remote {
-        place(ui, 1, &|ui| {
-            let mut view = remote_view(state, false, v.web);
-            if v.web && v.sandbox_off {
-                view.body = t(BODY_WEB_SANDBOX_OFF);
-            }
-            view.narrow = narrow;
-            html_remote_banner(ui, theme, &view).rect
-        });
-    }
-    if let Some(state) = v.script {
-        let with_remote = v.remote.is_some();
-        place(ui, 2, &|ui| {
-            let mut view = script_view(state, with_remote, v.web);
-            view.narrow = narrow;
-            html_script_banner(ui, theme, &view).rect
-        });
-    }
-    let inset = html_address_content_inset(theme, LogicalPx(band_rect.height()), &heights);
-    let page = egui::Rect::from_min_max(
-        egui::pos2(rect.left(), (LogicalPx(scope.top()) + inset).value()),
-        rect.max,
-    );
+    let page = scope.with_min_y(band_rect.bottom());
     let page_label = if v.web { WEB_PAGE } else { "report.html" };
     if v.page_loading {
         page_placeholder(ui, theme, page, "loading", "");
@@ -375,6 +351,30 @@ pub(super) fn remote_surface(
         page_stand_in(ui, theme, page, page_label);
     } else {
         unstyled_page(ui, theme, page, page_label);
+    }
+    let mut card = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt((salt, "notice"))
+            .max_rect(tasty_ui_widgets::floating_banner_zone(page, theme)),
+    );
+    card.set_clip_rect(ui.clip_rect().intersect(page));
+    if v.size {
+        size_card(&mut card, theme, narrow, false, false);
+    } else if let Some(state) = v.remote {
+        let mut view = remote_view(state, false, v.web);
+        if v.web && v.sandbox_off {
+            view.body = t(BODY_WEB_SANDBOX_OFF);
+        }
+        view.narrow = narrow;
+        html_remote_banner(&mut card, theme, &view);
+    } else if let Some(state) = v.script {
+        let mut view = script_view(
+            state,
+            v.remote_marker == Some(HtmlRemoteMarkerKind::Blocked),
+            v.web,
+        );
+        view.narrow = narrow;
+        html_script_banner(&mut card, theme, &view);
     }
 }
 
@@ -463,9 +463,7 @@ pub fn draw_states(ui: &mut egui::Ui, theme: &Theme) {
     spec::note(
         ui,
         theme,
-        "Same shell, life rules and state names as the script notice; told apart by the globeOff \
-         glyph. The action label differs from the script notice so two stacked notices never show \
-         the same button.",
+        "The globe icon and action label distinguish remote content from scripts. Each permission is separate.",
     );
 }
 
@@ -740,7 +738,7 @@ fn variant_cell(
     });
 }
 
-/// Spec — surface 변형 1–10과 스크립트·크기 안내와의 쌓기 순서.
+/// Spec — surface 변형 1–10과 스크립트·크기 안내와의 표시 순서.
 pub fn draw_variants(ui: &mut egui::Ui, theme: &Theme) {
     let latte = crate::host_shell::latte_theme();
     let mocha = mocha();
@@ -823,33 +821,95 @@ pub fn draw_variants(ui: &mut egui::Ui, theme: &Theme) {
         ui,
         theme,
         &[
-            (
-                "order",
-                "address band → size (mirror) → remote → script → WebView",
-            ),
-            (
-                "gaps",
-                "banner-margin 8 top/sides · banner-inset-gap 8 between + below",
-            ),
-            ("merge", "never — two cards, two independent allows"),
+            ("order", "one above the page · size → remote → script"),
+            ("gaps", "8 below the address and from both sides"),
+            ("merge", "separate decisions, one visible card"),
             (
                 "script notice",
                 "judged on runnable scripts (network scripts need remote allowed)",
             ),
-            ("body_remote", "shown only alongside the remote notice"),
+            ("body_remote", "remote scripts still blocked"),
             ("static ref", "notice (when the user views)"),
             ("observed block, no ref", "marker only (Windows)"),
             ("no signal, no ref", "nothing (macOS)"),
             (
                 "narrow",
-                "< 440 → each card wraps its action, stack order unchanged",
+                "< 440 → each card wraps its action, queue order unchanged",
             ),
             ("global on", "no notice · no marker"),
         ],
         &[
-            TokenChip::without_color("banner-inset-gap", "8 between / below"),
             TokenChip::without_color("banner-margin", "8 top / sides"),
             TokenChip::without_color("banner-narrow-below", "→ size-440"),
         ],
     );
+}
+
+pub fn draw_queue(ui: &mut egui::Ui, theme: &Theme) {
+    spec::stage(ui, theme, StageVariant::Wrap, |ui| {
+        for (i, cap) in ["1 · Size", "2 · Remote", "3 · Script", "4 · Page"]
+            .into_iter()
+            .enumerate()
+        {
+            let v = Variant {
+                size: i == 0,
+                remote: (i < 2).then_some(HtmlRemoteBannerState::Blocked),
+                script: (i < 3).then_some(HtmlScriptBannerState::Blocked),
+                remote_marker: (i >= 2).then_some(HtmlRemoteMarkerKind::Blocked),
+                mirror: true,
+                ..Variant::default()
+            };
+            spec::wrap_item(ui, |ui| {
+                variant_cell(
+                    ui,
+                    theme,
+                    cap,
+                    egui::vec2(NARROW_W.value(), NARROW_ONE_H.value()),
+                    v,
+                    cap,
+                )
+            });
+        }
+    });
+}
+
+#[cfg(test)]
+mod queue_tests {
+    use super::*;
+    use crate::catalog::components::painted::{mocha_latte, paint};
+
+    #[test]
+    fn one_title_at_a_time_for_a_mirror_with_three_notices() {
+        let titles = ["html_remote.size_title", TITLE, "banner.html_script.title"].map(t);
+        for (_, theme) in mocha_latte() {
+            for stage in 0..=3 {
+                let painted = paint(|ui| {
+                    let rect = egui::Rect::from_min_size(
+                        ui.cursor().min,
+                        egui::vec2(MIRROR_STACK_W.value(), MIRROR_STACK_H.value()),
+                    );
+                    remote_surface(
+                        ui,
+                        &theme,
+                        rect,
+                        Variant {
+                            mirror: true,
+                            size: stage == 0,
+                            remote: (stage < 2).then_some(HtmlRemoteBannerState::Blocked),
+                            script: (stage < 3).then_some(HtmlScriptBannerState::Blocked),
+                            ..Variant::default()
+                        },
+                        "queue",
+                    );
+                });
+                for (i, title) in titles.iter().enumerate() {
+                    assert_eq!(
+                        painted.texts.iter().any(|label| label.text == *title),
+                        stage == i,
+                        "stage {stage}, title {title}"
+                    );
+                }
+            }
+        }
+    }
 }

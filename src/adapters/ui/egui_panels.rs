@@ -58,7 +58,7 @@ pub fn draw_egui_panels(
 ) {
     let mut infos = Vec::new();
     let mut html_actions = Vec::new();
-    let mut receive_actions = Vec::new();
+    let mut web_frames = Vec::new();
     // 원격 표지 툴팁이 피할 WebView 영역(탭 스트립 툴팁과 같은 목록).
     let native_content: Vec<egui::Rect> = state
         .native_content_rects
@@ -482,6 +482,12 @@ pub fn draw_egui_panels(
                     let chrome_top = info.surface_id.and_then(|sid| {
                         crate::adapters::ui::surface_focus_edge::chrome_top(state, sid)
                     });
+                    let mut page_top = 0.0;
+                    let remote_queued = targets.script.is_some_and(|sid| {
+                        state
+                            .banners
+                            .web_queued(sid, super::banner::web_notice::REMOTE)
+                    });
                     let content_inset =
                         draw_panel_frame(ctx, &body_area("webview_chrome"), info, 0, None, |ui| {
                             let th = theme::theme();
@@ -491,7 +497,7 @@ pub fn draw_egui_panels(
                                 Some(top) => ui.max_rect().with_min_y(top),
                                 None => ui.max_rect(),
                             };
-                            // 시안 순서: 주소 띠 → 크기 배너 → 원격 배너 → 스크립트 배너 → 페이지.
+                            // 주소 띠만 페이지의 위 경계를 바꾼다.
                             let band = html_sid.map(|sid| {
                                 let source =
                                     crate::adapters::ui::surface::html_address::HtmlAddressSource {
@@ -504,7 +510,7 @@ pub fn draw_egui_panels(
                                         received: received.as_ref(),
                                         remote_marker: html_snapshot
                                             .as_ref()
-                                            .and_then(|s| remote_address_marker(ui.ctx(), s, sid)),
+                                            .and_then(|s| remote_address_marker(s, remote_queued)),
                                         web_page: html_snapshot.as_ref().is_some_and(|s| s.web),
                                         native: &native_content,
                                     };
@@ -529,32 +535,8 @@ pub fn draw_egui_panels(
                                 frame.height
                             });
                             let band_h = band.unwrap_or_default();
-                            let below = panel.with_min_y(panel.min.y + band_h.value());
-                            let size = targets.size.and(received.as_ref()).and_then(|snapshot| {
-                                crate::adapters::ui::surface::html_receive::size_banner(
-                                    ui,
-                                    &th,
-                                    snapshot,
-                                    below,
-                                    &mut receive_actions,
-                                )
-                            });
-                            // 크기 안내는 inset_notices에서만 생기고 그 kind는 안내 묶음도 그린다.
-                            let banners = targets
-                                .notices
-                                .map(|sid| {
-                                    crate::adapters::ui::surface::html_script_banner::draw_stack(
-                                        ui,
-                                        &th,
-                                        html_snapshot.as_ref(),
-                                        &mut html_actions,
-                                        sid,
-                                        below,
-                                        size,
-                                    )
-                                })
-                                .unwrap_or_default();
-                            let page = below.with_min_y(below.min.y + banners.value());
+                            let page = panel.with_min_y(panel.min.y + band_h.value());
+                            page_top = page.top();
                             let [left, right, bottom] = info.webview_inset;
                             let content = egui::Rect::from_min_max(
                                 egui::pos2(page.min.x + left, page.min.y),
@@ -599,8 +581,20 @@ pub fn draw_egui_panels(
                                     html_sid.filter(|_| !mirror).and(html_hint.as_deref()),
                                 );
                             }
-                            html_sid.or(targets.notices).map(|_| band_h + banners)
+                            band
                         });
+                    if let Some(sid) = targets.notices {
+                        web_frames.push((
+                            sid,
+                            super::banner::web_notice::WebFrame {
+                                top: page_top,
+                                script: html_snapshot,
+                                receive: received.filter(|_| {
+                                    targets.size.is_some() && remote.viewed_for_receive_notice()
+                                }),
+                            },
+                        ));
+                    }
                     if let (Some(sid), Some(inset)) = (info.surface_id, content_inset) {
                         html_content_insets.insert(sid, inset);
                     }
@@ -624,13 +618,8 @@ pub fn draw_egui_panels(
         );
     }
 
-    for action in receive_actions {
-        state.dispatch_intent(
-            crate::intent::Intent::Frame(
-                crate::app::frame_effect::DrawEffect::HtmlReceive(action).into(),
-            )
-            .from_user_menu("html-receive-banner"),
-        );
+    for (sid, frame) in web_frames {
+        state.banners.set_web_frame(sid, frame);
     }
 
     let active_ws = state.active_workspace_index(engine);

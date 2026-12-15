@@ -232,6 +232,7 @@ fn compute_tab_is_busy(
 
 /// 탭별 html 스크립트 표지. 탭 안의 html surface 중 닫힌 차단 표지(lock)를 허용 표지보다 먼저 고른다.
 fn compute_tab_html_script_markers(
+    banners: &super::banner::BannerManager,
     engine: &crate::runtime::engine_read::EngineRead<'_>,
     tabs: &[crate::model::Tab],
 ) -> Vec<Option<TabScriptMarker>> {
@@ -244,7 +245,11 @@ fn compute_tab_html_script_markers(
                 let Some(snapshot) = engine.html_script(sid) else {
                     continue;
                 };
-                let kind = match snapshot.marker {
+                let kind = match snapshot.marker.or_else(|| {
+                    banners
+                        .web_queued(sid, super::banner::web_notice::SCRIPT)
+                        .then_some(ScriptMarker::Blocked)
+                }) {
                     Some(ScriptMarker::Blocked) => HtmlScriptMarkerKind::Blocked,
                     Some(ScriptMarker::Allowed) => HtmlScriptMarkerKind::Allowed,
                     None => continue,
@@ -322,7 +327,8 @@ pub fn draw_pane_tab_bars(
                 })
                 .collect();
             let tab_is_busy = compute_tab_is_busy(engine, &pane.tabs);
-            let tab_html_script_marker = compute_tab_html_script_markers(engine, &pane.tabs);
+            let tab_html_script_marker =
+                compute_tab_html_script_markers(&state.banners, engine, &pane.tabs);
             panes.push(PaneTabBarView {
                 draft_pane: None,
                 draft_tabs: Vec::new(),

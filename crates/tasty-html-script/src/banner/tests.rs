@@ -353,3 +353,22 @@ fn a_host_load_after_a_committed_user_load_waits_again() {
     assert_eq!(st.update_banner(), BannerPhase::Hidden);
     assert!(st.banner().pending_view);
 }
+
+#[test]
+fn a_transfer_waiting_before_commit_requires_the_users_view_or_navigation() {
+    let mut state = HtmlScriptState::new(false);
+    state.on_host_load_requested();
+    assert!(!state.viewed_for_receive_notice());
+    state.on_user_view();
+    assert!(state.viewed_for_receive_notice());
+    host_load(&mut state, A, scripts(1));
+    assert!(state.viewed_for_receive_notice());
+    state.on_host_load_requested();
+    assert!(!state.viewed_for_receive_notice());
+    state.on_user_load_requested();
+    assert!(state.viewed_for_receive_notice());
+    host_load(&mut state, B, scripts(2));
+    assert!(!state.viewed_for_receive_notice());
+    state.on_user_view();
+    assert!(state.viewed_for_receive_notice());
+}

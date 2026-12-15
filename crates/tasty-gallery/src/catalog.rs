@@ -954,6 +954,7 @@ pub fn pages() -> Vec<Page> {
         Page {
             category: Category::Overlays,
             sections: vec![
+                single("html-notices-one-at-a-time","HTML notice queue","One floating card above a fixed page",None,widgets::html_remote_banner::draw_queue),
                 single("preset-kind-icons","Preset kind icons","Built-in, plugin and missing surface kinds",None,components::preset_editor::draw_kinds),
                 single("notification-sources","Notification sources","Surface, workspace, plugin, host and no source",None,components::notification_panel::draw_sources),
                 section(
@@ -1193,11 +1194,11 @@ pub fn pages() -> Vec<Page> {
                 ),
                 section(
                     "htmlscript",
-                    "HTML script notice — the first inset banner",
+                    "HTML script notice",
                     vec![
                         spec(
                             "html-script-placement",
-                            "Placement — inset, scoped to one surface",
+                            "Placement — floating over one surface",
                             Some(
                                 "Same shell, margin 8 on all four sides · the WebView rect starts below it · the terminal beside it is untouched",
                             ),
@@ -2923,7 +2924,7 @@ pub fn pages() -> Vec<Page> {
                 components::image_viewer::section(),
                 section("html-address", "HTML address band", vec![
                     spec("html-address-states", "Address band — states", Some("Shared host chrome; no document DOM injection"), components::html_address::draw_states),
-                    spec("html-address-placement", "Address band — placement", Some("Narrow / mirror / size and script banner insets"), components::html_address::draw_placement),
+                    spec("html-address-placement", "Address band — placement", Some("Narrow / mirror / size and script cards"), components::html_address::draw_placement),
                     spec("html-address-live", "Address band — live input", Some("Draft / Enter / Esc and pure URL resolution"), components::html_address::draw_live),
                 ]),
                 components::html_chrome::section(),

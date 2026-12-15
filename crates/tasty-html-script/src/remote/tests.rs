@@ -336,11 +336,11 @@ fn the_script_notice_follows_runnable_scripts_and_picks_its_body() {
     // local scripts + remote CSS: both notices, plain script body
     let st = viewed(scan(1, ScriptDetection::Scripts, true, false));
     assert!(!st.script_banner_needs_remote_body());
-    // the remote notice closed: plain body
+    // dismissing the remote notice does not allow network scripts
     let mut st = viewed(scan(1, ScriptDetection::Scripts, true, true));
     st.dismiss_remote_banner();
     st.update_banner();
-    assert!(!st.script_banner_needs_remote_body());
+    assert!(st.script_banner_needs_remote_body());
 }
 
 /// view마다 원격 실효값과 원격 전용 스크립트 배너가 그 view의 실제 정책을 따른다.

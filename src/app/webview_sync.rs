@@ -1154,7 +1154,7 @@ fn note_user_selection(view: &mut MainView, engine: &crate::runtime::engine_acce
     };
     if let Some(sid) = selected
         && let Some(rs) = find_remote_surface(view, engine, sid)
-        && rs.capabilities.script_gate
+        && (rs.capabilities.script_gate || rs.capabilities.inset_notices)
     {
         tracing::debug!("html script banner: surface {sid} selected by the user");
         rs.with_html_script(|st| st.on_user_view());

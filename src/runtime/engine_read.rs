@@ -494,6 +494,11 @@ pub(crate) struct WebviewRead<'a> {
 }
 #[cfg(feature = "gui")]
 impl WebviewRead<'_> {
+    pub(crate) fn viewed_for_receive_notice(&self) -> bool {
+        self.inner
+            .with_html_script(|state| state.viewed_for_receive_notice())
+    }
+
     pub(crate) fn plugin_id(&self) -> &str {
         &self.inner.plugin_id
     }

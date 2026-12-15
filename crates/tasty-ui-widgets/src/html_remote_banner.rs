@@ -1,6 +1,6 @@
 //! HTML surface의 원격 콘텐츠 차단 안내 배너와 주소 칸 끝 표지.
 //! 배너는 스크립트 안내와 같은 셸·단계·좁은 배치·닫기 규칙을 쓰고 글리프만 `globeOff`다.
-//! 두 배너는 합치지 않고 크기 안내 → 원격 → 스크립트 순서로 쌓는다(호출자가 배치한다).
+//! 두 배너는 합치지 않고 크기 안내 → 원격 → 스크립트 순서로 한 장씩 표시한다.
 //! 표지는 배너가 화면에 없을 때 주소 칸 끝(건너뛴 파일 Tag 뒤)에 두며, 차단 표지는 클릭하면 배너를
 //! 다시 보이게 할 뿐 직접 허용하지 않는다.
 
@@ -19,7 +19,7 @@ pub type HtmlRemoteBannerView<'a> = HtmlScriptBannerView<'a>;
 /// 그린 카드 영역과 이번 프레임의 클릭.
 pub type HtmlRemoteBannerOutput = HtmlScriptBannerOutput;
 
-/// 원격 콘텐츠 차단 안내 배너를 현재 `ui` 폭에 맞춰 그린다. inset 배치는 호출자가 정한다.
+/// 원격 콘텐츠 차단 안내 배너를 현재 `ui` 폭에 맞춰 그린다. 배치는 호출자가 정한다.
 pub fn html_remote_banner(
     ui: &mut egui::Ui,
     theme: &Theme,

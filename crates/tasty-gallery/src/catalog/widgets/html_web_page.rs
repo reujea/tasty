@@ -442,11 +442,7 @@ fn flow_size(ui: &mut egui::Ui, th: &Theme, mut size: egui::Vec2, v: Variant) ->
     } else {
         return size;
     };
-    let inset = tasty_ui_widgets::html_address_content_inset(
-        th,
-        th.html_address_bar_height(),
-        &[LogicalPx(height)],
-    );
+    let inset = th.html_address_bar_height() + th.banner_margin() + LogicalPx(height);
     let minimum = th.tab_height()
         + th.border_width * 3.
         + inset

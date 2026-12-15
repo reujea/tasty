@@ -28,7 +28,7 @@ pub(crate) struct HtmlAction {
 #[derive(Clone)]
 pub(crate) struct HtmlSnapshot {
     pub(crate) phase: BannerPhase,
-    /// 스크립트 안내가 원격 안내와 함께 보이며 원격 스크립트도 막혀 있다. 본문을 `body_remote`로 바꾼다.
+    /// 원격 스크립트가 아직 막혀 있다. 본문을 `body_remote`로 바꾼다.
     pub(crate) remote_body: bool,
     /// 화면 문서가 로컬 view에 연 `http(s)` 페이지다. 두 안내와 allowed 표지 툴팁이 페이지 문구를 쓴다.
     pub(crate) web: bool,

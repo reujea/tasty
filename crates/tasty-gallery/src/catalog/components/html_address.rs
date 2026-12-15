@@ -6,7 +6,7 @@ use tasty_type_geometry::length::LogicalPx;
 use tasty_ui_widgets::{
     HtmlAddressAction, HtmlAddressKind as Kind, HtmlAddressLabels, HtmlAddressState,
     HtmlAddressView, HtmlScriptBannerState, HtmlScriptBannerView, WebviewPageState,
-    html_address_bar, html_address_content_inset, html_script_banner, webview_page_tile,
+    html_address_bar, html_script_banner, webview_page_tile,
 };
 
 pub(crate) mod remote;
@@ -139,14 +139,7 @@ pub fn draw_placement(ui: &mut egui::Ui, theme: &Theme) {
     remote::draw_states(ui, theme);
     spec::stage(ui, theme, StageVariant::Wrap, |ui| {
         for (index, label, width, height, kind, banners) in [
-            (
-                8,
-                "8 · band → script banner → page",
-                STACK_W,
-                STACK_H,
-                Kind::Local,
-                1,
-            ),
+            (8, "8 · script over page", STACK_W, STACK_H, Kind::Local, 1),
             (9, "mirror · read-only + Reload", W, H, Kind::Mirror, 0),
             (10, "narrow · Forward hidden", NARROW, STACK_H, Kind::Web, 1),
             (
@@ -159,7 +152,7 @@ pub fn draw_placement(ui: &mut egui::Ui, theme: &Theme) {
             ),
             (
                 12,
-                "band → size → script → page",
+                "size over page · script queued",
                 STACK_W,
                 STACK_H,
                 Kind::Mirror,
@@ -296,9 +289,10 @@ fn tile(
         theme.text_primary().to_egui(),
     );
     let out = html_address_bar(&mut child, theme, ui.id().with(id), width, state, view);
-    let mut heights = Vec::new();
-    let mut top = LogicalPx(out.rect.bottom()) + theme.banner_margin();
-    for i in 0..banners {
+    let page_rect = rect.with_min_y(out.rect.bottom());
+    page_placeholder(&mut child, theme, page_rect, page, view.address);
+    if banners > 0 {
+        let top = LogicalPx(out.rect.bottom()) + theme.banner_margin();
         let area = egui::Rect::from_min_max(
             egui::pos2(
                 (LogicalPx(rect.left()) + theme.banner_margin()).value(),
@@ -309,8 +303,12 @@ fn tile(
                 rect.bottom(),
             ),
         );
-        let mut b = child.new_child(egui::UiBuilder::new().id_salt((id, i)).max_rect(area));
-        let banner = if banners == 2 && i == 0 {
+        let mut b = child.new_child(
+            egui::UiBuilder::new()
+                .id_salt((id, "notice"))
+                .max_rect(area),
+        );
+        if banners == 2 {
             remote::size_card(
                 &mut b,
                 theme,
@@ -335,15 +333,7 @@ fn tile(
             )
             .rect
         };
-        heights.push(LogicalPx(banner.height()));
-        top = LogicalPx(banner.bottom()) + theme.banner_inset_gap();
     }
-    let inset = html_address_content_inset(theme, LogicalPx(out.rect.height()), &heights);
-    let page_rect = egui::Rect::from_min_max(
-        egui::pos2(rect.left(), (LogicalPx(tab.bottom()) + inset).value()),
-        rect.max,
-    );
-    page_placeholder(&mut child, theme, page_rect, page, view.address);
     child.painter().rect_stroke(
         rect,
         theme.corner_radius.value(),

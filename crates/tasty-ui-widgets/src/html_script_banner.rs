@@ -1,5 +1,5 @@
 //! HTML surface의 스크립트 차단 안내 배너와 탭 스트립 마커.
-//! 배너는 inset 배치로 그리므로 WebView를 덮지 않는다. 문자열은 호출자가 주입한다.
+//! 배너는 WebView 위에 떠 있다. 문자열은 호출자가 주입한다.
 //! 상자 경계는 셸 > 행 [글리프 | 본문 | 액션] + 우상단 절대 위치 닫기 슬롯이다.
 //! 좁은 surface에서는 액션이 본문 왼쪽 가장자리에 맞춰 다음 줄로 내려간다.
 
@@ -198,7 +198,23 @@ fn draw_row(
         theme.banner_body_fg().to_egui(),
         body_w,
     );
-    let text_h = title.size().y + text_gap + body.size().y;
+    let copy_h = title.size().y + text_gap + body.size().y;
+    let spin = theme.icon_glyph_size_sm.value();
+    let offset = spin + theme.spacing_sm.value();
+    let loading = (view.state == HtmlScriptBannerState::Loading).then(|| {
+        text_galley(
+            ui,
+            theme,
+            view.loading_tooltip,
+            theme.banner_body_font_size().value(),
+            theme.banner_body_fg().to_egui(),
+            (body_w - offset).max(0.0),
+        )
+    });
+    let text_h = copy_h
+        + loading
+            .as_ref()
+            .map_or(0.0, |line| text_gap + line.size().y.max(spin));
 
     let first_line_h = (glyph + nudge).max(text_h);
     let (row_h, text_y, action_pos) = if view.narrow {
@@ -238,12 +254,22 @@ fn draw_row(
         egui::Color32::PLACEHOLDER,
     );
 
+    if let Some(line) = loading {
+        let top = row.top() + text_y + copy_h + text_gap;
+        let bounds = egui::Rect::from_min_size(egui::pos2(text_x, top), egui::vec2(spin, spin));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bounds));
+        Spinner::new().size(spin).show(&mut child, theme);
+        ui.painter().galley(
+            egui::pos2(text_x + offset, top),
+            line,
+            egui::Color32::PLACEHOLDER,
+        );
+    }
     let action_rect = egui::Rect::from_min_size(row.min + action_pos, action);
     draw_action(ui, theme, view, action_rect)
 }
 
-/// 스크립트 차단 안내 배너를 현재 `ui` 폭에 맞춰 그린다. inset 배치는 호출자가
-/// [`crate::inset_banner_zone`]과 [`crate::inset_content_rect`]로 정한다.
+/// 스크립트 차단 안내 배너를 현재 `ui` 폭에 맞춰 그린다.
 pub fn html_script_banner(
     ui: &mut egui::Ui,
     theme: &Theme,
@@ -449,6 +475,7 @@ mod tests {
     fn loading_draws_allow_in_the_disabled_box_instead_of_the_banner_box() {
         for narrow in [false, true] {
             let (theme, shapes) = banner_shapes(HtmlScriptBannerState::Loading, narrow);
+            assert!(shapes.iter().any(|shape| matches!(shape,egui::Shape::Text(text) if text.galley.text()=="Available when the document finishes loading")), "loading explanation must be visible without hover, narrow={narrow}");
             let disabled_bg = theme.button_disabled_bg().to_egui();
             let disabled_border = theme.button_disabled_border().to_egui();
             assert!(

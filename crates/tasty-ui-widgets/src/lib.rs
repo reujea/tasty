@@ -155,7 +155,7 @@ pub use attention::{
 pub use autocomplete::{
     AutoComplete, AutoCompleteAction, AutoCompleteResponse, MatchMode, autocomplete_dropdown,
 };
-pub use banner::{banner_is_narrow, banner_shell, inset_banner_zone, inset_content_rect};
+pub use banner::{banner_is_narrow, banner_shell, floating_banner_zone};
 pub use banner_more_row::{
     BannerMoreLabel, banner_more_row, banner_more_row_height, banner_more_row_natural_width,
 };
@@ -269,8 +269,8 @@ pub use horizontal_tab_bar::{
 };
 pub use html_address_bar::{
     HtmlAddressAction, HtmlAddressKind, HtmlAddressLabels, HtmlAddressOutput, HtmlAddressState,
-    HtmlAddressView, html_address_bar, html_address_content_inset, html_address_field_id,
-    html_address_height, html_address_surrender_focus,
+    HtmlAddressView, html_address_bar, html_address_field_id, html_address_height,
+    html_address_surrender_focus,
 };
 pub use html_receive_state::{HtmlReceiveKind, HtmlReceiveView, html_receive_state};
 pub use html_remote_banner::{

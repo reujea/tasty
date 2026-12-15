@@ -362,9 +362,9 @@ Spec 하나가 갤러리 예제 둘이거나, 둘이 하나이거나, 경계가 
 | `gallery/layouts/remote-location.jsx` **Remote item** (`statusbar-remote-item`) | 같은 `draw_status_bar_view` 의 `StatusBarData::remote`(`StatusBarRemote`) | `src/adapters/ui/status_bar.rs::draw_status_bar`(`remote_of` 가 `EngineRead::mirror_location_of` 를 읽는다) | `statusbar-remote-item` (Layouts › Status bar, `components/status_bar_remote.rs::draw` — Mocha·Latte 나란히) |
 | `gallery/layouts/remote-location.jsx` **Path link on a mirror** (`terminal-link-remote`) | `tasty_ui_widgets::LinkRemoteTip`(`crates/tasty-ui-widgets/src/remote_mark.rs`, 자리 `link_tip_rect`) | `src/adapters/ui/link_remote_tip.rs::draw`(Area `Order::Tooltip`) | `terminal-link-remote` (Layouts › Status bar, `components/terminal_link_remote.rs::draw` — 링크 셀은 mock, 툴팁은 같은 `LinkRemoteTip::paint`) |
 | `gallery/parts/overlay-frames.jsx` `NumCap` (16px 숫자 키캡) | `tasty_ui_widgets::paint_num_keycap` (`crates/tasty-ui-widgets/src/chip.rs`; 레이아웃 갈래는 같은 파일의 `num_keycap`) | `src/adapters/ui/switch_overlay.rs::paint_keycap` (slot 좌표·등장 페이드 alpha) | `switch` (Overlays, `components/switch_overlay.rs::keycap_at`) |
-| `gallery/overlays-banners/index.jsx` `BannerShellG` (배너 셸) | `tasty_ui_widgets::banner_shell` (`crates/tasty-ui-widgets/src/banner.rs`; inset 기하 `inset_banner_zone`·`inset_content_rect`) | `src/adapters/ui/banner.rs::BannerManager::draw` (배치·z-order·디밍·hover) | `banner-*` (Overlays, `widgets/banner.rs` · `widgets/banner_mouse_capture.rs`) · `html-script-*` (`widgets/html_script_banner.rs`) |
-| `ui_kits/terminal/overlays/html_remote_banner.jsx` `HtmlRemoteBanner`·`HtmlRemoteMarker` | `tasty_ui_widgets::html_remote_banner`·`html_remote_marker` (`crates/tasty-ui-widgets/src/html_remote_banner.rs`) | `src/adapters/ui/surface/html_script_banner.rs::draw_stack`(크기 → 원격 → 스크립트 inset 쌓기) · `src/adapters/ui/surface/html_address.rs`(주소 입력란 끝 표지) | `html-remote-*`·`http-s-page-*` (Overlays, `widgets/html_remote_banner.rs`·`widgets/html_web_page.rs`) |
-| `ui_kits/terminal/overlays/html_script_banner.jsx` `HtmlScriptBanner`·`HtmlScriptMarker` | `tasty_ui_widgets::html_script_banner`·`html_script_marker` (`crates/tasty-ui-widgets/src/html_script_banner.rs`) | `src/adapters/ui/surface/html_script_banner.rs::draw`(webview chrome 위 inset, WebView 영역 축소) · `src/adapters/ui/tab_bar/tab.rs`(탭 오른쪽 묶음의 표지 칸·lock 클릭) | `html-script-*` (Overlays, `widgets/html_script_banner.rs`) |
+| `gallery/overlays-banners/index.jsx` `BannerShellG` (배너 셸) | `tasty_ui_widgets::banner_shell` (`crates/tasty-ui-widgets/src/banner.rs`; 영역 `floating_banner_zone`) | `src/adapters/ui/banner.rs::BannerManager::draw` (배치·z-order·디밍·hover) | `banner-*` (Overlays, `widgets/banner.rs` · `widgets/banner_mouse_capture.rs`) · `html-script-*` (`widgets/html_script_banner.rs`) |
+| `ui_kits/terminal/overlays/html_remote_banner.jsx` `HtmlRemoteBanner`·`HtmlRemoteMarker` | `tasty_ui_widgets::html_remote_banner`·`html_remote_marker` (`crates/tasty-ui-widgets/src/html_remote_banner.rs`) | `src/adapters/ui/surface/html_script_banner.rs::draw_one`(공용 큐) · `src/adapters/ui/surface/html_address.rs`(주소 입력란 끝 표지) | `html-remote-*`·`http-s-page-*` (Overlays, `widgets/html_remote_banner.rs`·`widgets/html_web_page.rs`) |
+| `ui_kits/terminal/overlays/html_script_banner.jsx` `HtmlScriptBanner`·`HtmlScriptMarker` | `tasty_ui_widgets::html_script_banner`·`html_script_marker` (`crates/tasty-ui-widgets/src/html_script_banner.rs`) | `src/adapters/ui/surface/html_script_banner.rs::draw_one`(페이지 위 카드) · `src/adapters/ui/tab_bar/tab.rs`(탭 오른쪽 묶음의 표지 칸·lock 클릭) | `html-script-*` (Overlays, `widgets/html_script_banner.rs`) |
 | `gallery/overlays-banners/index.jsx` `AttachSizeSyncBannerG` (attach mirror 터미널 크기 동기화 실패) | `tasty_ui_widgets::attach_size_sync_banner`·`attach_size_sync_banner_content` (`crates/tasty-ui-widgets/src/attach_size_sync.rs`). 본문은 두 줄이다. 이름 줄은 한 줄로 두고 이름 칸만 `attach_sync_name_max_width`(160)에서 하한 `attach_sync_name_min_width`(40)까지 본래 폭 비율로 줄인 뒤 말줄임하며, 수·구분자·` ×k`·`+n` 은 줄지 않고 넘치는 끝은 잘라 그린다. 하한은 줄어들 때만 적용한다. 칸 = min(본래 폭, max(40, 줄인 폭))이라 40보다 짧은 이름은 제 폭을 지키고 뒤 조각이 바로 붙는다. 같은 이름은 한 항목으로 묶어 이름 뒤에 ` ×k`(`banner_body_fg`)를 붙인다. `N surfaces` 는 surface 수, `+n` 은 남은 항목 수다. 제목과 고정 문구는 줄 수를 제한하지 않는다. 고정 문구 줄(`remote.size_sync.hint`)은 감싸고 자르지 않는다. 다시 시도 중의 앞 Spinner 는 `Button::leading_icon_size` 로 14 칸에 `Spinner::paint_in` 을 그린다. 좁은 스코프 배치는 `banner_is_narrow` 판정을 view 의 `narrow` 로 받는다 | `src/adapters/ui/banner.rs`(`BannerContentSource::AttachSizeSync`, Workspace 범위) · `src/adapters/ui/attach_size_sync.rs`(창별 실패 상태·탭 이름) · `src/adapters/ui/overlay.rs`(버튼 → `Intent::AttachSizeSync`) | `attachsizesync` (Overlays, `widgets/attach_size_sync.rs`). 시안의 두 Spec 을 그대로 둔다: 기본·다시 시도 중·세 surface·같은 이름 두 번·같은 이름과 다른 이름 묶음, 그리고 Narrow Spec(360 스코프에 한 surface · Retry all · 다시 시도 중을 Mocha·Latte 로). 시안 Meta "body lines"·"plugin body rows"·"plugin tooltip" 의 plugin 쪽은 Stage 가 없어 같은 카드 끝 Banner body lines 에 `plugin_banner_body` 360 표본 둘(세 줄 · 두 줄 높이로 고정한 콘텐츠)로 둔다. 표본은 본체 호스트와 같이 `plugin_banner_body_host_tooltip` 안에서 그리고 `show_plugin_banner_body_tooltip` 으로 카드 아래 툴팁을 그린다 |
 | `gallery/overlays-windows/settings-frame-rate.jsx` `FrPage` (Settings › Terminal › Frame rate 본문) | `tasty_ui_widgets::frame_rate_section` (`crates/tasty-ui-widgets/src/settings_frame_rate.rs`, `FrameRateCopy`·`FpsField`) | `src/view/settings/ui/tabs/frame_rate.rs::draw_frame_rate_tab`(번역 문구, 모니터 조회, draft 읽기·쓰기) | `terminal-frame-rate-*` (`components/settings_frame_rate.rs::page_frame`) — [Frame rate 매핑](#settings--terminal--frame-rate) |
 | `gallery/overlays-banners/index.jsx` `BodyInkGrid` (`#bodyink`, 배너 본문 글자색 Mocha·Latte 대조) | 새 위젯 없음. 배너 본문은 `banner_body_fg()`, 크기 동기화 줄의 이름은 `text_secondary_raised()`를 읽는다 | 없음 | 별도 카드를 만들지 않는다. 같은 글자색은 각 배너 카드의 Mocha·Latte 표본과 `TASTY_GALLERY_THEME=latte` 캡처로 확인한다 |
@@ -682,19 +682,19 @@ immediate-mode 정적 specimen 이므로 **각 상태를 나란히 노출**(toas
 `ALERT_TRIANGLE`, × = 기존 `CLOSE`). 카탈로그 등록은 Overlays 페이지에 `banner`
 Section 1개(6 Spec) — `fullscreen-stage` 다음.
 
-### HTML script notice (inset 배너)
+### HTML script notice (페이지 위 배너)
 
 디자인 `gallery/overlays-banners/index.jsx`의 `#htmlscript` Section(5 Spec)과
 `ui_kits/terminal/overlays/html_script_banner.jsx` ↔ 갤러리
-`crates/tasty-gallery/src/catalog/widgets/html_script_banner.rs` (Overlays › `HTML script notice — the first
-inset banner`, `banner` Section 다음). 배너와 마커는 본체가 호출할 공용 함수를 그대로 쓰고,
+`crates/tasty-gallery/src/catalog/widgets/html_script_banner.rs` (Overlays › `HTML script notice`, `banner` Section 다음). 배너와 마커는 본체가 호출할 공용 함수를 그대로 쓰고,
 탭 스트립·WebView 자리·터미널 surface만 갤러리가 흉내 낸다.
 
 | 디자인 jsx 함수 | 공용 함수 / 갤러리 함수 | 비고 |
 |---|---|---|
 | `HtmlScriptBanner` | `tasty_ui_widgets::html_script_banner`(`HtmlScriptBannerView`) | 셸 > 행 [lock 글리프 `icon_glyph_size_md` · `html_script_banner_glyph()` \| 제목 `banner_title_font_size` · 본문 `banner_body_font_size` · `banner_body_fg`, 줄 수 제한 없이 감쌈 \| Secondary/Sm 액션] + 우상단 닫기 슬롯(top `banner_padding_y`, right `spacing_sm`). 행 gap `banner_gap`, 오른쪽 예약 `icon_button_size_sm + space_sm + space_xs`. reloading은 스피너 `icon_glyph_size_sm` + 라벨이 액션 자리를 대신하고 제목·본문 잉크는 그대로이며 닫기를 숨긴다. loading은 액션을 비활성 Button(중립 상자·disabled ink)으로 그리고 hover 지연 뒤 위쪽 툴팁(`loading_tooltip`)을 보이며 닫기는 blocked와 같다. narrow는 액션이 본문 왼쪽 가장자리에 맞춰 다음 줄 |
 | `HtmlScriptMarker` | `tasty_ui_widgets::html_script_marker`(`HtmlScriptMarkerKind`) | Blocked = `LOCK` · `html_script_marker_fg()`, 클릭 가능 / Allowed = `SCRIPT`(design `scriptFile`) · `html_script_marker_allowed_fg()`, 툴팁만. 크기 `html_script_marker_size()`. 툴팁은 `placement_clear_of_native`(위 → 아래, 호출자가 넘긴 WebView 영역 회피) |
-| `HtmlSurfaceG` | `html_surface` | 탭 스트립 → `inset_banner_zone` 안의 배너 → `inset_content_rect`의 페이지 자리 |
+| `HtmlSurfaceG` | `html_surface` | 주소 띠 아래 페이지 위에 `floating_banner_zone`을 두고 한 장을 표시한다. |
+| `html-notices-one-at-a-time` | `html_remote_banner::draw_queue` | 크기, 원격, 스크립트, 카드가 없는 페이지를 같은 크기로 비교한다. |
 | `HsTab` | `tab` | `tab_height` · padding `spacing_sm` · gap `spacing_xs` · caption 라벨 · 활성 bg-panel + 하단 `tab_indicator_width` accent-primary · 오른쪽 separator |
 | `HsPage` | `page_stand_in` | 터미널 focused bg, mono micro 라벨 + surface-raised 막대 3개 |
 | `TermSurfaceG` | `term_surface` | 터미널 unfocused bg, 배너 없음 |
@@ -705,7 +705,7 @@ inset banner`, `banner` Section 다음). 배너와 마커는 본체가 호출할
 글리프 nudge 1과 제목↔본문 간격 2는 디자인이 primitive `size-1`·`size-2`를 직접 써서 역할 토큰이 없으므로
 위젯의 이름 붙은 상수에 배율만 적용한다. 재로드 커밋 뒤 120ms 페이드는 정적 예제에서 재현하지 않는다.
 
-### HTML remote content notice (inset 배너 · 주소 칸 표지)
+### HTML remote content notice (페이지 위 배너 · 주소 칸 표지)
 
 디자인 `gallery/overlays-banners/index.jsx`의 `#htmlremote` Section과
 `ui_kits/terminal/overlays/html_remote_banner.jsx`·`html_address_bar.jsx`(`trailing` 슬롯) ↔ 갤러리

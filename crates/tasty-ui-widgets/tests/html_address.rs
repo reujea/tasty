@@ -212,19 +212,6 @@ fn loading_reload_is_not_clickable() {
     assert_eq!(click(&ctx, &mut s, &v, p).action, HtmlAddressAction::None);
 }
 #[test]
-fn inset_stack_has_one_top_margin_and_gaps_between_and_after() {
-    let theme = tasty_themes::mocha_fallback();
-    assert_eq!(
-        html_address_content_inset(&theme, LogicalPx(40.0), &[]),
-        LogicalPx(40.0)
-    );
-    assert_eq!(
-        html_address_content_inset(&theme, LogicalPx(64.0), &[LogicalPx(60.0), LogicalPx(80.0)]),
-        LogicalPx(228.0)
-    );
-}
-
-#[test]
 fn failed_attempt_does_not_become_escape_revert_address() {
     let ctx = egui::Context::default();
     let mut s = HtmlAddressState::default();

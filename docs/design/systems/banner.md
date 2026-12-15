@@ -64,7 +64,7 @@ Popup은 독립 기능, Banner는 안내와 조치, Toast는 짧은 정보 표�
 - plugin이 제공한 본문의 줄 수는 min(3, 콘텐츠 높이에 들어가는 줄 수)이다. 넘치면 마지막으로 보이는 줄 끝을 말줄임한다. 실행 중 선언한 `size_hint`로 고정한 높이가 세 줄을 담지 못하면 담기는 줄까지만 보인다. 한 줄도 담지 못해도 한 줄은 그린다. plugin은 배너 콘텐츠를 자기 mesh로 그리므로 호스트가 이 규칙을 강제하지 못한다. 공용 위젯 `tasty_ui_widgets::plugin_banner_body`(상한 `PLUGIN_BANNER_BODY_MAX_ROWS` = 3, 디자인 규칙 상수이며 토큰 없음)를 쓰면 규칙을 따른다.
 - 잘린 plugin 본문의 전문은 호스트가 툴팁으로 보인다. 포인터가 본문 위에 `tooltip_delay()`만큼 머물면 배너 카드 아래 `tooltip_offset()`(4)에, 왼쪽을 본문 왼쪽에 맞춰 공용 Tooltip(`tooltip_max_width` 240)을 그린다. plugin mesh 밖에 그리므로 콘텐츠 영역에 잘리지 않고 포인터를 덮지 않는다. 전달 경로는 [egui-mesh 채널](../../dev-guide/egui-mesh-channel.md#잘린-본문의-툴팁--호스트가-그린다)에 있다.
 - 호스트 채널 밖에서 위젯을 쓰면 위젯이 본문 아래에 툴팁을 띄우고 위로는 띄우지 않는다. 화면 맨 위의 본문에서 위로 띄운 버블이 화면 안으로 당겨지면 포인터를 덮어 hover가 끊기기 때문이다.
-- HTML 스크립트 차단 배너가 늘어나면 inset 배치라 WebView 자리가 그만큼 아래로 밀린다. 액션 버튼은 줄을 바꾸지 않는다.
+- HTML 카드는 본문이 길어지면 페이지 위를 더 덮는다. 페이지의 시작점과 크기는 유지한다.
 
 ### 배너 위 버튼
 
@@ -83,19 +83,16 @@ Popup은 독립 기능, Banner는 안내와 조치, Toast는 짧은 정보 표�
 - 줄 사이는 같은 `banner_gap()`이고, 내린 버튼은 본문 왼쪽 가장자리(글리프 + `banner_gap()`)에서 시작한다. 좁은 배치에서 글 열은 오른쪽 위 닫기 칸(`banner_gap()` + 닫기 버튼 폭)을 뺀 폭을 쓴다.
 - 다시 시도 중(비활성 + 앞 Spinner, 라벨 유지)과 Retry all 도 내린 줄에서 같은 모양이다.
 - 내용 안에 ×를 그리는 배너(크기 동기 실패)와 셸 모서리 닫기 슬롯을 쓰는 배너(HTML 스크립트 차단) 모두 액션 버튼만 내리고 ×는 오른쪽 위에 남는다. 크기 동기 실패 배너는 공용 행 배치(`ActionRow`)가 넓을 때 버튼과 ×를 나란히, 좁을 때 따로 놓는다.
-- 본체 BannerManager는 슬롯마다 스코프 폭으로 판정해 크기 동기 실패 배너에 넘긴다. HTML 스크립트 차단 배너는 surface 폭으로 판정한다(아래 inset 배치).
+- BannerManager가 슬롯마다 스코프 폭을 기준으로 좁은 배치를 정한다.
 
-### inset 배치
+### WebView 위의 HTML 안내
 
-일반 배너는 WebView 위에서도 floating으로 표시한다. HTML 화면의 전용 안내는 inset 배치를 사용한다.
+주소 띠가 있으면 그 아래부터, 없으면 페이지 위쪽부터 상·좌·우에 8px 여백을 둔다. 카드만 네이티브 WebView의 그림과 마우스 입력에서 제외한다. 페이지 좌표와 키보드 포커스는 유지한다. [오버레이 처리](webview.md)를 따른다.
 
-- 셸·패딩·닫기 슬롯은 floating과 같다. 같은 `banner_shell`을 쓴다.
-- margin: **상·좌·우 8px(`banner_margin()`) + 하 8px(`banner_inset_gap()`)**. 네 변 모두 margin을 둔다.
-- 콘텐츠 rect가 배너만큼 줄어든다. 네이티브 콘텐츠는 배너 카드 아래 `banner_inset_gap()` 뒤에서 시작하고 배너가 콘텐츠를 덮지 않는다.
-- 배너를 표시하거나 치울 때 콘텐츠 rect는 한 번 바뀐다. rect 변화에 애니메이션을 두지 않는다.
-- 기하는 `tasty_ui_widgets::inset_banner_zone`(배너를 둘 영역)과 `inset_content_rect`(카드 아래 콘텐츠 rect)가 계산한다.
-- 첫 사용처는 HTML surface의 스크립트 차단 안내다. 스코프는 그 surface 하나이며 옆 surface에는 배너가 없다. 배너 view는 `tasty_ui_widgets::html_script_banner`, 닫거나 허용한 뒤 탭 라벨 뒤에 남는 표지는 `html_script_marker`다. 본체는 `src/adapters/ui/surface/html_script_banner.rs`가 webview chrome 위에 배너를 그리고, 카드 아래 `banner_inset_gap`까지의 높이만큼 WebView 영역을 줄인다. surface 폭이 `banner_narrow_below()` 미만이면 narrow 배치를 쓴다. 허용 버튼은 셸 안에서 그리므로 배너 버튼 박스를 쓴다. 닫기(×)는 셸 밖에 겹쳐 그리는 Ghost IconButton이라 이 규칙의 대상이 아니다. surface가 새 문서를 로드하는 동안(commit 전) 허용 버튼은 비활성이며 배너 버튼 박스가 아니라 공용 disabled 규칙(중립 상자, disabled ink, opacity 없음)을 따른다.
-- 같은 surface의 원격 콘텐츠 차단 안내(`tasty_ui_widgets::html_remote_banner`)도 inset 배너다. 셸·단계·좁은 배치·닫기 규칙은 스크립트 안내와 같고 글리프만 globeOff(`html-remote-banner-glyph`)다. 한 surface의 inset 안내는 합치지 않고 크기 안내(mirror) → 원격 → 스크립트 순서로 따로 쌓는다. 카드마다 위 `banner_margin()`, 아래 `banner_inset_gap()`을 두며 카드 사이 간격도 8이다. 본체 배치는 `src/adapters/ui/surface/html_script_banner.rs::draw_stack`이다. 원격 안내를 닫거나 허용한 뒤 남는 표지는 탭이 아니라 주소 입력란 끝(`html_remote_marker`)에 둔다.
+- `BannerManager`는 Surface 범위마다 한 장을 표시하고 최대 다섯 장을 대기시킨다. 함께 들어온 안내는 크기 → 원격 콘텐츠 → 스크립트 순서다. 늦은 요청과 대기 중인 표지 클릭은 보이는 카드를 교체하지 않는다. 다른 플러그인 카드도 같은 순서를 지킨다.
+- `inset_notices` 능력은 크기 안내를, `script_gate`는 원격·스크립트 안내를 켠다. 사용자가 열거나 선택한 문서의 현재 단계만 표시한다. 허용·닫기는 해당 문서 또는 수신 요청에 묶인다. 로딩 중에는 허용 버튼이 비활성이고 설명 아래 스피너와 이유가 나온다.
+- `html-size`, `html-remote`, `html-script`는 만료 시간이 없는 호스트 카드다. 닫히거나 상태가 사라지면 다음 카드가 같은 자리에 보인다. 크기 카드의 대기 수는 전송할 파일 수다.
+
 
 ### 탭 스트립 툴팁
 
@@ -265,7 +262,7 @@ mirror 가 서버의 이름을 아직 받지 못했거나 이름을 보내지 �
 
 ## 구조
 
-배너 관리자는 `src/adapters/ui/banner.rs`에 있다. 셸 그리기(`banner_shell`)와 inset 기하는 본체와 갤러리가 함께 쓰도록 `crates/tasty-ui-widgets/src/banner.rs`에 둔다. GUI가 없어도 쓰는 `BannerId`·`BannerScope`는 `crates/tasty-model/src/ui_kind/banner_kind.rs`에 둔다([model-view-split](../../dev-guide/model-view-split.md)).
+배너 관리자는 `src/adapters/ui/banner.rs`에 있다. 셸 그리기(`banner_shell`)와 카드 영역 계산는 본체와 갤러리가 함께 쓰도록 `crates/tasty-ui-widgets/src/banner.rs`에 둔다. GUI가 없어도 쓰는 `BannerId`·`BannerScope`는 `crates/tasty-model/src/ui_kind/banner_kind.rs`에 둔다([model-view-split](../../dev-guide/model-view-split.md)).
 
 | 타입 | 역할 |
 |---|---|
@@ -308,4 +305,4 @@ mirror 가 서버의 이름을 아직 받지 못했거나 이름을 보내지 �
 
 ## HTML 원격 수신 카드
 
-공용 `tasty_ui_widgets::html_size_banner`는 큰 파일의 Decline/Allow와 문서 누적 정지의 Stop/Continue를 그린다. 같은 inset 셸과 배너 버튼 박스를 사용하고 닫기 버튼이나 자동 포커스를 두지 않는다. Decline·Stop은 `Ground::Raised` ghost라 쉴 때 `button_ghost_raised_fg()`, hover 때 `button_ghost_raised_fg_hover()`를 읽는다. 파일 경로는 mono 왼쪽 말줄임, 크기는 warning Tag(`tag_bg()` 위 `tag_warning_fg()`), 추가 대기 수는 본문 글자색이다. 좁은 surface에서는 두 버튼을 본문 왼쪽 가장자리에 맞춰 다음 줄에 둔다. `html_receive_state`는 receiving 스피너·paused 다운로드 glyph·끊김·macOS 웹주소 미지원 안내를 같은 토큰으로 그린다. 갤러리의 HTML 주소 배치 예제가 두 위젯을 소비하며, native 전송 연결 여부는 [전송 계약](../../dev-guide/html-transfer.md)이 정한다.
+공용 `tasty_ui_widgets::html_size_banner`는 큰 파일의 Decline/Allow와 문서 누적 정지의 Stop/Continue를 그린다. 같은 배너 셸과 배너 버튼 박스를 사용하고 닫기 버튼이나 자동 포커스를 두지 않는다. Decline·Stop은 `Ground::Raised` ghost라 쉴 때 `button_ghost_raised_fg()`, hover 때 `button_ghost_raised_fg_hover()`를 읽는다. 파일 경로는 mono 왼쪽 말줄임, 크기는 warning Tag(`tag_bg()` 위 `tag_warning_fg()`), 추가 대기 수는 본문 글자색이다. 좁은 surface에서는 두 버튼을 본문 왼쪽 가장자리에 맞춰 다음 줄에 둔다. `html_receive_state`는 receiving 스피너·paused 다운로드 glyph·끊김·macOS 웹주소 미지원 안내를 같은 토큰으로 그린다. 갤러리의 HTML 주소 배치 예제가 두 위젯을 소비하며, native 전송 연결 여부는 [전송 계약](../../dev-guide/html-transfer.md)이 정한다.

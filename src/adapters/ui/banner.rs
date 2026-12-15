@@ -3,6 +3,7 @@
 //! 사용자 동작에서 시작한 안내에 사용하며 강제 표시 시험은 디버그 경로로 제한한다.
 //! 자세한 동작은 docs/design/systems/banner.md와 docs/design/systems/popup.md을 따른다.
 
+pub(crate) mod web_notice;
 use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
 use tasty_plugin_protocol::{BannerCloseReason, BannerDecl, BannerScopeKind};
@@ -288,6 +289,7 @@ impl ScopeLane {
 
 #[derive(Default)]
 pub struct BannerManager {
+    web_frames: HashMap<u32, web_notice::WebFrame>,
     #[cfg(debug_assertions)]
     pub(crate) owner_window: Option<u64>,
     scopes: HashMap<BannerScope, ScopeLane>,
@@ -664,6 +666,7 @@ impl BannerManager {
 /// hovered이면 아래 터미널·구분선에 마우스 입력을 전달하지 않는다.
 #[derive(Clone)]
 pub struct BannerDrawResult {
+    pub(crate) web_actions: web_notice::WebActions,
     pub hovered: bool,
     /// 더보기 클릭의 범위와 버튼 좌표. 호출자가 context menu를 여는 데 쓴다.
     pub more_clicked: Option<(BannerScope, egui::Rect)>,
@@ -696,7 +699,13 @@ impl BannerManager {
         self.last_tick = Some(now);
 
         self.plugin_mesh_slots.clear();
-
+        let frames = std::mem::take(&mut self.web_frames);
+        let mut web_actions = web_notice::WebActions::default();
+        for &(sid, _) in &draw_ctx.surface_rects {
+            if !frames.contains_key(&sid) && self.scopes.contains_key(&BannerScope::Surface(sid)) {
+                self.sync_web_notices(sid, Default::default());
+            }
+        }
         struct Slot {
             instance_id: BannerInstanceId,
             scope: BannerScope,
@@ -733,6 +742,15 @@ impl BannerManager {
                 } => Some((*anchor, names.clone(), *retrying)),
                 _ => None,
             };
+            let mut zone = zone;
+            if let BannerScope::Surface(sid) = banner.scope
+                && let Some(frame) = frames.get(&sid)
+            {
+                zone.min.y = frame.top + theme.banner_margin().value();
+                if !zone.is_positive() {
+                    continue;
+                }
+            }
             slots.push(Slot {
                 instance_id: banner.instance_id,
                 scope: banner.scope.clone(),
@@ -792,6 +810,28 @@ impl BannerManager {
 
                     let mut mesh_content_rect: Option<egui::Rect> = None;
                     let mut child = ui_at(area_ui, slot.zone);
+                    if let BannerScope::Surface(sid) = slot.scope
+                        && slot.mesh.is_none()
+                        && matches!(
+                            slot.id,
+                            web_notice::SIZE | web_notice::REMOTE | web_notice::SCRIPT
+                        )
+                    {
+                        if let Some(frame) = frames.get(&sid) {
+                            child.set_opacity(opacity);
+                            if let Some(rect) = frame.draw(
+                                slot.id,
+                                &mut child,
+                                theme,
+                                slot.narrow,
+                                banner_hovered,
+                                &mut web_actions,
+                            ) {
+                                next_card_rects.insert(card_key, rect.intersect(slot.zone));
+                            }
+                        }
+                        continue;
+                    }
                     let card_rect = banner_shell(&mut child, theme, opacity, |ui| {
                         if let Some((_, instance, height)) = &slot.mesh {
                             // 우측 제어 버튼 영역을 빼고 플러그인 mesh의 합성 영역을 확보한다.
@@ -951,6 +991,7 @@ impl BannerManager {
         }
 
         BannerDrawResult {
+            web_actions,
             hovered: hovered_any,
             more_clicked,
             layer: egui::LayerId::new(egui::Order::Foreground, egui::Id::new("banner_layer")),

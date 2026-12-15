@@ -87,6 +87,12 @@ impl HtmlScriptState {
         }
     }
 
+    /// 큰 파일을 받기 전에는 아직 commit할 문서가 없을 수 있다. 사용자가 고른
+    /// 첫 탭과 직접 요청한 탐색은 포함하고, 호스트가 교체한 문서는 다시 선택할 때까지 기다린다.
+    pub fn viewed_for_receive_notice(&self) -> bool {
+        self.viewed_before_commit || (self.banner.viewed && !self.host_requested_load)
+    }
+
     /// commit이나 로드 종료로 이번 로드에 걸린 표지를 내린다.
     pub(super) fn end_load_marks(&mut self) {
         self.host_requested_load = false;
