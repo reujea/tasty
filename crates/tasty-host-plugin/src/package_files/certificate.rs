@@ -1,4 +1,5 @@
 //! Verify the signed file list of an extracted plugin before considering legacy trust.
+pub mod archive;
 use super::{PackageFiles, ordinary};
 use anyhow::{Context, Result, ensure};
 use ed25519_dalek::{Signature, VerifyingKey};
@@ -163,7 +164,7 @@ mod tests {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
 
-    fn fixture() -> (tempfile::TempDir, SigningKey, Root, Payload) {
+    pub(super) fn fixture() -> (tempfile::TempDir, SigningKey, Root, Payload) {
         let dir = tempfile::tempdir().unwrap();
         fs::write(
             dir.path().join("tasty-plugin.toml"),
@@ -212,7 +213,7 @@ command = "viewer"
         (dir, key, root, payload)
     }
 
-    fn issue(dir: &Path, key: &SigningKey, payload: Payload) {
+    pub(super) fn issue(dir: &Path, key: &SigningKey, payload: Payload) {
         let signature = hex::encode(key.sign(&payload.signed_bytes().unwrap()).to_bytes());
         fs::write(
             dir.join(PROOF),

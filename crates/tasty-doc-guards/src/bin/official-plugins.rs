@@ -514,7 +514,11 @@ fn check_entries(archive_dir: &Path, item: &PlanItem) -> Unpacked {
         )]);
     }
     let mut problems = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
     for (name, line) in names.iter().zip(&long) {
+        if !seen.insert(name.trim_end_matches('/')) {
+            problems.push(format!("{}: 중복 아카이브 항목: {name}", item.file));
+        }
         if !entry_name_is_safe(name, &item.id) {
             problems.push(format!(
                 "{}: 아카이브 항목이 안전하지 않다: {name}",

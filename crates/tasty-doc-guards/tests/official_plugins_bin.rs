@@ -656,3 +656,21 @@ fn unpack_rejects_a_hard_link_whose_mode_claims_a_regular_file() {
     );
     assert!(!out_dir.join("com.tasty.alpha").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn unpack_rejects_repeated_members_even_if_the_archive_hash_is_locked() {
+    let scratch = Scratch::new("official-plugins-duplicates");
+    let (lock, dl) = fixture(scratch.path());
+    let destination = scratch.path().join("out");
+    let archive = evil_archive(
+        scratch.path(),
+        &["com.tasty.alpha", "com.tasty.alpha/tasty-plugin.toml"],
+        |base| write_exe(&base.join("com.tasty.alpha/tasty-plugin-alpha")),
+    );
+    replace_alpha(&lock, &dl, &archive);
+    let out = run(&unpack_args(&lock, &dl, &destination));
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert!(text(&out).contains("중복 아카이브 항목"), "{}", text(&out));
+    assert!(!destination.join("com.tasty.alpha").exists());
+}
