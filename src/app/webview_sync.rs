@@ -923,6 +923,31 @@ fn sync_webviews(
     );
     // 표시를 적용한 뒤 게시 키 쥘 곳 WebView 에 OS 키 포커스를 준다. 회수가 모두 이 앞이라 두 자식이 다투지 않는다.
     let webviews: Vec<_> = view.webviews.iter().map(|(sid, wv)| (*sid, wv)).collect();
+    #[cfg(target_os = "linux")]
+    {
+        let cards = view.state.toasts.card_rects();
+        let cut = published.filter(|sid| {
+            if cards.is_empty() || !revealed.contains(sid) {
+                return false;
+            }
+            let Some(page) = active_physical.get(sid) else {
+                return false;
+            };
+            let Some((x, y)) = view
+                .webviews
+                .get(sid)
+                .and_then(|wv| wv.pointer_routed_position())
+            else {
+                return false;
+            };
+            let x = crate::model::PhysicalPx(page.x.value().round() + x as f32);
+            let y = crate::model::PhysicalPx(page.y.value().round() + y as f32);
+            cards
+                .iter()
+                .any(|card| card.to_physical(scale_factor as f32).contains(x, y))
+        });
+        view.state.webview_key_give.observe_pointer_cut(cut);
+    }
     let held_give = key_give::give_webview_key_focus(
         &mut view.state.webview_key_give,
         &view.webview_key_bridge,

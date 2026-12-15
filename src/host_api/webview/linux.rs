@@ -725,7 +725,7 @@ impl PlatformWebView {
         self.x11_focus_is_inside()
             || (!self.shape.borrow().overlay_holds_pointer()
                 && self.x11_focus_routes_by_pointer()
-                && self.x11_pointer_is_inside())
+                && self.x11_pointer_position().is_some())
     }
 
     /// 포커스 창이 PointerRoot이거나 이 WebView 창의 조상이면 참이다.
@@ -760,8 +760,22 @@ impl PlatformWebView {
         false
     }
 
-    /// 포인터가 이 WebView 창의 사각형 안에 있는지. 숨겨진 창도 마지막 위치로 판정한다.
-    fn x11_pointer_is_inside(&self) -> bool {
+    /// X 포커스가 조상 창에 있을 때 포인터 아래에 생기는 구멍은 키까지 부모 창으로 돌린다.
+    /// 페이지에 직접 포커스를 줄지는 기존 키 포커스 판정에서 정한다.
+    pub(crate) fn pointer_routed_position(&self) -> Option<(i32, i32)> {
+        self.assert_origin_thread();
+        if self.xfixes.is_none()
+            || self.shape.borrow().overlay_holds_pointer()
+            || self.x11_focus_is_inside()
+            || !self.x11_focus_routes_by_pointer()
+        {
+            return None;
+        }
+        self.x11_pointer_position()
+    }
+
+    /// 숨겨진 창도 마지막 창 위치를 기준으로 포인터 좌표를 구한다.
+    fn x11_pointer_position(&self) -> Option<(i32, i32)> {
         let (mut root, mut child): (std::os::raw::c_ulong, std::os::raw::c_ulong) = (0, 0);
         let (mut root_x, mut root_y, mut x, mut y): (
             std::os::raw::c_int,
@@ -786,7 +800,7 @@ impl PlatformWebView {
             )
         };
         if same_screen == 0 {
-            return false;
+            return None;
         }
         let (mut geo_root, mut gx, mut gy): (
             std::os::raw::c_ulong,
@@ -813,7 +827,7 @@ impl PlatformWebView {
                 &mut depth,
             )
         };
-        ok != 0 && x >= 0 && y >= 0 && (x as u32) < width && (y as u32) < height
+        (ok != 0 && x >= 0 && y >= 0 && (x as u32) < width && (y as u32) < height).then_some((x, y))
     }
 
     fn x11_focus_is_inside(&self) -> bool {

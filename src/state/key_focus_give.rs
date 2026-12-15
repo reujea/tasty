@@ -21,6 +21,8 @@ pub(crate) struct KeyFocusGive {
     released: BTreeSet<u32>,
     /// 저장한 창 소유 표본(`Owned`·`NotOwned`). `Unknown` 표본은 저장하지 않는다.
     window: Option<WindowSample>,
+    #[cfg(target_os = "linux")]
+    pointer_cut: Option<u32>,
 }
 
 impl KeyFocusGive {
@@ -70,6 +72,17 @@ impl KeyFocusGive {
         self.window = Some(WindowSample::NotOwned);
     }
 
+    /// Reconsider once on entering a toast hole, never every repaint.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn observe_pointer_cut(&mut self, cut: Option<u32>) {
+        if self.pointer_cut != cut {
+            self.pointer_cut = cut;
+            if let Some(sid) = cut {
+                self.reopen(sid);
+            }
+        }
+    }
+
     /// 그 surface 를 판정했는지.
     pub(crate) fn judged(&self, surface_id: u32) -> bool {
         self.judged == Some(surface_id)
@@ -91,4 +104,21 @@ impl KeyFocusGive {
             self.judged = None;
         }
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn pointer_cut_reopens_only_the_current_holder_once_per_entry() {
+    let mut record = KeyFocusGive::default();
+    record.judge(7, None);
+    record.observe_pointer_cut(Some(8));
+    assert!(record.judged(7));
+    record.observe_pointer_cut(Some(7));
+    assert!(!record.judged(7));
+    record.judge(7, None);
+    record.observe_pointer_cut(Some(7));
+    assert!(record.judged(7));
+    record.observe_pointer_cut(None);
+    record.observe_pointer_cut(Some(7));
+    assert!(!record.judged(7));
 }
