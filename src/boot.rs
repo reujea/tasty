@@ -30,6 +30,8 @@ pub(crate) mod locale_font;
 #[cfg(not(feature = "gui"))]
 mod observer_drain;
 pub(crate) mod os;
+#[cfg(not(feature = "gui"))]
+mod plugin_terminal;
 #[cfg(feature = "gui")]
 pub(crate) mod single_instance;
 #[cfg(feature = "gui")]
@@ -133,6 +135,15 @@ pub fn run() -> anyhow::Result<std::process::ExitCode> {
         cli_routing::Routed::AlreadyHandled => Ok(()),
         cli_routing::Routed::Subcommand(cmd, port_file, envelope) => {
             locale::init();
+            #[cfg(not(feature = "gui"))]
+            if !cfg!(debug_assertions)
+                && let cli::Commands::Plugin { command } = &cmd
+                && plugin_terminal::handles(command)
+            {
+                envelope.refuse_if_set();
+                return plugin_terminal::run(command, port_file.as_deref())
+                    .map(|_| std::process::ExitCode::SUCCESS);
+            }
             cli::run_client_with(cmd, port_file.as_deref(), envelope)
         }
         cli_routing::Routed::AugmentedHelp => run_augmented_help(),

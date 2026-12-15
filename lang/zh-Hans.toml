@@ -2334,6 +2334,12 @@ enable_waiting = "插件 '{}' 仍在启动（启动代次 {}）；最多等待 {
 enable_failed = "插件 '{}' 未能启动（{}）：{}。使用 tasty plugin logs {} 查看详情。"
 enable_cancelled = "插件 '{}' 在连接前已被关闭或重启"
 enable_still_starting = "插件 '{}' 在 {} 秒后仍在启动；使用 tasty plugin show {} 查看"
+review_install = "安装 {} {}。{}"
+review_update = "更新 {} {}。{}"
+review_remove = "移除 {} {}。"
+review_excluded = "已排除 {}。{}"
+review_certified = "整个软件包已通过认证。"
+review_partial = "部分插件未能更新。"
 unverified_refused = """
 警告：插件 '{}' 未经验证。{} Tasty 无法确认其作者或文件是否未经更改。插件以当前账户的访问权限作为程序运行：可以读取和更改文件、使用网络以及启动其他程序。未安装任何内容。
 如果信任其来源，仍可使用以下命令安装：

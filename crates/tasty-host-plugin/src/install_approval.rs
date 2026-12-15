@@ -4,6 +4,22 @@
 pub mod os;
 pub mod record;
 
+/// A short, nonblocking commit barrier. A prompt never holds the server's launch path.
+pub fn file_lock(home: &std::path::Path, writing: bool) -> anyhow::Result<std::fs::File> {
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(home.join("plugin-files.lock"))?;
+    if writing {
+        file.try_lock()?;
+    } else {
+        file.try_lock_shared()?;
+    }
+    Ok(file)
+}
+
 use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

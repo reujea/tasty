@@ -114,6 +114,7 @@ pub(crate) fn try_send_request<T>(
 pub struct PluginProcess {
     /// Async replies must identify this owner rather than a later process with the same plugin ID.
     reply_binding: Arc<()>,
+    pub(crate) approval_revision: Option<[u8; 32]>,
     pub plugin_id: String,
     child: Option<Child>,
     /// 직렬화한 요청 줄. 바이트 상한을 검사한 결과를 writer가 그대로 쓴다.
@@ -225,6 +226,7 @@ impl PluginProcess {
         );
         Self {
             reply_binding: Arc::new(()),
+            approval_revision: None,
             plugin_id: plugin_id.into(),
             child: None,
             req_tx,
@@ -271,9 +273,32 @@ impl PluginProcess {
         reaper: &crate::reaper::PluginReaper,
         ledger: &Arc<ChannelLedger>,
     ) -> anyhow::Result<Self> {
+        let _launch = if cfg!(debug_assertions) {
+            None
+        } else {
+            let home = package
+                .dir
+                .parent()
+                .and_then(std::path::Path::parent)
+                .ok_or_else(|| anyhow::anyhow!("plugin directory unavailable"))?;
+            Some(crate::install_approval::file_lock(home, false)?)
+        };
         crate::package_files::certificate::verify(&package.dir)
             .map_err(|error| anyhow::anyhow!("plugin artifact mismatch: {error:#}"))?;
         crate::install_approval::record::require_current(&package.dir, &package.manifest.id)?;
+        let approval_revision = if let Some(home) = package
+            .dir
+            .parent()
+            .and_then(std::path::Path::parent)
+            .filter(|_| !cfg!(debug_assertions))
+        {
+            Some(crate::install_approval::record::revision(
+                home,
+                &package.manifest.id,
+            )?)
+        } else {
+            None
+        };
         let token = generate_token();
         std::fs::create_dir_all(log_dir).ok();
         let log_path = log_dir.join(format!("{}.log", sanitize_id(&package.manifest.id)));
@@ -352,6 +377,7 @@ impl PluginProcess {
         };
         Ok(Self {
             reply_binding: Arc::new(()),
+            approval_revision,
             plugin_id: package.manifest.id.clone(),
             child: Some(child),
             req_tx,

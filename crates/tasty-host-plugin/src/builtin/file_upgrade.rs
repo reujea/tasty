@@ -76,6 +76,27 @@ pub fn prepare(
     restore: &[String],
     restore_all: bool,
 ) -> std::io::Result<Plan> {
+    prepare_for(
+        root,
+        bundle,
+        known,
+        before,
+        (force, restore, restore_all),
+        Origin::Host,
+        |_| {},
+    )
+}
+
+pub fn prepare_for(
+    root: PathBuf,
+    bundle: Option<PathBuf>,
+    known: PathBuf,
+    before: PluginsConfig,
+    selection: (bool, &[String], bool),
+    origin: Origin,
+    report: fn(std::fmt::Arguments<'_>),
+) -> std::io::Result<Plan> {
+    let (force, restore, restore_all) = selection;
     let known_path = known;
     let known = crate::known_plugins::KnownPlugins::load_from(known_path.clone())?;
     let mut after = before.clone();
@@ -100,8 +121,13 @@ pub fn prepare(
         })
         .collect();
     if !cfg!(debug_assertions) {
-        approve_writes(&mut entries, install_approval::os::authorize)
-            .map_err(std::io::Error::other)?;
+        approve_writes(
+            &mut entries,
+            origin,
+            report,
+            install_approval::os::authorize,
+        )
+        .map_err(std::io::Error::other)?;
         // Keep removal flags on excluded or missing packages. No restore intent is committed
         // until all selected files have been reviewed and the matching OS request returned.
         let chosen: Vec<_> = entries
@@ -145,13 +171,15 @@ pub fn prepare(
 
 fn approve_writes(
     entries: &mut [Entry],
+    origin: Origin,
+    report: fn(std::fmt::Arguments<'_>),
     authorize: impl FnOnce(install_approval::Request) -> install_approval::ApprovalReply,
 ) -> anyhow::Result<()> {
     let paths = entries.iter().filter_map(|entry| match entry {
         Entry::Write(write) => Some(write.source.clone()),
         Entry::Done(_) => None,
     });
-    let (review, refused) = Review::prepare(Operation::Update, Origin::Host, paths)?;
+    let (review, refused) = Review::prepare(Operation::Update, origin, paths)?;
     for entry in entries.iter_mut() {
         let Entry::Write(write) = entry else {
             continue;
@@ -163,6 +191,33 @@ fn approve_writes(
                     reason: item.reason.clone(),
                 },
             });
+        }
+    }
+    if origin == Origin::CliTerminal {
+        for entry in entries.iter() {
+            if let Entry::Done(BuiltinUpgradeItem {
+                id,
+                action: BuiltinUpgradeAction::Failed { reason },
+            }) = entry
+            {
+                report(format_args!(
+                    "{}",
+                    tasty_i18n::t_args("cli.plugin.review_excluded", &[id, reason])
+                ));
+            }
+        }
+        if let Some(batch) = &review {
+            for (id, version) in batch.request().packages() {
+                if let Some(cert) = batch.certification(id) {
+                    report(format_args!(
+                        "{}",
+                        tasty_i18n::t_args(
+                            "cli.plugin.review_update",
+                            &[id, version, cert.description()]
+                        )
+                    ));
+                }
+            }
         }
     }
     let Some(review) = review else {
@@ -409,7 +464,7 @@ fn validate_prepared(write: &Write, copied: &Path) -> std::io::Result<Manifest> 
 pub(super) fn verify_trust(
     spec: &BuiltinSpec,
     src: &Path,
-    dest: &Path,
+    _dest: &Path,
     known: &crate::known_plugins::KnownPlugins,
 ) -> Result<(), BuiltinUpgradeItem> {
     // 이 Tasty가 받아들이지 못할 번들로 파일을 바꾸거나 실행 중인 플러그인을 멈추지 않는다.
@@ -452,9 +507,7 @@ pub(super) fn verify_trust(
                 );
                 Err(BuiltinUpgradeItem {
                     id: spec.id.into(),
-                    action: BuiltinUpgradeAction::Skipped {
-                        installed_version: read_installed_version(dest).map(|v| v.to_string()),
-                        bundle_version: None,
+                    action: BuiltinUpgradeAction::Failed {
                         reason: "untrusted: UnknownKey".into(),
                     },
                 })
@@ -463,9 +516,7 @@ pub(super) fn verify_trust(
                 tracing::warn!("builtin '{}' bundle signature check failed: {e}", spec.id);
                 Err(BuiltinUpgradeItem {
                     id: spec.id.into(),
-                    action: BuiltinUpgradeAction::Skipped {
-                        installed_version: read_installed_version(dest).map(|v| v.to_string()),
-                        bundle_version: None,
+                    action: BuiltinUpgradeAction::Failed {
                         reason: format!("signature-invalid: {e}"),
                     },
                 })
@@ -476,7 +527,6 @@ pub(super) fn verify_trust(
     {
         // debug 빌드는 서명 검증 결과를 로그로만 남기고 설치를 건너뛰지 않으므로
         // 설치 대상 경로를 읽을 일이 없다 — release 갈래에서만 쓰인다.
-        let _ = dest;
         match crate::bundle_sig::verify_bundle_signature_with(src, known) {
             Ok(_) => {}
             Err(e) => {
@@ -563,9 +613,23 @@ command="unused"
         let (write, config) = retirement_gap_plan(home.path());
         let dest = write.destination.clone();
         let mut entries = [Entry::Write(write)];
-        assert!(approve_writes(&mut entries, |r| r.finish(AuthResult::Cancelled)).is_err());
+        assert!(
+            approve_writes(
+                &mut entries,
+                Origin::Host,
+                |_| {},
+                |r| r.finish(AuthResult::Cancelled)
+            )
+            .is_err()
+        );
         assert!(!dest.exists());
-        approve_writes(&mut entries, |r| r.finish(AuthResult::Approved)).unwrap();
+        approve_writes(
+            &mut entries,
+            Origin::Host,
+            |_| {},
+            |r| r.finish(AuthResult::Approved),
+        )
+        .unwrap();
         let [Entry::Write(write)] = entries else {
             panic!("expected a write")
         };

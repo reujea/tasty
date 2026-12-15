@@ -9,6 +9,15 @@ static NAMESPACES_POISON_REPORTED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 impl PluginManager {
+    /// Repeated rescans must leave an unchanged live process alone.
+    pub fn running_installation_changed(&self, home: &std::path::Path, id: &str) -> bool {
+        self.processes.get(id).is_some_and(|process| {
+            !self.packages.iter().any(|p| p.manifest.id == id)
+                || process.approval_revision
+                    != crate::install_approval::record::revision(home, id).ok()
+        })
+    }
+
     /// 반복된 기동 실패로 자동 비활성화됐는지 확인한다. 수동 enable로 해제할 수 있다.
     pub fn is_auto_disabled(&self, plugin_id: &str) -> bool {
         self.auto_disabled.contains(plugin_id)

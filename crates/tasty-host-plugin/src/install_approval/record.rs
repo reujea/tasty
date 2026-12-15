@@ -296,6 +296,10 @@ pub fn require_current(dir: &Path, id: &str) -> Result<()> {
     }
 }
 
+pub(crate) fn revision(home: &Path, id: &str) -> io::Result<[u8; 32]> {
+    Ok(Sha256::digest(fs::read(location(home, id))?).into())
+}
+
 pub fn forget(home: &Path, id: &str) -> io::Result<()> {
     let path = location(home, id);
     if !path.try_exists()? {

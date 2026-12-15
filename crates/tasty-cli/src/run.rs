@@ -489,6 +489,16 @@ fn run_dynamic_client_polling(
     }
 }
 
+pub fn rescan_headless_plugins(ids: &[String], restart_running: bool) -> Result<()> {
+    let port = crate::port_file::read_port(None)?;
+    let mut conn = IpcConnection::new(connect_ipc_from(port, None)?)?;
+    conn.send(&crate::request::rpc_request(
+        "plugin.rescan",
+        serde_json::json!({"ids": ids,"restart_running":restart_running}),
+    ))?;
+    Ok(())
+}
+
 /// Run the CLI client: connect to a running tasty instance and execute the command.
 ///
 /// stdout 이 파이프 조기 종료(EPIPE)로 닫히면 조용히 `Ok(())` — 종료 코드 0(docs/dev-guide/cli-structure.md#stdout-출력-outrs).

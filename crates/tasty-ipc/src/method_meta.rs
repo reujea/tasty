@@ -769,6 +769,7 @@ pub const METHOD_TABLE: &[(&str, MethodMeta)] = {
         ("plugin.list", local_only(Read)),
         ("plugin.show", local_only(Read)),
         ("plugin.extension.list", local_only(Read)),
+        ("plugin.rescan", local_only(Mutate).kept_by_app_layer()),
         ("plugin.install", local_only(Mutate).kept_by_app_layer()),
         ("plugin.remove", local_only(Idempotent)),
         ("plugin.enable", local_only(Idempotent)),

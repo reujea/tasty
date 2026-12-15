@@ -304,6 +304,22 @@ impl PluginManager {
         }
     }
 
+    /// A terminal commit has already replaced the files. Restart only a previously live,
+    /// still approved and enabled package, after the old generation is gone.
+    pub fn retire_replaced_installation(&mut self, id: &str, restart: bool) {
+        if restart
+            && !self.config.is_disabled(id)
+            && self.packages.iter().any(|pkg| pkg.manifest.id == id)
+            && let Some(process) = self.processes.remove(id)
+        {
+            self.start_tracker.cancelled(id);
+            self.retire_process(id, process, true);
+            self.forget_plugin_runtime(id, "terminal update");
+        } else {
+            self.begin_file_swap(id, true);
+        }
+    }
+
     /// Report whether this completion actually started a new process, excluding an existing one.
     pub fn finish_file_swap(&mut self, id: &str) -> anyhow::Result<bool> {
         let already_running = self.is_running(id);

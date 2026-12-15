@@ -33,6 +33,15 @@ pub enum Certification {
     Certified(Issuer),
 }
 
+impl Certification {
+    pub fn description(&self) -> &'static str {
+        match self {
+            Self::Uncertified => tasty_i18n::t("plugins.artifact_uncertified"),
+            Self::Certified(_) => tasty_i18n::t("cli.plugin.review_certified"),
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Certificate {

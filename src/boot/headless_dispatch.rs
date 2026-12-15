@@ -228,6 +228,20 @@ fn intercept_app_layer(
     ) {
         return hit;
     }
+    if cmd.request.method == "plugin.rescan" {
+        use crate::ipc::protocol::JsonRpcResponse;
+        let rpc_id = cmd.request.id.clone().unwrap_or_default();
+        super::headless_plugins::ensure_plugin_manager_metadata(app, &engine.as_ref());
+        let response = match super::plugin_terminal::rescan(
+            app.plugin_manager.as_mut(),
+            &cmd.request.params,
+        ) {
+            Ok(()) => JsonRpcResponse::success(rpc_id, serde_json::json!({})),
+            Err(e) => JsonRpcResponse::error(rpc_id, -32000, e.to_string()),
+        };
+        send_response(&cmd.response_tx, response);
+        return Some(Intercepted::Answered);
+    }
     if cmd.request.method == "timer.list" {
         let resp = crate::ipc::protocol::JsonRpcResponse::success(
             cmd.request.id.clone().unwrap_or(serde_json::Value::Null),

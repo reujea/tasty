@@ -5,7 +5,6 @@
 pub mod banner_render;
 #[cfg(feature = "gui")]
 pub mod key_dispatch;
-#[cfg(feature = "gui")]
 pub mod manifest_validate;
 pub mod mesh_forward;
 #[cfg(feature = "gui")]

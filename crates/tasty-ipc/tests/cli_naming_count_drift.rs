@@ -27,7 +27,7 @@ const EXPECTED: &[(&str, usize)] = &[
     ("notification", 4),
     ("output", 4),
     ("pane", 2),
-    ("plugin", 16),
+    ("plugin", 17),
     ("popup", 3),
     ("preset", 7),
     ("pty", 7),
