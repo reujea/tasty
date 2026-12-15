@@ -286,7 +286,7 @@ src/catalog/components/preset_surface_settings.rs	Browse…	preset.field.browse,
 src/catalog/components/preset_surface_settings.rs	Cancel	button.cancel,download_run.dialog.cancel,explorer.op.cancel,preset.popup.cancel_button,quit_modal.cancel_button,remote_attach.cancel,remote_tool.cancel,settings.keybindings.key_recorder_cancel,transfer.progress.cancel
 src/catalog/components/preset_surface_settings.rs	Explorer	convert_popup.explorer,settings.appearance.subtab.explorer,settings.keybindings.subtab.explorer,surface.kind.explorer
 src/catalog/components/preset_surface_settings.rs	File	explorer.type.file,menu.macos.file,preset.field.file
-src/catalog/components/preset_surface_settings.rs	Host	remote_tool.field_host
+src/catalog/components/preset_surface_settings.rs	Host	notification_panel.source_host,remote_tool.field_host
 src/catalog/components/preset_surface_settings.rs	Image	convert_popup.image
 src/catalog/components/preset_surface_settings.rs	Kind	explorer.properties.kind,preset.edit.kind,remote_tool.field_kind
 src/catalog/components/preset_surface_settings.rs	Markdown	explorer.kind.markdown
@@ -408,7 +408,7 @@ src/catalog/components/remote.rs	Deselect all	port_scanner.state_filter_deselect
 src/catalog/components/remote.rs	Executable	remote_tool.field_executable
 src/catalog/components/remote.rs	Filter	remote_tool.filter
 src/catalog/components/remote.rs	Filter by protocol	remote_tool.filter_title
-src/catalog/components/remote.rs	Host	remote_tool.field_host
+src/catalog/components/remote.rs	Host	notification_panel.source_host,remote_tool.field_host
 src/catalog/components/remote.rs	Label	remote_tool.field_label
 src/catalog/components/remote.rs	Name	explorer.column.name,filepicker.column.name,remote_tool.field_name
 src/catalog/components/remote.rs	New attach	remote_tool.attach_form_add
@@ -437,7 +437,7 @@ src/catalog/components/remote.rs	—	port_scanner.external_dash,workflow.detail.
 src/catalog/components/remote/forms.rs	(none)	remote_tool.passkey_none
 src/catalog/components/remote/forms.rs	Cancel	button.cancel,download_run.dialog.cancel,explorer.op.cancel,preset.popup.cancel_button,quit_modal.cancel_button,remote_attach.cancel,remote_tool.cancel,settings.keybindings.key_recorder_cancel,transfer.progress.cancel
 src/catalog/components/remote/forms.rs	FIELDS	remote_tool.fields_section
-src/catalog/components/remote/forms.rs	Host	remote_tool.field_host
+src/catalog/components/remote/forms.rs	Host	notification_panel.source_host,remote_tool.field_host
 src/catalog/components/remote/forms.rs	Host is required.	remote_tool.err_host_empty
 src/catalog/components/remote/forms.rs	Kind	explorer.properties.kind,preset.edit.kind,remote_tool.field_kind
 src/catalog/components/remote/forms.rs	Label	remote_tool.field_label
