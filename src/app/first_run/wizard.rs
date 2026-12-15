@@ -183,6 +183,7 @@ impl SetupEdit {
 /// 단계에서 바로 일어난 외부 효과. 기록만 하고 취소해도 되돌리지 않는다.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ExternalEffect {
+    #[cfg(any(unix, test))]
     CliPathLinked,
     /// macOS·Linux만 셸 rc에 줄을 더한다.
     #[cfg(unix)]

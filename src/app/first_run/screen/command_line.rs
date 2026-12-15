@@ -161,20 +161,28 @@ impl Plan {
             InstallSource::Zip => "setup.cli_path_plan",
         }));
         ui.monospace(folder.display().to_string());
-        if source == InstallSource::Zip
-            && Button::new(t("setup.cli_add_to_path"))
-                .show(ui, th)
-                .clicked()
+        if source != InstallSource::Zip {
+            return;
+        }
+        let consent = if Button::new(t("setup.cli_add_to_path"))
+            .show(ui, th)
+            .clicked()
         {
-            match registry::register_executable(exe, PathConsent::Granted) {
-                Ok(effect) => {
-                    if let Some(effect) = effect {
-                        wizard.record_effect(effect);
-                    }
-                    *self = Self::detect(&wizard.preview().general.shell);
+            PathConsent::Granted
+        } else {
+            PathConsent::NotGranted
+        };
+        if consent == PathConsent::NotGranted {
+            return;
+        }
+        match registry::register_executable(exe, consent) {
+            Ok(effect) => {
+                if let Some(effect) = effect {
+                    wizard.record_effect(effect);
                 }
-                Err(reason) => self.status = Status::Failed(reason),
+                *self = Self::detect(&wizard.preview().general.shell);
             }
+            Err(reason) => self.status = Status::Failed(reason),
         }
     }
 }
