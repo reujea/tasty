@@ -732,14 +732,14 @@ pub const METHOD_TABLE: &[(&str, MethodMeta)] = {
         ),
         // 이미 연 항목의 목록만 반환하며 파일을 읽지 않아 SurfaceRead를 요구한다.
         ("recent.query", plugin(Read, &[SurfaceRead])),
-        // ── git_viewer.* (docs/dev-guide/attach-behavior.md#커스텀-이벤트-확장-streamcontrol-밖-raw-json-event-태그
+        // ── mirror.git.* (docs/dev-guide/attach-behavior.md#커스텀-이벤트-확장-streamcontrol-밖-raw-json-event-태그
         // — 원격 attach mirror git 조회 트리거) ─
         // 원격 Git 조회를 비동기로 요청한다. request_id 뒤 실제 결과는 event.dispatch로 받는다.
-        ("git_viewer.query", plugin(Read, &[FsRead])),
-        // ── markdown_mirror.* (docs/dev-guide/attach-behavior.md#markdown-content-채널
+        ("mirror.git.query", plugin(Read, &[FsRead])),
+        // ── mirror.content.* (docs/dev-guide/attach-behavior.md#markdown-content-채널
         // — 원격 attach mirror markdown 원문 조회 트리거) ─
         // 원격 문서 원문을 요청하며 실제 결과는 event.dispatch로 받는다. 파일 읽기라 FsRead를 요구한다.
-        ("markdown_mirror.content_request", plugin(Mutate, &[FsRead])),
+        ("mirror.content.request", plugin(Mutate, &[FsRead])),
         // ── file_picker.* (plugin 트리거 host 소유 file_picker popup) ─
         // 팝업을 열고 request_id를 반환한다. 선택/취소 결과는 file_picker.result 이벤트로 보낸다.
         // 비플러그인 호출은 핸들러가 -32016으로 거절한다. 외부 arm이 있어 plugin_only와는 구분한다.

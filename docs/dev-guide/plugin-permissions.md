@@ -64,7 +64,7 @@ alias는 canonical 이름으로 판정·집계한다.
 | `notification` | `notification.create` · `notification.list` · `notification.counts` · `notification.read` · `surface.completion` · `surface.attention.get` · `surface.attention.clear` | — |
 | `clipboard.read` | `image.paste` **하나뿐** | — |
 | `clipboard.write` | `clipboard.set_text` | — |
-| `fs.read` | `file_handler.dispatch` · `image.open` · `image.reload` · `markdown.navigate` · `git_viewer.query` · `markdown_mirror.content_request` · `file_picker.trigger` | — |
+| `fs.read` | `file_handler.dispatch` · `image.open` · `image.reload` · `markdown.navigate` · `mirror.git.query` · `mirror.content.request` · `file_picker.trigger` | — |
 | `fs.write` | `image.save` · `image.export_png` | — |
 | `process.spawn` | **없음** — `method_meta` 어느 메서드도 요구하지 않는다 | 없음 |
 | `terminal.spawn` | `terminal.spawn` · `terminal.respawn` · `pty.spawn` · `pty.attach_surface` · `surface.wake` · `surface.respawn_terminal` · `attach.agent_call` · `attach.agent_commit` | — |

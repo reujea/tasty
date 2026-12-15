@@ -12,7 +12,7 @@ pub(super) fn deliver_git_query_result(
     };
     manager.emit_host_event_to_plugin(
         requester,
-        "git_viewer.query_result",
+        "mirror.git.query_result",
         payload,
         tasty_plugin_protocol::EventScope::System,
     );

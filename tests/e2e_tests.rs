@@ -1861,11 +1861,11 @@ fn mirror_forward_requests_are_refused_by_name_in_a_headless_daemon() {
     let mut messages = Vec::new();
     for (method, params) in [
         (
-            "git_viewer.query",
+            "mirror.git.query",
             json!({"kind": "status", "local_surface_id": surface_id}),
         ),
         (
-            "markdown_mirror.content_request",
+            "mirror.content.request",
             json!({"surface_id": surface_id}),
         ),
     ] {

@@ -675,7 +675,7 @@ const ROSTER: &[(&str, Why, &str)] = &[
         "`RecentFiles::load` 가 state.db 에 귀속된 캐시의 공유 핸들을 반환한다. 모든 창이 같은 목록을 읽고 쓰므로 요청이 닿은 창에 따라 답이 바뀌지 않는다",
     ),
     (
-        "git_viewer.query",
+        "mirror.git.query",
         TargetReadByDeserializer,
         "local_surface_id를 serde로 읽어 창별 큐에 넣는다. App이 모든 main 큐를 처리한 뒤 전역 attach_client_sessions에서 ID로 세션을 찾으므로 큐를 받은 창이 조회 대상을 정하지 않는다. parked 큐 처리와 실제 SSH 성공은 별도 확인이 필요하다.",
     ),

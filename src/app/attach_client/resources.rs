@@ -9,8 +9,8 @@ use serde_json::Value;
 use std::sync::Arc;
 use tasty_remote::client_session::{OutFrame, SharedFrameSender};
 use tasty_terminal::Terminal;
-const MARKDOWN_MIRROR_CONTENT_RESULT_EVENT: &str = "markdown_mirror.content_result";
-const MARKDOWN_MIRROR_CHANGED_EVENT: &str = "markdown_mirror.changed";
+const MARKDOWN_MIRROR_CONTENT_RESULT_EVENT: &str = "mirror.content.result";
+const MARKDOWN_MIRROR_CHANGED_EVENT: &str = "mirror.content.changed";
 
 /// 로컬 PTY 없이 mirror 터미널을 만든다. 입력은 별도 스레드로 원격에 전달한다.
 pub(super) fn make_mirror_surface(

@@ -129,7 +129,7 @@ fn connects(method: &str) -> bool {
             | "terminal.kill"
             | "image.open"
             | "markdown.navigate"
-            | "git_viewer.query"
+            | "mirror.git.query"
             | "file_handler.dispatch"
     )
 }

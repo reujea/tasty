@@ -164,9 +164,9 @@ CLI 진입점이 없다고 판단하지 않는다. 인자를 맞추지 못해 �
 | plugin → host 서비스 †plugin-only | `banner.declare` · `banner.open` · `banner.close` · `popup.declare` · `popup.show` · `popup.close` | plugin 이 **자기** contribute UI 를 선언하고 그 인스턴스를 여닫는다. 대상 식별이 caller plugin 자신이라 CLI 호출자가 존재하지 않는다 |
 | plugin → host 서비스 | `agent.task_turn_report` | provider 플러그인(namespace 를 소유한 활성 플러그인. 번들은 claude·codex)이 자기 훅에서 agent task 의 턴 시작·끝을 알린다. 핸들러가 호출자가 그 provider namespace 를 소유한 플러그인인지 확인하므로 CLI 호출자는 쓸 수 없다. 에이전트가 결과를 내는 경로는 `tasty agent task-submit` 이다 |
 | plugin → host 서비스 | `file_picker.trigger` | plugin 프로세스가 못 여는 host 소유 popup 을 대신 연다. 결과는 응답이 아니라 `event.dispatch` 로 그 plugin 에 push 된다. 외부 arm 은 있지만 CLI·agent 호출은 popup 을 안 열고 `-32016` 을 받는다(아래 †plugin-only 절 끝, [파일 핸들러 (File handler)](../features/file-handler/index.md)) |
-| plugin → host 서비스 | `git_viewer.query` · `markdown.navigate` | 특정 plugin(git-viewer · markdown 주소창·파일열기 팝업)이 자기 surface 를 위해 부른다. `git_viewer.query` 는 `request_id` 만 회신하고 결과를 그 plugin 에 unicast push 하므로 셸이 결과를 받을 수 없고, `markdown.navigate` 는 그 namespace 를 번들 plugin 이 점유해 외부 호출이 plugin 으로 forward 된다([플러그인 제작 가이드](plugin-development.md)) |
+| plugin → host 서비스 | `mirror.git.query` · `markdown.navigate` | 특정 plugin(git-viewer · markdown 주소창·파일열기 팝업)이 자기 surface 를 위해 부른다. `mirror.git.query` 는 `request_id` 만 회신하고 결과를 그 plugin 에 unicast push 하므로 셸이 결과를 받을 수 없고, `markdown.navigate` 는 그 namespace 를 번들 plugin 이 점유해 외부 호출이 plugin 으로 forward 된다([플러그인 제작 가이드](plugin-development.md)) |
 | plugin → host 서비스 | `attach.agent_call` · `attach.agent_commit` · `attach.child_notice` · `attach.child_notices` | claude·codex 같은 provider plugin 이 attach mirror 에 원격 자식을 만들고(`agent_call`·`agent_commit`), 서버 쪽에서 그 자식의 결과를 맡긴다(`child_notice`). 호출 plugin 자신의 namespace 와 부모 경로가 대상이라 CLI 호출자가 없고, 핸들러가 plugin 이 아닌 호출을 거절한다. 사용자 진입점은 `tasty claude spawn`·`tasty codex spawn` 이다. `child_notices` 는 서버에 남은 통지를 보는 진단 조회이며 `attach.list` 와 같은 진단 용도다([Attach 메커니즘](attach-behavior.md#원격-자식-에이전트-ipcstreamagent-children)) |
-| plugin → host 서비스 | `markdown_mirror.content_request` | markdown plugin 이 attach mirror 문서의 원격 원문을 요청한다. `git_viewer.query` 와 같은 비동기 accept 라 `request_id` 만 회신하고 원문은 그 plugin 에 unicast push 되므로 셸이 결과를 받을 수 없다([원격 attach (Remote attach)](../features/remote-attach/index.md)) |
+| plugin → host 서비스 | `mirror.content.request` | markdown plugin 이 attach mirror 문서의 원격 원문을 요청한다. `mirror.git.query` 와 같은 비동기 accept 라 `request_id` 만 회신하고 원문은 그 plugin 에 unicast push 되므로 셸이 결과를 받을 수 없다([원격 attach (Remote attach)](../features/remote-attach/index.md)) |
 | 열면 그 능력이 깨진다 | `surface.read_since_scan_mark` | 출력 스캐너 전용 커서라 **읽으면 커서가 전진한다.** CLI로 읽으면 스캐너보다 먼저 커서가 전진해 감시할 출력을 놓칠 수 있다. 에이전트가 출력을 읽을 때는 커서를 움직이지 않는 `tasty read since-mark`를 쓴다([터미널 출력 구조화 (Terminal output)](../features/terminal-output/index.md#출력-스캐너-전용-커서)) |
 | plugin → host 서비스 | `settings.get_keybinding` | markdown plugin 이 문서 페이지에 넣을 `find` 바인딩을 읽는다. 페이지는 host 설정을 직접 받지 못해서 생긴 plugin용 조회이며, 바뀌면 `command.host_shortcut_changed` 를 그 plugin 이 구독해 받는다. 셸에서는 같은 값을 config.toml 의 `[keybindings]` 에서 읽는다 |
 | plugin → host 서비스 | `settings.get_plugin_setting` | `caller_plugin_id` 를 요청 파라미터가 아니라 `CallerContext` 에서 강제 도출한다 — CLI 호출자는 plugin 신원이 없어 호출할 수 없다 |
@@ -188,7 +188,7 @@ CLI 진입점이 없다고 판단하지 않는다. 인자를 맞추지 못해 �
 위 표에서 †plugin-only 로 표시한 아홉(`banner.declare` · `banner.open` · `banner.close` · `popup.declare` ·
 `popup.show` · `popup.close` · `webview.open_external` · `webview.set_zoom` · `host.shared_buffer.create`)은 **CLI 명령뿐 아니라 외부 dispatch arm도
 없다.** plugin host-call 진입부가 직접 인터셉트하기 때문이다. 나머지 행들은 사정이 다르다 —
-`git_viewer.query` · `markdown.navigate` · `settings.get_plugin_setting` 같은 것은 외부에서
+`mirror.git.query` · `markdown.navigate` · `settings.get_plugin_setting` 같은 것은 외부에서
 호출하면 실제로 라우팅되어 인자 오류나 plugin 의 답이 돌아온다. 두 부류가 같은 표에 있는 것은 이
 표가 **CLI 진입점 유무**를 분류하기 때문이다.
 

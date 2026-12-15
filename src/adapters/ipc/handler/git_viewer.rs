@@ -1,5 +1,5 @@
 //! mirror workspace의 원격 git 조회. request_id를 즉시 반환하고
-//! attach 응답이 오면 git_viewer.query_result 이벤트를 요청한 플러그인에게만 보낸다(docs/features/remote-attach/index.md).
+//! attach 응답이 오면 mirror.git.query_result 이벤트를 요청한 플러그인에게만 보낸다(docs/features/remote-attach/index.md).
 
 use serde::Deserialize;
 use serde_json::json;
@@ -9,7 +9,7 @@ use tasty_ipc::protocol::JsonRpcResponse;
 use crate::core::PendingGitQueryForward;
 use tasty_ipc::stream_hub::GitQueryKind;
 
-/// `git_viewer.query { kind, local_surface_id, worktree_path?, diff_path? }` 요청.
+/// `mirror.git.query { kind, local_surface_id, worktree_path?, diff_path? }` 요청.
 #[derive(Deserialize)]
 struct GitViewerQueryReq {
     #[serde(default)]

@@ -1,6 +1,6 @@
 //! mirror 문서 원문을 원격에 요청한다. request_id를 즉시 반환하고
-//! 결과는 markdown_mirror.content_result 이벤트로 해당 플러그인에게만 보낸다.
-//! markdown prefix는 플러그인이 소유하므로 호스트가 받을 별도 namespace를 쓴다.
+//! 결과는 mirror.content.result 이벤트로 해당 플러그인에게만 보낸다.
+//! 원격 문서의 원문을 읽는 플러그인은 mirror.content 채널을 쓴다.
 
 use serde_json::json;
 

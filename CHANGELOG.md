@@ -21,6 +21,8 @@
 
 ### Changed
 
+- (BREAK) 원격 Git 조회와 문서 원문 요청을 `mirror.git.query`와 `mirror.content.request`로 변경했다. 회신은 `mirror.git.query_result`와 `mirror.content.result`, 원문 변경 알림은 `mirror.content.changed`로 전달한다. 플러그인의 IPC 접두어로 `mirror`를 사용할 수 없다.
+
 - (BREAK) 스크립트 상태 조회와 허용 명령을 `tasty surface script-gate`와 `tasty surface script-gate-allow`로 변경했다. IPC는 `surface.script_gate`, `surface.script_gate_allow`를 쓴다. 기존 인자와 응답 형식은 유지한다.
 
 - 프리셋 편집기는 등록된 플러그인의 필드만 표시한다. 플러그인이 꺼져도 저장한 화면 종류와 매개변수는 유지한다.

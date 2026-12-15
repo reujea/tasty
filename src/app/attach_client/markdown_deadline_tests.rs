@@ -31,7 +31,7 @@ fn an_unanswered_request_ends_as_a_failure_for_its_own_request_id() {
     let events = received(&stub);
     assert_eq!(events.len(), 1, "only the request past its deadline ends");
     let (key, failure) = &events[0];
-    assert_eq!(key, "markdown_mirror.content_result");
+    assert_eq!(key, "mirror.content.result");
     assert_eq!(failure["surface_id"], LOCAL);
     assert_eq!(failure["request_id"], 4);
     assert_eq!(failure["ok"], false);
@@ -144,9 +144,9 @@ fn a_replaced_connection_fails_its_sent_requests_before_the_change_signal() {
     assert_eq!(
         order,
         vec![
-            ("markdown_mirror.content_result", Some(4)),
-            ("markdown_mirror.content_result", Some(5)),
-            ("markdown_mirror.changed", None),
+            ("mirror.content.result", Some(4)),
+            ("mirror.content.result", Some(5)),
+            ("mirror.content.changed", None),
         ]
     );
     for (_, payload) in &events[..2] {
@@ -197,7 +197,7 @@ fn a_replaced_connection_fails_its_queued_unsent_requests_before_the_change_sign
         .collect();
     let failure = |id| {
         (
-            "markdown_mirror.content_result".to_owned(),
+            "mirror.content.result".to_owned(),
             Some(id),
             Value::Bool(false),
         )
@@ -208,7 +208,7 @@ fn a_replaced_connection_fails_its_queued_unsent_requests_before_the_change_sign
             failure(4),
             failure(5),
             failure(6),
-            ("markdown_mirror.changed".to_owned(), None, Value::Null),
+            ("mirror.content.changed".to_owned(), None, Value::Null),
         ]
     );
 }
@@ -228,7 +228,7 @@ fn an_expiry_failure_refused_by_a_full_plugin_queue_is_sent_again_next_round() {
     let first: Vec<String> = received(&stub).into_iter().map(|(key, _)| key).collect();
     assert_eq!(
         first,
-        vec!["markdown_mirror.changed"],
+        vec!["mirror.content.changed"],
         "the failure did not fit"
     );
     assert!(
@@ -246,7 +246,7 @@ fn an_expiry_failure_refused_by_a_full_plugin_queue_is_sent_again_next_round() {
     assert_eq!(
         second,
         vec![(
-            "markdown_mirror.content_result".to_owned(),
+            "mirror.content.result".to_owned(),
             Some(4),
             Value::Bool(false)
         )]
