@@ -285,7 +285,8 @@ pub(crate) fn notice_column(
 ) -> crate::adapters::ui::popup::NoticeColumn {
     let theme = crate::theme::theme();
     let work = super::to_egui_rect(terminal_rect, scale);
-    let base = LogicalPx(work.top()) + tab_bar_height.to_logical(scale);
+    // 창 전체를 작업 영역으로 받은 경우에도 열 전체를 함께 밀어 카드 간격을 보존한다.
+    let base = LogicalPx(work.top()).max(theme.titlebar_height) + tab_bar_height.to_logical(scale);
     let columns = |top: LogicalPx| tasty_ui_widgets::notice_column_rect(&theme, work, top.value());
     let obstacles: Vec<LogicalRect> = obstacles.iter().copied().map(logical_rect).collect();
     let top = column_top(

@@ -160,7 +160,9 @@ fn the_show_button_expands_the_popup_over_the_window() {
         "덮지 않는 팝업도 펼치면 창을 덮는다"
     );
     let rect = mgr.instance(iid).unwrap().popup_rect();
-    assert_eq!(rect.center(), screen().center());
+    let mut room = screen();
+    room.min.y += crate::theme::theme().titlebar_height.value();
+    assert_eq!(rect.center(), room.center());
 }
 
 /// Given 펼친 팝업, When Esc(다시 접기)를 하면, Then 닫히지 않고 포커스·인스턴스가 그대로이며 범위 판정으로

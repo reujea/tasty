@@ -120,6 +120,7 @@ fn the_hint_is_a_window_instance_that_never_takes_focus() {
         default_rect(ctx.screen_rect(), &th)
     };
     assert_eq!(hint_rect(&state), want);
+    assert_eq!(want.left_bottom(), ctx.screen_rect().left_bottom());
     assert!(!state.has_egui_overlay_open());
     assert!(
         state.popups.visible_passive_rects().is_empty(),
@@ -206,7 +207,7 @@ fn a_secondary_click_does_not_end_the_hint_drag() {
     let start = hint_rect(&state);
     let grab = egui::pos2(start.left() + 4.0, start.top() + strip.height() / 2.0);
     let mid = grab + egui::vec2(6.0, -2.0);
-    let end = mid + egui::vec2(10.0, 4.0);
+    let end = mid + egui::vec2(10.0, -4.0);
     frame(&ctx, &mut state, &read, Pointer::Press(grab));
     frame(&ctx, &mut state, &read, Pointer::MoveTo(mid));
     frame(&ctx, &mut state, &read, Pointer::Secondary(mid, true));

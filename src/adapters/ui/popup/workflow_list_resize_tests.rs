@@ -315,6 +315,13 @@ fn resizing_to_the_scope_edge_does_not_collapse_the_popup() {
     );
 }
 
+fn window_body_bounds() -> egui::Rect {
+    let theme = crate::theme::theme();
+    let mut room = egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN);
+    room.min.y += theme.titlebar_height.value();
+    room.shrink(theme.border_width.value())
+}
+
 /// 왼쪽 위와 오른쪽 아래 모서리를 차례로 화면 밖까지 끈다.
 fn drag_both_corners_off_screen(
     ctx: &egui::Context,
@@ -341,7 +348,7 @@ fn drag_both_corners_off_screen(
     frame(ctx, state, engine, Vec::new());
 }
 
-/// Given 창 범위로 연 팝업, When 두 모서리를 화면 밖까지 끌면, Then 창 끝까지 커진다. 창 범위 팝업은 접힘
+/// Given 창 범위로 연 팝업, When 두 모서리를 화면 밖까지 끌면, Then 타이틀바 아래 테두리 안쪽까지 커진다. 창 범위 팝업은 접힘
 /// 판정이 없어 접힘 경계에서 멈추지 않는다.
 #[test]
 fn a_window_scope_popup_grows_to_the_window_edge() {
@@ -358,13 +365,13 @@ fn a_window_scope_popup_grows_to_the_window_edge() {
     drag_both_corners_off_screen(&ctx, &mut state, &read);
     assert_eq!(
         popup_rect(&state),
-        egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN),
-        "창 범위 팝업은 창 끝까지 커진다"
+        window_body_bounds(),
+        "창 범위 팝업은 타이틀바 아래 테두리 안쪽까지 커진다"
     );
     assert!(!state.popups.instance(iid).expect("열림").collapsed());
 }
 
-/// Given 워크스페이스 범위에서 접혔다가 창 위로 펼친 팝업, When 두 모서리를 화면 밖까지 끌면, Then 창 끝까지
+/// Given 워크스페이스 범위에서 접혔다가 창 위로 펼친 팝업, When 두 모서리를 화면 밖까지 끌면, Then 타이틀바 아래 테두리 안쪽까지
 /// 커지고 펼친 채다. 펼친 팝업은 접힘 판정을 건너뛰어 워크스페이스 경계에서 멈추지 않는다.
 #[test]
 fn an_expanded_popup_grows_to_the_window_edge() {
@@ -401,8 +408,8 @@ fn an_expanded_popup_grows_to_the_window_edge() {
     drag_both_corners_off_screen(&ctx, &mut state, &read);
     assert_eq!(
         popup_rect(&state),
-        egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN),
-        "펼친 팝업은 창 끝까지 커진다"
+        window_body_bounds(),
+        "펼친 팝업은 타이틀바 아래 테두리 안쪽까지 커진다"
     );
     assert!(
         state.popups.instance(iid).expect("열림").expanded(),

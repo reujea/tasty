@@ -240,3 +240,62 @@ fn remote_tool_bands_resize() {
         "오른쪽 아래 모서리가 포인터를 따라온다"
     );
 }
+
+#[test]
+fn the_window_shell_and_input_stay_below_the_titlebar_while_dragging() {
+    crate::i18n::init("en");
+    let (mut state, mut session) = crate::state::tests::test_state();
+    let engine = session.borrow_mut();
+    let read = engine.read();
+    let ctx = egui::Context::default();
+    let id = PORT_SCANNER_POPUP_ID;
+    open(&ctx, &mut state, &read, id);
+    let theme = crate::theme::theme();
+    let top = theme.titlebar_height.value();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN);
+    let check = |state: &crate::state::MainViewState| {
+        let popup = state.popups.instances_of(id).next().unwrap();
+        assert_eq!(popup.popup_rect().top() - theme.border_width.value(), top);
+        assert_eq!(popup.input_rect(None, screen).unwrap().top(), top);
+    };
+    let grab = state
+        .popups
+        .instances_of(id)
+        .next()
+        .unwrap()
+        .title_rect()
+        .center();
+    frame(
+        &ctx,
+        &mut state,
+        &read,
+        vec![egui::Event::PointerMoved(grab)],
+    );
+    frame(&ctx, &mut state, &read, vec![press(grab, true)]);
+    for y in [60.0, 2.0] {
+        frame(
+            &ctx,
+            &mut state,
+            &read,
+            vec![egui::Event::PointerMoved(egui::pos2(grab.x, y))],
+        );
+    }
+    assert!(state.popups.instances_of(id).next().unwrap().dragging);
+    check(&state);
+    frame(
+        &ctx,
+        &mut state,
+        &read,
+        vec![press(egui::pos2(grab.x, 2.0), false)],
+    );
+    state
+        .popups
+        .popups
+        .iter_mut()
+        .find(|p| p.id == id)
+        .unwrap()
+        .pos
+        .y = 0.0;
+    frame(&ctx, &mut state, &read, vec![]);
+    check(&state);
+}

@@ -285,9 +285,11 @@ fn opening_the_picker_from_an_expanded_parent_popup_opens_it_expanded() {
     let ctx = egui::Context::default();
     // 제품 순서대로 host 팝업 층(실제 정의 본문과 닫기 훅)을 그린 뒤 plugin 팝업을 그린다. host 판정은 직전 패스
     // plugin 렌더가 적은 부모 표시를 읽는다.
-    let frame = |state: &mut RequestContext,
-                 session: &mut crate::runtime::engine_session::EngineSession| {
+    let draw = |state: &mut RequestContext,
+                session: &mut crate::runtime::engine_session::EngineSession,
+                events| {
         let raw = egui::RawInput {
+            events,
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::vec2(1200.0, 900.0),
@@ -313,6 +315,24 @@ fn opening_the_picker_from_an_expanded_parent_popup_opens_it_expanded() {
         }));
         state.close_input_pass(&ctx);
         state.press_snapshot = None;
+    };
+    let frame = |state: &mut RequestContext,
+                 session: &mut crate::runtime::engine_session::EngineSession| {
+        draw(state, session, vec![]);
+    };
+    let click = |state: &mut RequestContext,
+                 session: &mut crate::runtime::engine_session::EngineSession,
+                 pos| {
+        draw(state, session, vec![egui::Event::PointerMoved(pos)]);
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        draw(state, session, vec![button(true)]);
+        draw(state, session, vec![button(false)]);
+        frame(state, session);
     };
     state.popups.expand_plugin(7);
     frame(&mut state, &mut session);
@@ -382,14 +402,20 @@ fn opening_the_picker_from_an_expanded_parent_popup_opens_it_expanded() {
         "a picker its parent's button stands for takes no keys"
     );
 
-    // 부모를 다시 펼치면 피커도 펼친다. 부모의 접기 버튼(같은 처리)으로 접으면 피커도 접힌다.
-    state.popups.expand_plugin(7);
+    assert_folded_picker_has_no_cover(&state);
+    let button = state.popup_paint.plugin.boxes[0].rect;
+    click(&mut state, &mut session, button.center());
+    assert!(state.popups.plugin_is_expanded(7));
     frame(&mut state, &mut session);
     frame(&mut state, &mut session);
     assert!(
         picker(&mut state).0,
         "the picker follows its parent out again"
     );
+    assert_eq!(state.popup_paint.host.covers.len(), 1);
+    let body = state.popup_paint.host.boxes[0].rect;
+    click(&mut state, &mut session, body.center());
+    assert!(state.popups.is_focused(FILE_PICKER_POPUP_ID));
     state.popups.refold_plugin(7);
     frame(&mut state, &mut session);
     frame(&mut state, &mut session);
@@ -1093,4 +1119,11 @@ fn a_window_save_picker_body_receives_the_letters_over_an_open_notification_list
         "글자는 피커 본문의 이름 칸에 들어간다"
     );
     assert!(state.popups.is_open("notifications"));
+}
+
+fn assert_folded_picker_has_no_cover(state: &RequestContext) {
+    // 접힌 자식은 덮개·본문·입력 후보를 남기지 않는다. 보이는 부모 버튼만 클릭할 수 있다.
+    assert!(state.popup_paint.host.covers.is_empty());
+    assert!(state.popup_paint.host.boxes.is_empty());
+    assert!(state.popups.host_window_covers(None).next().is_none());
 }

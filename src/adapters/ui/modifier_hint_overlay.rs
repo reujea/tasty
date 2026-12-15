@@ -198,9 +198,8 @@ fn reveal_delay_ms(held: Combo, theme: &Theme) -> f32 {
 pub fn default_rect(screen: egui::Rect, theme: &Theme) -> egui::Rect {
     let w = theme.modhint_width().value();
     let h = theme.modhint_height().value();
-    let margin = theme.spacing_sm.value();
-    let left = screen.left() + margin;
-    let bottom = screen.bottom() - margin;
+    let left = screen.left();
+    let bottom = screen.bottom();
     egui::Rect::from_min_size(egui::pos2(left, bottom - h), egui::vec2(w, h))
 }
 

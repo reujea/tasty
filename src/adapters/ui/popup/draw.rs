@@ -212,6 +212,21 @@ impl PopupManager {
         super::retain_child_overlays(ctx, |iid| self.instance(iid).is_some());
         let th = theme::theme();
         let screen_rect = ctx.screen_rect();
+        let placement_screen = |popup: &super::PopupState| {
+            if !matches!(popup.placement_scope(), PopupScope::Window) {
+                return screen_rect;
+            }
+            let mut room = screen_rect;
+            room.min.y = (room.top() + th.titlebar_height.value()).min(room.bottom());
+            if popup.look.shell != PopupShell::Content {
+                room = room.shrink(
+                    th.border_width
+                        .value()
+                        .min(room.width().min(room.height()) * 0.5),
+                );
+            }
+            room
+        };
         let mut closed: Vec<(PopupInstanceId, PopupCloseReason)> = Vec::new();
         // 본문이 낸 결과. 셸 닫기(`closed`)와 따로 호출자에게 돌려준다.
         let mut actions: Vec<(PopupInstanceId, PopupAction)> = Vec::new();
@@ -388,8 +403,8 @@ impl PopupManager {
                 popup.dragging = false;
                 released.push((popup.instance, popup.popup_rect()));
             } else if primary_down && let Some(pos) = pointer_pos {
-                let bounds =
-                    Self::scope_rect(&popup.placement_scope(), draw_ctx).unwrap_or(screen_rect);
+                let bounds = Self::scope_rect(&popup.placement_scope(), draw_ctx)
+                    .unwrap_or_else(|| placement_screen(popup));
                 let new_pos = pos - popup.drag_offset;
                 popup.pos = egui::pos2(
                     new_pos.x.clamp(
@@ -450,8 +465,8 @@ impl PopupManager {
                 if let Some(stop) = Self::resize_stop_bounds(popup, draw_ctx, inset_cap) {
                     stop_grabbed_edges(&mut min, &mut max, edges, stop.size());
                 }
-                let bounds =
-                    Self::scope_rect(&popup.placement_scope(), draw_ctx).unwrap_or(screen_rect);
+                let bounds = Self::scope_rect(&popup.placement_scope(), draw_ctx)
+                    .unwrap_or_else(|| placement_screen(popup));
                 let new_rect = egui::Rect::from_min_max(min, max).intersect(bounds);
                 popup.pos = new_rect.min;
                 popup.set_needed_size(new_rect.size());
@@ -461,8 +476,8 @@ impl PopupManager {
 
         for popup in self.popups.iter_mut() {
             if popup.request_center && popup.open {
-                let center_rect =
-                    Self::scope_rect(&popup.placement_scope(), draw_ctx).unwrap_or(screen_rect);
+                let center_rect = Self::scope_rect(&popup.placement_scope(), draw_ctx)
+                    .unwrap_or_else(|| placement_screen(popup));
                 popup.pos = egui::pos2(
                     center_rect.center().x - popup.size.x / 2.0,
                     center_rect.center().y - popup.size.y / 2.0,
@@ -473,8 +488,8 @@ impl PopupManager {
 
         for popup in self.popups.iter_mut() {
             if popup.request_top && popup.open {
-                let anchor_rect =
-                    Self::scope_rect(&popup.placement_scope(), draw_ctx).unwrap_or(screen_rect);
+                let anchor_rect = Self::scope_rect(&popup.placement_scope(), draw_ctx)
+                    .unwrap_or_else(|| placement_screen(popup));
                 popup.pos = egui::pos2(
                     anchor_rect.center().x - popup.size.x / 2.0,
                     anchor_rect.min.y + th.spacing_sm.value(),
@@ -620,8 +635,12 @@ impl PopupManager {
                 }
                 continue;
             }
-            let clamp_rect =
-                Self::scope_bounds(&placement, draw_ctx, screen_rect, th.spacing_sm.value());
+            let clamp_rect = Self::scope_bounds(
+                &placement,
+                draw_ctx,
+                placement_screen(popup),
+                th.spacing_sm.value(),
+            );
             popup.clamp_to_screen(clamp_rect);
 
             let popup_id = popup.id;
