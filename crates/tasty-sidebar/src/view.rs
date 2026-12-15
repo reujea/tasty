@@ -348,7 +348,8 @@ impl SidebarFullProps<'_> {
         self.draw_stack(ui, side, specs, !collapse_item)
     }
 
-    fn draw_stack(
+    /// 개별 위젯과 머리 행의 접기 버튼을 지정해 그린다. 로고만 놓는 바는 버튼을 끈다.
+    pub fn draw_stack(
         &self,
         ui: &mut egui::Ui,
         side: tasty_bay_layout::BaySide,

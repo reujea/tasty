@@ -195,7 +195,7 @@ impl BayWidget {
 
 /// 사이드바 위젯 사이 선: 위젯 자리 위 끝의 1px(`border-width`, `separator`, 바 전폭, 들임 없음). 선은 그리기만
 /// 하고 포인터를 받지 않는다.
-fn paint_split(ui: &egui::Ui, th: &tasty_type_appearance::theme::Theme, slot: egui::Rect) {
+pub fn paint_split(ui: &egui::Ui, th: &tasty_type_appearance::theme::Theme, slot: egui::Rect) {
     ui.painter().hline(
         slot.x_range(),
         slot.top(),

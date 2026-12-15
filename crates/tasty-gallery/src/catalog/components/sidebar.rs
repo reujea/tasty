@@ -229,6 +229,7 @@ pub(crate) fn sidebar_contents(
 ) -> tasty_sidebar::SidebarFullDrawResult {
     let notifications = quiet_notifications();
     let sample = SidebarSample {
+        specs: None,
         widgets: &tasty_sidebar::DEFAULT_STACK,
         lengths: &[],
         toolbar: None,
@@ -245,6 +246,9 @@ pub(crate) fn sidebar_contents(
 /// 표본 사이드바가 바꿔 그리는 입력: 위젯 목록과 위젯 길이, 도구 모음 항목, 알림 요약, Plugins 배지 수, Tools
 /// 메뉴가 열린 표시.
 pub(crate) struct SidebarSample<'a> {
+    /// 도구 모음마다 항목을 구분하고 머리에는 로고만 놓는 표본.
+    pub(crate) specs: Option<&'a [tasty_sidebar::SidebarWidgetSpec<'a>]>,
+
     pub(crate) widgets: &'a [tasty_sidebar::BayWidget],
     /// `widgets`와 같은 순서의 위젯 길이(세로 논리 px, UI 배율을 곱한 값). `None`이면 위젯이 제 길이를 쓴다.
     pub(crate) lengths: &'a [Option<f32>],
@@ -300,7 +304,10 @@ pub(crate) fn sidebar_contents_with(
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
-    let result = props.draw_with(&mut child, side, sample.lengths, sample.toolbar);
+    let result = match sample.specs {
+        Some(specs) => props.draw_stack(&mut child, side, specs, false),
+        None => props.draw_with(&mut child, side, sample.lengths, sample.toolbar),
+    };
     (result, child.min_rect())
 }
 

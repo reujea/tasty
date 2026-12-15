@@ -1,5 +1,5 @@
 //! Layouts › Bars and widgets › `bar-widgets-logo-notifications-toolbar`. 정본 `layouts/bars.jsx`의 `WidgetsSpec`을
-//! 옮긴다: Stage(사이드바 아래로, 상단바 가로로)와 여섯 View(`default-sidebar-from-widgets`, `notifications-forms`,
+//! 옮긴다: Stage(사이드바 아래로, 상단바 가로로)와 일곱 View(`default-sidebar-from-widgets`, `sidebar-widget-splits`, `notifications-forms`,
 //! `toolbar-items-down`, `toolbar-items-across`, `toolbar-unknown-item`, `dropdown-directions`).
 //!
 //! 가로 바는 `tasty_sidebar::draw_bar_view`, 세로 사이드바는 `tasty_sidebar::SidebarFullProps::draw_with`가 그린다
@@ -569,6 +569,134 @@ fn dropdown_directions(ui: &mut egui::Ui, th: &Theme) {
     }
 }
 
+/// 여섯 액자는 같은 구분선 규칙을 서로 다른 순서로 보여 준다.
+fn sidebar_widget_splits(ui: &mut egui::Ui, th: &Theme) {
+    use crate::catalog::components::sidebar::{self, SidebarSample};
+    use tasty_sidebar::SidebarWidgetSpec as Spec;
+    let items = [band::collapse(BaySide::Left)];
+    let collapse = Spec {
+        items: Some(&items),
+        n: Some(1),
+        ..Spec::of(BayWidget::Toolbar)
+    };
+    let toolbar = Spec {
+        n: Some(0),
+        ..Spec::of(BayWidget::Toolbar)
+    };
+    let logo = Spec::of(BayWidget::Header);
+    let ws = Spec::of(BayWidget::Workspaces);
+    let notices = Spec::of(BayWidget::Notifications);
+    let workspaces = sidebar::flat_entries();
+    let border = th.border_width.value();
+    let width = th.sidebar_width_narrow().value();
+    const FRAME_HEIGHT: LogicalPx = LogicalPx(300.0);
+    const PLUGIN_HEIGHT: LogicalPx = LogicalPx(48.0);
+    for (label, id, specs, plugin, latest) in [
+        (
+            "toolbar first, then Logo, then Workspaces: a line above the logo, none above Workspaces",
+            "gallery.bars.splits.0",
+            &[toolbar, logo, ws][..],
+            false,
+            false,
+        ),
+        (
+            "Workspaces first: its heading at the bar's top, no line above it; a line above the notifications and above the plugin's widget",
+            "gallery.bars.splits.1",
+            &[ws, notices][..],
+            true,
+            false,
+        ),
+        (
+            "Notifications first: no line at the bar's top; a line above the toolbar",
+            "gallery.bars.splits.2",
+            &[notices, toolbar, collapse][..],
+            false,
+            true,
+        ),
+        (
+            "Workspaces last: no line above it, none at the bar's end",
+            "gallery.bars.splits.3",
+            &[logo, toolbar, ws][..],
+            false,
+            false,
+        ),
+        (
+            "one widget: no line",
+            "gallery.bars.splits.4",
+            &[toolbar][..],
+            false,
+            false,
+        ),
+        (
+            "no widget: the bar's ground and its edge line only",
+            "gallery.bars.splits.5",
+            &[][..],
+            false,
+            false,
+        ),
+    ] {
+        spec::wrap_item(ui, |ui| {
+            ui.set_max_width(width + border * 2.0);
+            ui.spacing_mut().item_spacing.y = th.spacing_xs.value();
+            band::caption(ui, th, label);
+            let (frame, _) = ui.allocate_exact_size(
+                egui::vec2(width, FRAME_HEIGHT.value()) + egui::Vec2::splat(border * 2.0),
+                egui::Sense::hover(),
+            );
+            let bar = frame.shrink(border);
+            ui.painter()
+                .rect_filled(bar, 0.0, th.bg_sidebar().to_egui());
+            let body = if plugin {
+                let (body, slot) = bar.split_top_bottom_at_y(bar.bottom() - PLUGIN_HEIGHT.value());
+                tasty_sidebar::paint_split(ui, th, slot);
+                let radius = th.status_dot_size().value() * 0.5;
+                let pos = egui::pos2(
+                    slot.left() + th.spacing_md.value() + radius,
+                    slot.center().y,
+                );
+                let painter = ui.painter_at(slot);
+                painter.circle_filled(pos, radius, th.accent_success().to_egui());
+                painter.text(
+                    pos + egui::vec2(radius + th.spacing_sm.value(), 0.),
+                    egui::Align2::LEFT_CENTER,
+                    "prod · 12 pods",
+                    egui::FontId::proportional(th.font_size_body.value()),
+                    th.text_secondary().to_egui(),
+                );
+                body
+            } else {
+                bar
+            };
+            let sample = SidebarSample {
+                specs: Some(specs),
+                widgets: &[],
+                lengths: &[],
+                toolbar: None,
+                notifications: &band::summary(COUNTS, latest, false),
+                plugin_alert: 0,
+                tools_open: false,
+            };
+            sidebar::sidebar_contents_with(
+                ui,
+                th,
+                SidebarScope(id),
+                BaySide::Left,
+                body,
+                &workspaces[..2],
+                None,
+                &sample,
+            );
+            paint_bay_separator(
+                &ui.painter_at(bar),
+                bar,
+                WorkAreaSide::facing(BaySide::Left),
+                egui::Stroke::new(border, th.separator.to_egui_premultiplied()),
+            );
+            band::frame_stroke(ui, th, frame);
+        });
+    }
+}
+
 pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
     spec::stage(ui, theme, StageVariant::Solo, |ui| stage(ui, theme));
     view(
@@ -576,6 +704,12 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
         theme,
         "default-sidebar-from-widgets · the default sidebar (kit Sidebar) and the same four widgets laid in a bar: the same lines, none under the logo row",
         |ui| default_sidebar_from_widgets(ui, theme),
+    );
+    view(
+        ui,
+        theme,
+        "sidebar-widget-splits · the split rule down a sidebar: a line between two neighbours, none above Workspaces, none before the first widget or after the last",
+        |ui| sidebar_widget_splits(ui, theme),
     );
     view(
         ui,
@@ -672,3 +806,31 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
 #[cfg(test)]
 #[path = "layouts_bars_widgets_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn six_sidebar_samples_split_only_between_the_specified_neighbours() {
+    use crate::catalog::components::painted::{mocha_latte, paint};
+    for (_, th) in mocha_latte() {
+        let painted = paint(|ui| sidebar_widget_splits(ui, &th));
+        let width = th.sidebar_width_narrow().value();
+        let stroke = egui::Stroke::new(
+            th.border_width.value(),
+            th.separator.to_egui_premultiplied(),
+        );
+        let frames = painted.shapes.iter().filter_map(|shape| match shape {
+            egui::Shape::Rect(r)
+                if r.fill == th.bg_sidebar().to_egui()
+                    && r.rect.height() == 300.
+                    && r.rect.width() == width =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        });
+        let counts:Vec<_>=frames.map(|frame| painted.shapes.iter().filter(|shape|matches!(shape,
+            egui::Shape::LineSegment{points,stroke:s} if *s==stroke && points[0].y==points[1].y && (points[1].x-points[0].x).abs()>=width-0.5 && frame.contains(points[0].lerp(points[1],0.5))
+        )).count()).collect();
+        assert_eq!(counts, [1, 2, 2, 1, 0, 0]);
+    }
+}

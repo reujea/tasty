@@ -461,6 +461,7 @@ pub(crate) fn paint_column_scrolls(
         .map(|length| length.map(|l| l.value() * th.ui_zoom))
         .collect();
     let sample = SidebarSample {
+        specs: None,
         widgets: column.widgets,
         lengths: &lengths,
         toolbar: column.items,

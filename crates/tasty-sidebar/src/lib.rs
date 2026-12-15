@@ -10,7 +10,7 @@ mod toolbar_items;
 mod view;
 mod widgets;
 
-pub use widgets::{BayWidget, DEFAULT_STACK, SidebarWidgetSpec, sidebar_bar_name};
+pub use widgets::{BayWidget, DEFAULT_STACK, SidebarWidgetSpec, paint_split, sidebar_bar_name};
 
 pub use bar::{
     BarAction, BarDrawResult, BarProps, BarWidgetKind, BarWidgetSpec, ItemAction, ItemLook,
