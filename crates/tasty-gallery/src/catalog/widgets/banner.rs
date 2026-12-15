@@ -280,7 +280,14 @@ pub(super) fn mouse_capture_banner_body(
                 .layout(egui::Layout::right_to_left(egui::Align::Center)),
         );
         column_ui.spacing_mut().item_spacing.x = theme.banner_more_column_gap().value();
-        dismiss_x(&mut column_ui, theme);
+        if more == MoreTriggerState::Hovered {
+            dismiss_x(&mut column_ui, theme);
+        } else {
+            column_ui.allocate_exact_size(
+                egui::Vec2::splat(ControlSize::Sm.height(theme)),
+                egui::Sense::hover(),
+            );
+        }
         more_trigger(&mut column_ui, theme, more == MoreTriggerState::Open);
     }
 }

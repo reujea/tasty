@@ -128,6 +128,13 @@ impl PopupManager {
             if super::child_overlay_hit(ctx, popup.instance, press.pos) {
                 continue;
             }
+            // 더보기 버튼에서 시작한 클릭은 버튼이 직접 토글한다. 누름에 먼저 닫으면 뗄 때 다시 열린다.
+            if press.button == egui::PointerButton::Primary
+                && let super::PopupPayload::MouseCaptureMenu(menu) = &popup.payload
+                && menu.trigger_rect.contains(press.pos)
+            {
+                continue;
+            }
             let input = super::PopupInput::host(popup);
             match input.outside_press(
                 popup.input_rect(draw_ctx, screen_rect),

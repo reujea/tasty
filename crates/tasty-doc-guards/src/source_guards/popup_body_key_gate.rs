@@ -342,6 +342,10 @@ const GATE_AND_OWNER_BUTTONS: &[&str] = &[
 /// 팝업 본문이 아닌 곳. 그 화면의 입력 규칙을 따른다.
 const OUTSIDE_POPUPS: &[(&str, &str)] = &[
     (
+        "src/adapters/ui/banner.rs",
+        "창 배너의 더보기 버튼이 받은 Enter·Space 활성화 횟수를 센다",
+    ),
+    (
         "src/adapters/ui/surface/explorer.rs",
         "explorer surface 의 바로 찾기",
     ),

@@ -27,13 +27,9 @@ pub(crate) fn draw_overlays(
         .set_lifetime_ms(engine.settings.overlay.toast_duration_ms);
     state.toasts.draw(ctx, draw_ctx, reduced_motion);
 
-    // View 배너의 기본 표시 영역은 탭바 아래다. 배너는 마우스만 소비한다.
+    // 타이틀바와 Bay를 제외한 작업 영역을 View 배너와 튜토리얼이 함께 쓴다.
     let th = crate::theme::theme();
-    let screen = ctx.screen_rect();
-    let view_placeholder = Some(egui::Rect::from_min_max(
-        egui::pos2(screen.left(), screen.top() + th.tab_bar_height.value()),
-        screen.max,
-    ));
+    let content_area = crate::adapters::ui::to_egui_rect(terminal_rect, scale_factor);
     // 메뉴가 열려 있는 동안에는 포인터가 떠나도 더보기 버튼을 강조한다.
     let more_menu_open_for = mouse_capture_more_menu_open_for(state);
     let active_workspace = engine
@@ -60,7 +56,7 @@ pub(crate) fn draw_overlays(
         ctx,
         draw_ctx,
         &th,
-        view_placeholder,
+        Some(content_area),
         reduced_motion,
         &more_menu_open_for,
     );
@@ -82,7 +78,21 @@ pub(crate) fn draw_overlays(
 
     state.banner_hovered = banner_result.hovered;
     state.banner_layer = Some(banner_result.layer);
-    if let Some((scope, trigger_rect)) = banner_result.more_clicked {
+    for popup in state
+        .popups
+        .entries_of_mut(super::mouse_capture_menu::MOUSE_CAPTURE_BANNER_MENU_POPUP_ID)
+    {
+        if let super::popup::PopupPayload::MouseCaptureMenu(menu) = &mut popup.payload {
+            menu.trigger_rect = banner_result
+                .more_buttons
+                .iter()
+                .find(|(scope, _, _)| {
+                    *scope == super::banner::BannerScope::Surface(menu.surface_id)
+                })
+                .map_or(egui::Rect::NOTHING, |(_, _, rect)| *rect);
+        }
+    }
+    for (scope, trigger_rect) in banner_result.more_clicked {
         crate::adapters::ui::mouse_capture_menu::open(state, engine, ctx, &scope, trigger_rect);
     }
     if let Some((workspace_id, clicks)) = banner_result.attach_size_sync {
@@ -98,7 +108,6 @@ pub(crate) fn draw_overlays(
     }
 
     // 튜토리얼은 말풍선만 마우스를 소비하며 마커 위치는 매 프레임 다시 계산한다.
-    let content_area = crate::adapters::ui::to_egui_rect(terminal_rect, scale_factor);
     crate::adapters::ui::tutorial::draw_tutorial_overlay(
         ctx,
         state,
@@ -107,4 +116,37 @@ pub(crate) fn draw_overlays(
         content_area,
         &th,
     );
+}
+
+#[test]
+fn view_banner_begins_inside_the_scaled_work_area_below_the_top_bar() {
+    use crate::adapters::ui::banner::{BannerKey, BannerScope, BannerState, defs};
+    use crate::model::{PhysicalPx, PhysicalRect};
+    let (mut state, mut session) = crate::state::tests::test_state();
+    let engine = session.borrow_mut();
+    let theme = crate::theme::theme();
+    let top = theme.titlebar_height.value() + 48.0;
+    let scale = 2.0;
+    let work = PhysicalRect {
+        x: PhysicalPx(0.0),
+        y: PhysicalPx(top * scale),
+        width: PhysicalPx(1600.0),
+        height: PhysicalPx(900.0),
+    };
+    let id = defs::BANNER_MOUSE_CAPTURE;
+    state
+        .banners
+        .push(BannerState::persistent(id, BannerScope::View));
+    let ctx = egui::Context::default();
+    let layout = crate::adapters::ui::LayoutContext::window_only();
+    for _ in 0..2 {
+        let _frame = ctx.run(egui::RawInput::default(), |ctx| {
+            draw_overlays(ctx, &mut state, &engine.read(), &layout, work, scale)
+        });
+    }
+    let card = state
+        .banners
+        .card_rect(&BannerScope::View, &BannerKey::Host(id))
+        .unwrap();
+    assert_eq!(card.top(), top + theme.spacing_sm.value());
 }

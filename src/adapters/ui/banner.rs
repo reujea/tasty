@@ -669,7 +669,9 @@ pub struct BannerDrawResult {
     pub(crate) web_actions: web_notice::WebActions,
     pub hovered: bool,
     /// 더보기 클릭의 범위와 버튼 좌표. 호출자가 context menu를 여는 데 쓴다.
-    pub more_clicked: Option<(BannerScope, egui::Rect)>,
+    pub more_clicked: Vec<(BannerScope, egui::Rect)>,
+    /// 열려 있는 메뉴의 바깥 클릭 판정에 쓰는 현재 버튼 위치.
+    pub(crate) more_buttons: Vec<(BannerScope, egui::Id, egui::Rect)>,
     /// 빈 경우에도 생성하는 배너 Area. 중앙 레이어 정렬에서 탭바·상태바의 기준으로 쓴다.
     pub layer: egui::LayerId,
     /// 크기 동기화 실패 배너의 mirror 워크스페이스와 이번 프레임의 클릭.
@@ -772,7 +774,8 @@ impl BannerManager {
         let mut hovered_any = false;
         let mut hovered_ids: Vec<(BannerScope, BannerKey)> = Vec::new();
         let mut close_requests: Vec<(BannerScope, BannerInstanceId)> = Vec::new();
-        let mut more_clicked: Option<(BannerScope, egui::Rect)> = None;
+        let mut more_clicked = Vec::new();
+        let mut more_buttons = Vec::new();
         let mut attach_size_sync: Option<(u32, AttachSizeSyncBannerClicks)> = None;
         let mut mesh_drawn: Vec<PluginBannerMeshSlot> = Vec::new();
         // 이번 좌표로 교체해 사라진 배너를 제외한다. hover에는 직전 프레임 값을 쓴다.
@@ -933,6 +936,11 @@ impl BannerManager {
                                             .size(theme.font_size_micro.value())
                                             .color(theme.banner_countdown_fg().to_egui()),
                                     );
+                                } else if show_more {
+                                    ui.allocate_exact_size(
+                                        egui::Vec2::splat(ControlSize::Sm.height(theme)),
+                                        egui::Sense::hover(),
+                                    );
                                 }
                                 // hover 중이거나 메뉴가 열렸을 때 더보기를 표시한다.
                                 if show_more && (banner_hovered || more_active) {
@@ -946,8 +954,24 @@ impl BannerManager {
                                         .on_hover_text(crate::i18n::t(
                                             "banner.mouse_capture.more_button",
                                         ));
+                                    more_buttons.push((slot.scope.clone(), resp.id, resp.rect));
+                                    // egui는 한 패스에 들어온 Enter와 Space를 clicked 한 번으로 합친다.
                                     if resp.clicked() {
-                                        more_clicked = Some((slot.scope.clone(), resp.rect));
+                                        let keys = if resp.has_focus() {
+                                            ui.input(|i| {
+                                                i.num_presses(egui::Key::Enter)
+                                                    + i.num_presses(egui::Key::Space)
+                                            })
+                                        } else {
+                                            0
+                                        };
+                                        let count = keys
+                                            + usize::from(
+                                                resp.clicked_by(egui::PointerButton::Primary),
+                                            );
+                                        for _ in 0..count.max(1) {
+                                            more_clicked.push((slot.scope.clone(), resp.rect));
+                                        }
                                     }
                                 }
                             },
@@ -994,6 +1018,7 @@ impl BannerManager {
             web_actions,
             hovered: hovered_any,
             more_clicked,
+            more_buttons,
             layer: egui::LayerId::new(egui::Order::Foreground, egui::Id::new("banner_layer")),
             attach_size_sync,
         }
@@ -1689,7 +1714,7 @@ mod tests {
                 },
                 |ctx| {
                     let r = mgr.draw(ctx, &layout, &theme, None, false, &[]);
-                    clicked = r.more_clicked.map(|(s, _)| s);
+                    clicked = r.more_clicked.into_iter().next().map(|(s, _)| s);
                 },
             );
             clicked
@@ -1732,6 +1757,73 @@ mod tests {
     }
 
     /// 프로그램 이름과 관계없이 mouse-capture 배너는 hover 때 ⋯ 를 그리고, 누르면 그 범위로 메뉴를 연다.
+    #[test]
+    fn an_open_menu_keeps_the_more_slot_and_counts_each_key_press() {
+        let theme = crate::theme::theme();
+        let scope = BannerScope::Surface(42);
+        let mut mgr = BannerManager::new();
+        mgr.push(BannerState::persistent(
+            defs::BANNER_MOUSE_CAPTURE,
+            scope.clone(),
+        ));
+        let surface = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 400.0));
+        let layout = crate::adapters::ui::LayoutContext {
+            active_workspace: 0,
+            active_workspace_id: 0,
+            pane_rects: Vec::new(),
+            surface_rects: vec![(42, surface)],
+            active_tab_ids: Vec::new(),
+            workspace_rect: None,
+            surface_owners: Vec::new(),
+            tab_content_rects: Vec::new(),
+        };
+        let ctx = egui::Context::default();
+        let mut run = |events| {
+            let mut result = None;
+            let _frame = ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    result = Some(mgr.draw(
+                        ctx,
+                        &layout,
+                        &theme,
+                        None,
+                        false,
+                        std::slice::from_ref(&scope),
+                    ));
+                },
+            );
+            result.unwrap()
+        };
+        run(vec![]);
+        let (_, id, rect) = run(vec![]).more_buttons[0];
+        let hover = run(vec![egui::Event::PointerMoved(rect.center())]);
+        assert!(hover.hovered);
+        assert_eq!(hover.more_buttons[0].2, rect);
+        let away = run(vec![egui::Event::PointerGone]);
+        assert!(!away.hovered);
+        assert_eq!(away.more_buttons[0].2, rect);
+        let press = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for keys in [
+            vec![egui::Key::Enter],
+            vec![egui::Key::Space],
+            vec![egui::Key::Enter, egui::Key::Space],
+        ] {
+            ctx.memory_mut(|m| m.request_focus(id));
+            let result = run(keys.iter().copied().map(press).collect());
+            assert_eq!(result.more_clicked, vec![(scope.clone(), rect); keys.len()]);
+        }
+    }
+
     #[test]
     fn the_mouse_capture_more_button_is_always_drawn_and_clickable() {
         assert_eq!(

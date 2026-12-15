@@ -58,6 +58,8 @@ pub fn menu_default_size() -> egui::Vec2 {
 pub struct MenuPayload {
     /// 배너가 있는 surface. 메뉴 범위도 이 surface다.
     pub surface_id: u32,
+    /// 이 버튼에서 시작한 누름은 바깥 클릭으로 닫지 않고 버튼을 놓을 때 토글한다.
+    pub trigger_rect: egui::Rect,
     /// 열 때 프로그램 이름을 몰라 이름 미상 형태(사유 줄 + 비활성 두 행)로 열었는지.
     pub unknown: bool,
     /// 열 때 잰 셸 크기(폭, 높이).
@@ -176,6 +178,7 @@ pub fn open(
     };
     let menu = MenuPayload {
         surface_id: *surface_id,
+        trigger_rect,
         unknown: app_name.is_none(),
         size: (width, height),
     };
@@ -194,8 +197,8 @@ pub fn open(
 
     state.dispatch_intent(
         // 메뉴는 배너가 있는 surface 하나에 작용한다. 배너와 같은 surface 범위로 연다.
-        // 그 surface에 이미 열려 있으면 위치는 두고 대상 이름과 크기만 새로 잰 값으로 바꾼다.
-        UiIntent::ReopenPopup(
+        // 같은 패스에 여러 요청이 있어도 처리 순서대로 그때의 상태를 토글한다.
+        UiIntent::TogglePopup(
             crate::intent::OpenRequest::new(
                 MOUSE_CAPTURE_BANNER_MENU_POPUP_ID,
                 crate::model::popup_kind::PopupScope::Surface(*surface_id),
@@ -465,6 +468,7 @@ mod tests {
         let width = th.banner_more_menu_max_width().value();
         let m = MenuPayload {
             surface_id,
+            trigger_rect: egui::Rect::NOTHING,
             unknown: false,
             size: (
                 LogicalPx(width),
@@ -566,8 +570,8 @@ mod tests {
             );
         });
         for intent in state.take_pending_intents() {
-            if let crate::intent::Intent::Ui(UiIntent::ReopenPopup(request)) = &intent.body {
-                crate::intent::popup::reopen_for_test(state, request);
+            if let crate::intent::Intent::Ui(UiIntent::TogglePopup(request)) = &intent.body {
+                crate::intent::popup::toggle(state, request, true);
             }
         }
     }
@@ -763,6 +767,8 @@ mod tests {
         assert!(intents.is_empty() && !closed);
         assert!(menu(&state, 42).unknown);
         open_menu(&mut state, &e.read(), 42);
+        assert_eq!(open_targets(&state).count(), 0);
+        open_menu(&mut state, &e.read(), 42);
         assert!(!menu(&state, 42).unknown);
     }
 
@@ -860,6 +866,33 @@ mod tests {
     }
 
     /// 메뉴는 배너가 있는 surface 하나에 작용하므로 그 surface 범위로 연다.
+    #[test]
+    fn two_activations_in_one_pass_close_the_same_menu() {
+        let (mut state, mut session) = crate::state::tests::two_pane_fixture();
+        for def in crate::adapters::ui::popup::defs::all_defs() {
+            state.popups.register_def(def, 1.0);
+        }
+        let ctx = egui::Context::default();
+        let mut engine = session.borrow_mut();
+        let _frame = ctx.run(egui::RawInput::default(), |ctx| {
+            for _ in 0..2 {
+                open(
+                    &mut state,
+                    &engine.read(),
+                    ctx,
+                    &BannerScope::Surface(101),
+                    egui::Rect::from_min_size(egui::pos2(300.0, 40.0), egui::vec2(24.0, 24.0)),
+                );
+            }
+        });
+        let intents = state.take_pending_intents();
+        assert_eq!(intents.len(), 2);
+        for (i, intent) in intents.into_iter().enumerate() {
+            crate::intent::popup::handle(&mut state, &mut engine, &intent);
+            assert_eq!(open_targets(&state).count(), 1 - i);
+        }
+    }
+
     #[test]
     fn the_menu_opens_in_the_banner_surface() {
         let (mut state, mut session) = crate::state::tests::two_pane_fixture();

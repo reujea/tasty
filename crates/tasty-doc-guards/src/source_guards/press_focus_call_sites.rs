@@ -824,7 +824,13 @@ fn a_key_that_opens_a_focused_popup_applies_the_open_before_the_next_event() {
     let handle = squeeze(&fn_body(&popup, "pub fn handle(").expect("handle"));
     at(
         &handle,
-        "UiIntent::TogglePopup(request)=>{matchopened_for(state,request)",
+        "UiIntent::TogglePopup(request)=>{toggle(state,request,intent.origin.is_user());}",
+        "토글 처리가 사용자 출처를 전달한다",
+    );
+    let toggle = squeeze(&fn_body(&popup, "fn toggle(").expect("toggle"));
+    at(
+        &toggle,
+        "matchopened_for(state,request)",
         "토글 처리의 열린 인스턴스",
     );
     for (name, needle) in [

@@ -76,15 +76,7 @@ pub fn handle(
                 }
             }
             UiIntent::TogglePopup(request) => {
-                match opened_for(state, request).map(|(instance, _)| instance) {
-                    Some(instance) => state.popups.close_instance(
-                        instance,
-                        crate::adapters::ui::popup::PopupCloseReason::Command,
-                    ),
-                    None => {
-                        open(state, request, intent.origin.is_user());
-                    }
-                }
+                toggle(state, request, intent.origin.is_user());
             }
             UiIntent::RequestSurfaceRefresh {
                 target,
@@ -280,6 +272,19 @@ fn reopen(state: &mut RequestContext, request: &OpenRequest, by_user: bool) {
         state.popups.close_for_reopen(request.id);
     }
     open(state, request, by_user);
+}
+
+#[cfg(feature = "gui")]
+pub(crate) fn toggle(state: &mut RequestContext, request: &OpenRequest, by_user: bool) {
+    match opened_for(state, request).map(|(instance, _)| instance) {
+        Some(instance) => state.popups.close_instance(
+            instance,
+            crate::adapters::ui::popup::PopupCloseReason::Command,
+        ),
+        None => {
+            open(state, request, by_user);
+        }
+    }
 }
 
 /// 시험용: 엔진 없이 열기 요청 하나를 반영한다.

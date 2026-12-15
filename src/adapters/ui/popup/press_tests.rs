@@ -596,3 +596,22 @@ fn a_press_on_a_dropdown_outside_its_parent_scope_focuses_the_parent_node() {
     assert_eq!(state(&mgr, l).map(|s| s.0), Some(false));
     assert_eq!(state(&mgr, r).map(|s| s.0), Some(true));
 }
+
+#[test]
+fn pressing_the_menu_trigger_leaves_the_toggle_to_the_release() {
+    let mut mgr = manager(false, true);
+    let iid = open_r(&mut mgr, true);
+    let trigger = egui::Rect::from_center_size(r_outside(), egui::Vec2::splat(24.0));
+    mgr.instance_mut(iid).unwrap().payload = super::super::PopupPayload::MouseCaptureMenu(
+        crate::adapters::ui::mouse_capture_menu::MenuPayload {
+            surface_id: R,
+            trigger_rect: trigger,
+            unknown: false,
+            size: Default::default(),
+        },
+    );
+    primary(&mut mgr, trigger.center(), R);
+    assert!(mgr.instance(iid).is_some_and(|p| p.open));
+    primary(&mut mgr, trigger.center() - egui::vec2(50.0, 0.0), R);
+    assert!(!mgr.instance(iid).is_some_and(|p| p.open));
+}
