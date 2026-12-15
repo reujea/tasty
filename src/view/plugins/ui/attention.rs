@@ -442,6 +442,7 @@ fn draw_action_bar(
             Some(PluginAttentionBarAction::Configure(t("plugins.configure")))
         }
         // 누르기 전에는 등록하지 않는다. 행을 골라도 이 버튼으로 포커스를 옮기지 않는다.
+        AttentionKind::SignatureInvalid if entry.unverified != Some("unsigned") => None,
         AttentionKind::UnknownKey | AttentionKind::SignatureInvalid => Some(
             PluginAttentionBarAction::RegisterAnyway(t("plugins.attn_register_anyway")),
         ),

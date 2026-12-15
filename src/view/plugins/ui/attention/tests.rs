@@ -173,6 +173,10 @@ fn a_broken_signature_hides_the_description_and_homepage() {
     let hidden = t("plugins.attn_desc_hidden");
 
     let broken = draw(entry(AttentionKind::SignatureInvalid));
+    assert!(!has(&broken, t("plugins.attn_register_anyway")));
+    let mut unsigned = entry(AttentionKind::SignatureInvalid);
+    unsigned.unverified = Some("unsigned");
+    assert!(has(&draw(unsigned), t("plugins.attn_register_anyway")));
     assert!(has(&broken, hidden), "{broken:?}");
     assert!(!has(&broken, "Tails log files."), "{broken:?}");
     assert!(!has(&broken, "example.com/log-tailer"), "{broken:?}");

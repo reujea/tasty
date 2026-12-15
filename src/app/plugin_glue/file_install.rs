@@ -312,6 +312,24 @@ command="unused"
         assert_eq!(text, original);
     }
     #[test]
+    fn a_broken_proof_is_refused_even_if_the_user_accepts_unsigned_plugins() {
+        for sidecar in ["tasty-artifact.json", "tasty-plugin.toml.sig"] {
+            let home = tempfile::tempdir().unwrap();
+            let req = request(home.path(), InstallChoice::AllowUnverified);
+            std::fs::write(req.source.join(sidecar), b"invalid").unwrap();
+            let error = req.execute().err().expect("reject broken proof");
+            assert!(error.message.contains("signature mismatch"), "{error:?}");
+            assert!(error.details.get("unverified").is_none());
+            assert!(
+                !home
+                    .path()
+                    .join("plugins/com.example.worker-install")
+                    .exists()
+            );
+            assert!(!home.path().join("known-plugins.toml").exists());
+        }
+    }
+    #[test]
     fn refused_unverified_install_leaves_no_owned_directory_or_trust_approval() {
         let home = tempfile::tempdir().unwrap();
         let request = request(home.path(), InstallChoice::VerifiedOnly);

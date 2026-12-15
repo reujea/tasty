@@ -34,8 +34,6 @@ pub enum UnverifiedCause {
     },
     /// 서명 파일이 없다.
     Unsigned,
-    /// 이 파일들로 서명을 검증하지 못했다. 서명 길이·읽기 오류와 공개 키 불일치를 포함한다.
-    SignatureError { cause: String },
 }
 
 impl UnverifiedCause {
@@ -45,7 +43,6 @@ impl UnverifiedCause {
             UnverifiedCause::UnknownKey { .. } => "unknown-key",
             UnverifiedCause::MissingPubkey { .. } => "missing-pubkey",
             UnverifiedCause::Unsigned => "unsigned",
-            UnverifiedCause::SignatureError { .. } => "signature-error",
         }
     }
 
@@ -59,9 +56,6 @@ impl UnverifiedCause {
                 "signed by a key that is not in the trust store, and tasty-plugin.toml.pub is missing or unreadable".to_string()
             }
             UnverifiedCause::Unsigned => "no signature (tasty-plugin.toml.sig is missing)".to_string(),
-            UnverifiedCause::SignatureError { cause } => {
-                format!("the signature could not be verified: {cause}")
-            }
         }
     }
 }
@@ -75,6 +69,8 @@ pub enum TrustVerdict {
     AcceptedUnverified,
     /// 키로 확인하지 못했고 사용자 선택 기록도 없다.
     Unverified(UnverifiedCause),
+    /// 서명이나 증명이 파일과 일치하지 않으면 미인증 선택 기록도 적용하지 않는다.
+    Mismatch(String),
 }
 
 /// 서명과 신뢰 DB, 미인증 선택 기록으로 판정한다.
@@ -97,41 +93,39 @@ pub fn judge_signature(dir: &Path) -> TrustVerdict {
 }
 
 pub fn judge_signature_with(dir: &Path, known: &KnownPlugins) -> TrustVerdict {
+    use crate::package_files::certificate::{Certification, verify};
+    match verify(dir) {
+        Ok(Certification::Certified(_)) => return TrustVerdict::Trusted,
+        Ok(Certification::Uncertified) => {}
+        Err(reason) => return TrustVerdict::Mismatch(format!("{reason:#}")),
+    }
     match crate::bundle_sig::verify_bundle_signature_with(dir, known) {
         Ok(TrustDecision::Trusted) => TrustVerdict::Trusted,
-        Ok(TrustDecision::Untrusted { fingerprint, .. }) => {
-            TrustVerdict::Unverified(unknown_key_cause(dir, fingerprint))
-        }
+        Ok(TrustDecision::Untrusted { fingerprint, .. }) => unknown_key_verdict(dir, fingerprint),
         Err(SigVerifyError::SidecarMissing) => TrustVerdict::Unverified(UnverifiedCause::Unsigned),
         // 파싱할 수 있는 임베드 키가 없는 빌드에서도 모르는 키의 서명은 같은 원인으로 본다.
         Err(SigVerifyError::NoValidTrustedKeys) => {
-            TrustVerdict::Unverified(unknown_key_cause(dir, signature_r_fingerprint(dir)))
+            unknown_key_verdict(dir, signature_r_fingerprint(dir))
         }
-        Err(e) => TrustVerdict::Unverified(UnverifiedCause::SignatureError {
-            cause: e.to_string(),
-        }),
+        Err(e) => TrustVerdict::Mismatch(e.to_string()),
     }
 }
 
 /// 모르는 키의 서명을 공개 키 파일과 대조한다. 공개 키 파일의 키가 서명 키가 아니면
 /// 키를 신뢰해도 검증되지 않으므로 서명 오류로 분류한다.
-fn unknown_key_cause(dir: &Path, r_fingerprint: String) -> UnverifiedCause {
+fn unknown_key_verdict(dir: &Path, r_fingerprint: String) -> TrustVerdict {
     let Some(pubkey) = read_pubkey_sidecar(dir) else {
-        return UnverifiedCause::MissingPubkey {
+        return TrustVerdict::Unverified(UnverifiedCause::MissingPubkey {
             fingerprint: r_fingerprint,
-        };
+        });
     };
     match signature_verifies_with(dir, &pubkey) {
-        Ok(true) => UnverifiedCause::UnknownKey {
+        Ok(true) => TrustVerdict::Unverified(UnverifiedCause::UnknownKey {
             fingerprint: pubkey_fingerprint(&pubkey),
             pubkey,
-        },
-        Ok(false) => UnverifiedCause::SignatureError {
-            cause: PUBKEY_MISMATCH.to_string(),
-        },
-        Err(e) => UnverifiedCause::SignatureError {
-            cause: e.to_string(),
-        },
+        }),
+        Ok(false) => TrustVerdict::Mismatch(PUBKEY_MISMATCH.to_string()),
+        Err(e) => TrustVerdict::Mismatch(e.to_string()),
     }
 }
 

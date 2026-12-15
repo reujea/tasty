@@ -130,3 +130,31 @@ fn trusting_the_signing_key_records_its_real_fingerprint() {
     super::undo(undo, ID);
     assert!(KnownPlugins::load().expect("load").lookup(ID).is_none());
 }
+
+#[test]
+fn a_bad_signature_cannot_reuse_or_create_an_unverified_choice() {
+    let _home = TempHome::new();
+    let dir = plugin_dir();
+    authorize(dir.path(), ID, &InstallChoice::AllowUnverified).unwrap();
+    std::fs::write(dir.path().join("tasty-plugin.toml.sig"), b"invalid").unwrap();
+    assert!(matches!(judge(dir.path()), TrustVerdict::Mismatch(_)));
+    for choice in [
+        InstallChoice::VerifiedOnly,
+        InstallChoice::AllowUnverified,
+        InstallChoice::TrustKey {
+            pubkey_b64: String::new(),
+        },
+    ] {
+        let error = authorize(dir.path(), ID, &choice).expect_err("signature mismatch");
+        assert!(error.to_string().contains("signature mismatch"));
+        assert!(error.downcast_ref::<UnverifiedRefused>().is_none());
+    }
+    assert_eq!(
+        KnownPlugins::load()
+            .unwrap()
+            .unverified_choice(ID)
+            .unwrap()
+            .cause,
+        "unsigned"
+    );
+}

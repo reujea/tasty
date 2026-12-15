@@ -74,6 +74,9 @@ pub(crate) fn authorize_in(
     let save_err = |e: std::io::Error| anyhow::anyhow!("save known-plugins.toml failed: {e}");
     match (trust_verdict::judge_with(dir, &known), choice) {
         (TrustVerdict::Trusted | TrustVerdict::AcceptedUnverified, _) => Ok(None),
+        (TrustVerdict::Mismatch(reason), _) => {
+            anyhow::bail!("plugin '{plugin_id}' was not installed: signature mismatch ({reason})")
+        }
         (
             TrustVerdict::Unverified(UnverifiedCause::UnknownKey {
                 fingerprint,

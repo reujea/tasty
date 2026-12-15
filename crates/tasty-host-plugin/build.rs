@@ -8,6 +8,10 @@ use std::path::{Path, PathBuf};
 const KEY_LEN: usize = 32;
 
 fn main() {
+    println!(
+        "cargo:rustc-env=TASTY_ARTIFACT_TARGET={}",
+        std::env::var("TARGET").expect("Cargo target")
+    );
     let release_key = Path::new("keys/release-pubkey.bin");
     let dev_key = Path::new("keys/dev-pubkey.bin");
 

@@ -224,12 +224,12 @@ pub enum AddTrustState {
     MissingPubkey { fingerprint: String },
     /// 미인증 — 서명 파일이 없다.
     Unsigned,
-    /// 미인증 — 서명을 검증하지 못했다(공개 키 불일치 포함). 원인은 검증 시점에 로그로 남긴다.
-    SignatureError,
+    /// 서명 또는 산출물 증명 불일치. 원인을 표시하고 설치를 거절한다.
+    SignatureError(String),
 }
 
 impl AddTrustState {
-    /// 경고를 보고 명시적으로 골라야 추가하는 미인증 판정인지.
+    /// 서명 검토 화면에서 취소를 기본 동작으로 쓸지 판정한다.
     pub fn is_unverified(&self) -> bool {
         !matches!(self, AddTrustState::Trusted)
     }

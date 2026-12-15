@@ -21,6 +21,8 @@
 
 ### Changed
 
+- 서명이나 배포 파일 증명이 맞지 않는 플러그인은 추가하거나 다시 등록할 수 없다. 이전에 미인증 설치를 선택했거나 `--allow-unverified`를 지정해도 거절한다. 서명과 증명이 없는 플러그인은 경고를 확인한 뒤 설치할 수 있다.
+
 - (BREAK) `image.open`·`image.list`를 `surface.file.open`·`surface.file.list`로 변경했다. CLI는 `tasty surface open-file --kind image --surface <id> <path>`와 `tasty surface list-files --kind image`를 사용한다.
 
 - (BREAK) 원격 Git 조회와 문서 원문 요청을 `mirror.git.query`와 `mirror.content.request`로 변경했다. 회신은 `mirror.git.query_result`와 `mirror.content.result`, 원문 변경 알림은 `mirror.content.changed`로 전달한다. 플러그인의 IPC 접두어로 `mirror`를 사용할 수 없다.

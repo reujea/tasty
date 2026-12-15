@@ -163,8 +163,6 @@ pub enum RejectionReason {
     SignatureInvalid,
 }
 
-// 이유: debug는 서명·신뢰 검사를 우회하므로 Rejected를 만들지 않는다.
-#[cfg_attr(debug_assertions, allow(dead_code))]
 enum TrustOutcome {
     Trusted,
     // 거부 기록은 매니페스트 글을 실어 크므로 상자에 담아 Trusted 와 크기를 맞춘다.
@@ -172,7 +170,7 @@ enum TrustOutcome {
 }
 
 /// [`crate::trust_verdict::judge`] 로 이 디렉토리 plugin 을 자동 로드해도 되는지 정한다.
-/// debug 빌드는 항상 Trusted다. 작업 공간의 번들 plugin 이 서명 없이 빌드되기 때문이다.
+/// debug 빌드에서는 서명 없이 개발할 수 있지만 위조·손상된 증명은 거절한다.
 /// 설치·등록 경로는 debug 에서도 같은 판정을 쓴다.
 ///
 /// release 빌드:
@@ -184,57 +182,56 @@ fn trust_outcome(
     manifest: &Manifest,
     manifest_sha256: String,
 ) -> TrustOutcome {
-    #[cfg(debug_assertions)]
-    {
-        let _ = (dir, manifest, manifest_sha256); // debug 빌드 sig-skip — 인자는 release 분기 전용.
-        TrustOutcome::Trusted
-    }
-    #[cfg(not(debug_assertions))]
-    {
-        use crate::trust_verdict::{TrustVerdict, UnverifiedCause, judge};
-        let mk = |reason, fingerprint, cause, unverified: Option<&'static str>| {
-            TrustOutcome::Rejected(Box::new(RejectedPlugin {
-                id: manifest.id.clone(),
-                dir: dir.to_path_buf(),
-                name: manifest.name.clone(),
-                version: manifest.version.clone(),
-                authors: manifest.authors.clone(),
-                description: manifest.description.clone(),
-                homepage: manifest.homepage.clone(),
-                builtin: crate::builtin::is_builtin_plugin(&manifest.id),
-                reason,
-                fingerprint,
-                cause,
-                unverified,
-                manifest_sha256: manifest_sha256.clone(),
-            }))
-        };
-        match judge(dir) {
-            TrustVerdict::Trusted | TrustVerdict::AcceptedUnverified => TrustOutcome::Trusted,
-            TrustVerdict::Unverified(
-                ref cause @ (UnverifiedCause::UnknownKey {
-                    ref fingerprint, ..
-                }
-                | UnverifiedCause::MissingPubkey { ref fingerprint }),
-            ) => mk(
-                RejectionReason::UnknownKey,
-                Some(fingerprint.clone()),
-                None,
-                Some(cause.token()),
-            ),
-            TrustVerdict::Unverified(cause) => {
-                tracing::warn!(
-                    "plugin '{}' signature check failed: {}",
-                    manifest.id,
-                    cause.describe()
-                );
-                mk(
-                    RejectionReason::SignatureInvalid,
-                    None,
-                    Some(cause.describe()),
-                    Some(cause.token()),
-                )
+    use crate::trust_verdict::{TrustVerdict, UnverifiedCause, judge};
+    let mk = |reason, fingerprint, cause, unverified: Option<&'static str>| {
+        TrustOutcome::Rejected(Box::new(RejectedPlugin {
+            id: manifest.id.clone(),
+            dir: dir.to_path_buf(),
+            name: manifest.name.clone(),
+            version: manifest.version.clone(),
+            authors: manifest.authors.clone(),
+            description: manifest.description.clone(),
+            homepage: manifest.homepage.clone(),
+            builtin: crate::builtin::is_builtin_plugin(&manifest.id),
+            reason,
+            fingerprint,
+            cause,
+            unverified,
+            manifest_sha256: manifest_sha256.clone(),
+        }))
+    };
+    match judge(dir) {
+        TrustVerdict::Unverified(_) if cfg!(debug_assertions) => TrustOutcome::Trusted,
+        TrustVerdict::Trusted | TrustVerdict::AcceptedUnverified => TrustOutcome::Trusted,
+        TrustVerdict::Unverified(
+            ref cause @ (UnverifiedCause::UnknownKey {
+                ref fingerprint, ..
             }
+            | UnverifiedCause::MissingPubkey { ref fingerprint }),
+        ) => mk(
+            RejectionReason::UnknownKey,
+            Some(fingerprint.clone()),
+            None,
+            Some(cause.token()),
+        ),
+        TrustVerdict::Mismatch(reason) => mk(
+            RejectionReason::SignatureInvalid,
+            None,
+            Some(reason),
+            Some("signature-error"),
+        ),
+        TrustVerdict::Unverified(cause) => {
+            tracing::warn!(
+                "plugin '{}' signature check failed: {}",
+                manifest.id,
+                cause.describe()
+            );
+            mk(
+                RejectionReason::SignatureInvalid,
+                None,
+                Some(cause.describe()),
+                Some(cause.token()),
+            )
         }
     }
 }

@@ -96,8 +96,9 @@ fn draw_add_form(
     if footer.add
         && !ui_state.add_in_flight
         && let Some(preview) = &preview
+        && let Some(action) = add_action(preview)
     {
-        actions.push(add_action(preview));
+        actions.push(action);
         ui_state.add_in_flight = true;
     }
     // 미인증 판정에서는 Esc 가 Cancel 과 같다. 아무것도 설치하지 않고 경로 입력으로 돌아간다.
@@ -122,10 +123,13 @@ fn add_body_pad_x(ui: &egui::Ui, th: &theme::Theme) -> LogicalPx {
 }
 
 /// 추가 버튼이 보낼 동작. 미인증은 사용자의 명시적 선택으로 보낸다.
-fn add_action(preview: &AddPreview) -> PluginsAction {
+fn add_action(preview: &AddPreview) -> Option<PluginsAction> {
+    if add_blocked_reason_key(preview).is_some() {
+        return None;
+    }
     let src_path = preview.src_path.clone();
     let manifest_sha256 = preview.manifest_sha256.clone();
-    match &preview.trust_state {
+    Some(match &preview.trust_state {
         AddTrustState::Trusted => PluginsAction::Install {
             src_path,
             manifest_sha256,
@@ -135,13 +139,14 @@ fn add_action(preview: &AddPreview) -> PluginsAction {
             pubkey_b64: pubkey_b64.clone(),
             manifest_sha256,
         },
-        AddTrustState::MissingPubkey { .. }
-        | AddTrustState::Unsigned
-        | AddTrustState::SignatureError => PluginsAction::InstallUnverified {
-            src_path,
-            manifest_sha256,
-        },
-    }
+        AddTrustState::MissingPubkey { .. } | AddTrustState::Unsigned => {
+            PluginsAction::InstallUnverified {
+                src_path,
+                manifest_sha256,
+            }
+        }
+        AddTrustState::SignatureError(_) => return None,
+    })
 }
 
 /// 경로 입력 · 폴더 찾기 · Verify 와 설명 문단.
@@ -254,14 +259,16 @@ fn add_button_key(preview: &AddPreview, blocked_key: Option<&'static str>) -> &'
     match preview.trust_state {
         AddTrustState::Trusted => "plugins.add_button",
         AddTrustState::UnknownKey { .. } => "plugins.add_trust_key_anyway",
-        AddTrustState::MissingPubkey { .. }
-        | AddTrustState::Unsigned
-        | AddTrustState::SignatureError => "plugins.add_anyway",
+        AddTrustState::MissingPubkey { .. } | AddTrustState::Unsigned => "plugins.add_anyway",
+        AddTrustState::SignatureError(_) => "plugins.add_button",
     }
 }
 
-/// 추가할 수 없는 매니페스트의 이유 키. 이미 설치된 경우뿐이며, 추가할 수 있으면 `None`.
+/// 이미 설치했거나 서명이 일치하지 않으면 추가를 막는다.
 fn add_blocked_reason_key(preview: &AddPreview) -> Option<&'static str> {
+    if matches!(preview.trust_state, AddTrustState::SignatureError(_)) {
+        return Some("plugins.attn_sig_invalid_label");
+    }
     preview
         .already_installed
         .then_some("plugins.add_blocked_installed")
@@ -278,11 +285,11 @@ fn trust_kind(state: &AddTrustState) -> (PluginTrustKind, Option<&str>) {
             (PluginTrustKind::MissingPubkey, Some(fingerprint))
         }
         AddTrustState::Unsigned => (PluginTrustKind::Unsigned, None),
-        AddTrustState::SignatureError => (PluginTrustKind::SignatureError, None),
+        AddTrustState::SignatureError(_) => (PluginTrustKind::SignatureError, None),
     }
 }
 
-/// 상자의 제목과 본문 문단. 미인증 네 가지는 같은 제목·위험 문단이고 원인 문장만 다르다.
+/// 상자의 제목과 본문 문단. 미인증 세 가지는 같은 제목·위험 문단이고 원인 문장만 다르다.
 /// 모르는 키는 추가하면 그 키도 신뢰한다는 문장을 위험 문단 끝에 붙인다.
 fn trust_copy(kind: PluginTrustKind) -> (&'static str, Vec<String>) {
     match kind {
@@ -304,7 +311,16 @@ fn trust_copy(kind: PluginTrustKind) -> (&'static str, Vec<String>) {
 /// 매니페스트 카드 아래의 신뢰 판정 상자. 이미 설치된 플러그인도 판정대로 그린다.
 fn draw_trust_box(ui: &mut egui::Ui, state: &AddTrustState, th: &theme::Theme) {
     let (kind, fingerprint) = trust_kind(state);
-    let (title, body) = trust_copy(kind);
+    let (title, body) = match state {
+        AddTrustState::SignatureError(reason) => (
+            t("plugins.attn_sig_invalid_label"),
+            vec![
+                t("plugins.trust_cause_signature_error").to_owned(),
+                reason.clone(),
+            ],
+        ),
+        _ => trust_copy(kind),
+    };
     let body: Vec<&str> = body.iter().map(String::as_str).collect();
     plugin_trust_box(ui, th, kind, title, &body, |ui| {
         if let Some(fp) = fingerprint {
@@ -397,10 +413,9 @@ fn compute_trust_state(dir: &std::path::Path) -> AddTrustState {
             AddTrustState::MissingPubkey { fingerprint }
         }
         TrustVerdict::Unverified(UnverifiedCause::Unsigned) => AddTrustState::Unsigned,
-        TrustVerdict::Unverified(cause @ UnverifiedCause::SignatureError { .. }) => {
-            // 신뢰 상자는 고정 문구만 보이므로 검증 실패의 원인은 로그로 남긴다.
-            tracing::warn!(dir = %dir.display(), error = %cause.describe(), "plugin signature check failed");
-            AddTrustState::SignatureError
+        TrustVerdict::Mismatch(cause) => {
+            tracing::warn!(dir = %dir.display(), error = %cause, "plugin signature check failed");
+            AddTrustState::SignatureError(cause)
         }
     }
 }
@@ -426,7 +441,7 @@ mod tests {
         }
     }
 
-    fn unverified_states() -> [AddTrustState; 4] {
+    fn unverified_states() -> [AddTrustState; 3] {
         [
             AddTrustState::UnknownKey {
                 fingerprint: "16:43:83:e3".into(),
@@ -436,12 +451,21 @@ mod tests {
                 fingerprint: "16:43:83:e3:a7:6d:5c:20".into(),
             },
             AddTrustState::Unsigned,
-            AddTrustState::SignatureError,
         ]
     }
 
     #[test]
-    fn only_an_already_installed_plugin_blocks_adding() {
+    fn a_mismatch_has_no_install_action() {
+        let broken = preview(
+            AddTrustState::SignatureError("invalid signature".into()),
+            false,
+        );
+        assert!(add_blocked_reason_key(&broken).is_some());
+        assert!(add_action(&broken).is_none());
+    }
+
+    #[test]
+    fn an_already_installed_plugin_blocks_adding() {
         let mut states = unverified_states().to_vec();
         states.push(AddTrustState::Trusted);
         for state in states {
@@ -458,14 +482,14 @@ mod tests {
         }
     }
 
-    /// 미인증 네 가지는 모두 명시적 선택으로 추가한다. 모르는 키는 공개 키를 신뢰하고, 나머지는
+    /// 미인증 세 가지는 모두 명시적 선택으로 추가한다. 모르는 키는 공개 키를 신뢰하고, 나머지는
     /// 선택을 기록하는 설치다. 버튼 문구가 선택의 뜻을 말한다.
     #[test]
     fn each_unverified_state_is_added_by_an_explicit_choice() {
         for state in unverified_states() {
             let p = preview(state.clone(), false);
             assert!(state.is_unverified());
-            let (action, key) = (add_action(&p), add_button_key(&p, None));
+            let (action, key) = (add_action(&p).unwrap(), add_button_key(&p, None));
             match state {
                 AddTrustState::UnknownKey { .. } => {
                     assert!(matches!(action, PluginsAction::TrustAndInstall { .. }));
@@ -482,7 +506,7 @@ mod tests {
         }
         let trusted = preview(AddTrustState::Trusted, false);
         assert!(matches!(
-            add_action(&trusted),
+            add_action(&trusted).unwrap(),
             PluginsAction::Install { .. }
         ));
         assert!(!AddTrustState::Trusted.is_unverified());
@@ -494,7 +518,7 @@ mod tests {
         let mut states = unverified_states().to_vec();
         states.push(AddTrustState::Trusted);
         for state in states {
-            let digest = match add_action(&preview(state.clone(), false)) {
+            let digest = match add_action(&preview(state.clone(), false)).unwrap() {
                 PluginsAction::Install {
                     manifest_sha256, ..
                 }

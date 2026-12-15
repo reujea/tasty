@@ -325,6 +325,19 @@ pub(super) fn verify_trust(
             action: BuiltinUpgradeAction::Failed { reason },
         });
     }
+    use crate::package_files::certificate::{Certification, verify};
+    match verify(src) {
+        Ok(Certification::Certified(_)) => return Ok(()),
+        Ok(Certification::Uncertified) => {}
+        Err(error) => {
+            return Err(BuiltinUpgradeItem {
+                id: spec.id.into(),
+                action: BuiltinUpgradeAction::Failed {
+                    reason: format!("artifact mismatch: {error:#}"),
+                },
+            });
+        }
+    }
     #[cfg(not(debug_assertions))]
     {
         use crate::bundle_sig::TrustDecision;

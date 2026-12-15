@@ -271,6 +271,8 @@ impl PluginProcess {
         reaper: &crate::reaper::PluginReaper,
         ledger: &Arc<ChannelLedger>,
     ) -> anyhow::Result<Self> {
+        crate::package_files::certificate::verify(&package.dir)
+            .map_err(|error| anyhow::anyhow!("plugin artifact mismatch: {error:#}"))?;
         let token = generate_token();
         std::fs::create_dir_all(log_dir).ok();
         let log_path = log_dir.join(format!("{}.log", sanitize_id(&package.manifest.id)));
