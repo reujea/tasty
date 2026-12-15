@@ -20,6 +20,8 @@ pub(crate) struct CompositionTarget {
     // Keep the prior target for an ensuing Commit; the next nonempty Preedit starts anew.
     preedit_ended: bool,
     flushed: bool,
+    #[cfg(target_os = "linux")]
+    mirror: bool,
     leaf: Option<tasty_model::NodeKey>,
 }
 impl CompositionTarget {
@@ -38,6 +40,8 @@ impl CompositionTarget {
             surface,
             preedit_ended: false,
             flushed: false,
+            #[cfg(target_os = "linux")]
+            mirror: false,
             leaf,
         }
     }
@@ -55,11 +59,44 @@ impl CompositionTarget {
     pub(crate) fn surface(&self) -> Option<u32> {
         self.surface
     }
+    #[cfg(target_os = "linux")]
+    fn lost_mirror_focus(&self, focus: Option<u32>) -> Option<u32> {
+        self.surface
+            .filter(|&sid| self.mirror && !self.preedit_ended && focus != Some(sid))
+    }
+
     fn matches(&self, current: &Self) -> bool {
         self.selection.ptr_eq(&current.selection)
             && self.pending == current.pending
             && self.surface == current.surface
             && self.leaf == current.leaf
+    }
+}
+
+// XIM keeps a single input context per OS window. A tab switch does not
+// generate FocusOut, even when the composing mirror has just disappeared.
+#[cfg(target_os = "linux")]
+pub(super) fn cancel_hidden_mirror_preedit(w: &mut MainView, focus: Option<u32>) {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let Some(target) = w.ime_request_target.as_mut() else {
+        return;
+    };
+    let Some(sid) = target.lost_mirror_focus(focus) else {
+        return;
+    };
+    if !matches!(
+        w.base.winit.window_handle().map(|h| h.as_raw()),
+        Ok(RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_))
+    ) {
+        return;
+    }
+    target.preedit_ended = true;
+    target.flushed = true;
+    w.base.winit.set_ime_allowed(false);
+    w.base.winit.set_ime_allowed(true);
+    if w.attach_mesh_input.contains_key(&sid) {
+        w.attach_mesh_push_ime(sid, ImeWire::Disabled);
     }
 }
 
@@ -182,6 +219,21 @@ fn a_minimized_leaf_takes_no_flushed_composition() {
     assert!(!target.flushes_to(&session.read(), sid));
 }
 
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn only_a_live_mirror_composition_losing_focus_resets_xim() {
+    let (state, session) = crate::state::tests::test_state();
+    let mut target = CompositionTarget::capture(&state, &session.read());
+    target.surface = Some(7);
+    assert_eq!(target.lost_mirror_focus(None), None);
+    target.mirror = true;
+    assert_eq!(target.lost_mirror_focus(Some(7)), None);
+    assert_eq!(target.lost_mirror_focus(Some(8)), Some(7));
+    assert_eq!(target.lost_mirror_focus(None), Some(7));
+    target.preedit_ended = true;
+    assert_eq!(target.lost_mirror_focus(None), None);
+}
+
 #[cfg(test)]
 #[test]
 fn composition_cannot_cross_pending_selection_even_back_to_the_same_surface() {
@@ -191,6 +243,8 @@ fn composition_cannot_cross_pending_selection_even_back_to_the_same_surface() {
         pending: 0,
         surface: Some(7),
         flushed: false,
+        #[cfg(target_os = "linux")]
+        mirror: false,
         leaf: None,
         preedit_ended: false,
     };
@@ -323,6 +377,12 @@ fn forward_ime_to_egui_mesh(w: &mut MainView, surface_id: u32, event: Ime) {
 /// [`forward_ime_to_egui_mesh`]의 attach mesh mirror 대응 — 목적지가 원격
 /// plugin 이라는 점만 다르다.
 fn forward_ime_to_attach_mesh(w: &mut MainView, surface_id: u32, event: Ime) {
+    #[cfg(target_os = "linux")]
+    if matches!(&event, Ime::Preedit(text, _) if !text.is_empty())
+        && let Some(target) = &mut w.ime_request_target
+    {
+        target.mirror = true;
+    }
     let wire = match event {
         Ime::Enabled => {
             w.presentation.ime_active = true;

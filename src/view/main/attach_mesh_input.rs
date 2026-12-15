@@ -124,6 +124,8 @@ impl MainView {
         let ppp = self.base.gpu.scale_factor();
         // 원격 plugin에 알리는 focused 값은 이 프레임의 키 포커스다(`state::key_focus`).
         let key_focus = self.state.frame_key_focus();
+        #[cfg(target_os = "linux")]
+        super::ime::cancel_hidden_mirror_preedit(self, key_focus);
         let modifiers = self.mesh_modifiers();
         let current_theme = self.mesh_theme_snapshot(engine);
 
