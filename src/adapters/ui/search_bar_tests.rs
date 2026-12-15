@@ -870,12 +870,15 @@ fn the_find_keymap_receives_what_the_body_consumes() {
 #[test]
 fn the_divider_before_close_is_border_strong() {
     for theme in crate::painted_test_support::themes() {
+        let mut theme = theme;
+        theme.item_height_tab = tasty_type_geometry::length::LogicalPx(44.0);
         let strong = theme.border_strong().to_egui();
         assert_ne!(strong, theme.separator.to_egui_premultiplied());
         let p = crate::painted_test_support::paint(|ui| draw_divider(ui, &theme));
         let lines = p.segments();
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert_eq!(lines[0].2, strong);
+        assert_eq!((lines[0].0.y - lines[0].1.y).abs(), 16.0);
     }
 }
 
@@ -1324,13 +1327,14 @@ fn field_and_button_focus_marks_follow_the_bar_keys_on_the_same_pass() {
         painted
     };
     let none = egui::Modifiers::NONE;
-    let tab = || egui::Event::Key {
+    let tab_key = |modifiers| egui::Event::Key {
         key: egui::Key::Tab,
         physical_key: Some(egui::Key::Tab),
         pressed: true,
         repeat: false,
-        modifiers: egui::Modifiers::NONE,
+        modifiers,
     };
+    let tab = || tab_key(none);
     let find = || egui::Event::Key {
         key: egui::Key::F,
         physical_key: Some(egui::Key::F),
@@ -1448,6 +1452,9 @@ fn field_and_button_focus_marks_follow_the_bar_keys_on_the_same_pass() {
     pass(&mut state, "j-tab-last", vec![tab()], none);
     pass(&mut state, "j-tab-last-next", vec![], none);
     pass(&mut state, "j-tab-last-stable", vec![], none);
+    let reverse = tab_key(egui::Modifiers::SHIFT);
+    pass(&mut state, "reverse", vec![reverse], egui::Modifiers::SHIFT);
+    pass(&mut state, "reverse-next", vec![], none);
 
     let record: String = rows
         .iter()
@@ -1469,13 +1476,10 @@ fn field_and_button_focus_marks_follow_the_bar_keys_on_the_same_pass() {
             .find(|r| r.label == label)
             .unwrap_or_else(|| panic!("{label} recorded"))
     };
-    // 마지막 버튼에서 누른 Tab은 막대 밖으로 나간다. 그 패스와 다음 패스는 아래에서 지금 동작을 따로 적는다.
-    let leaves_the_bar = ["j-tab-last", "j-tab-last-next"];
     // 첫 가시 패스부터 모든 행: 필드를 찾고, 테두리와 링이 각각 바깥선의 키 소유를 따른다.
     let mut wrong: Vec<String> = rows
         .iter()
         .skip(1)
-        .filter(|r| !leaves_the_bar.contains(&r.label))
         .flat_map(MarkPass::off_the_outline)
         .collect();
     let field_id = row("b-first-visible").focused;
@@ -1548,18 +1552,11 @@ fn field_and_button_focus_marks_follow_the_bar_keys_on_the_same_pass() {
     ] {
         expect(&mut wrong, label, false, &[ring]);
     }
-    // 지금 동작: 마지막 버튼(닫기)의 Tab은 그 패스에 포커스를 막대 밖으로 넘겨 바깥선만 포커스 쌍이고 표지가 없다.
-    // 다음 패스에 필드가 되찾는다.
-    let last = row("j-tab-last");
-    if last.outline_focused != Some(true)
-        || last.field_border != Some(false)
-        || last.field_ring != Some(false)
-        || !last.button_rings.is_empty()
-        || last.focused == field_id
-    {
-        wrong.push("j-tab-last: the Tab from the last button changed".into());
+    for label in ["reverse", "reverse-next"] {
+        expect(&mut wrong, label, false, &["?"]);
+        assert_eq!(row(label).focused, row("j-tab-4").focused);
     }
-    for label in ["j-tab-last-next", "j-tab-last-stable"] {
+    for label in ["j-tab-last", "j-tab-last-next", "j-tab-last-stable"] {
         expect(&mut wrong, label, true, &[]);
         if row(label).focused != field_id {
             wrong.push(format!("{label}: the field did not take the focus back"));

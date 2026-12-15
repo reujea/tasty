@@ -135,8 +135,11 @@ pub(crate) fn draw_search_bar(
                 .keys
                 .consume_keymap_binding(&engine.settings.keybindings.find);
         let control_focus = sync_field_focus(ui, query_id, want_focus);
-        // 필드 표지는 이번 패스에 필드가 막대의 키를 갖는지로 그린다. egui 포커스는 그리는 중에 잠깐 빠질 수 있어서다.
-        // 필드에서 누른 Tab은 그리는 중에 포커스를 다음 버튼으로 넘기고 그 버튼이 링을 그리므로 표지를 끈다.
+        let control_focus = if want_focus {
+            wrap_tab(ui, query_id, control_focus, cx)
+        } else {
+            None
+        };
         let field_keys = want_focus
             && control_focus.is_none()
             && !cx
@@ -276,6 +279,45 @@ pub(crate) fn draw_search_bar(
     action
 }
 
+/// egui가 필드를 그리기 전에 닫기 → 필드 순서를 등록해, 양 끝에서 바깥 위젯으로 넘어가지 않게 한다.
+/// 역방향 이동은 egui가 다음 패스에 적용하므로 이번 패스에도 같은 버튼에 포커스를 준다.
+fn wrap_tab(
+    ui: &egui::Ui,
+    query: egui::Id,
+    control: Option<egui::Id>,
+    cx: &mut crate::adapters::ui::popup::PopupCx<'_>,
+) -> Option<egui::Id> {
+    use crate::adapters::ui::popup::keys::BasicKey;
+    if !cx.keys.pressed(BasicKey::Tab) && !cx.keys.pressed(BasicKey::BackTab) {
+        return control;
+    }
+    let layer = ui.layer_id();
+    let last = ui.ctx().viewport(|v| {
+        v.prev_pass
+            .widgets
+            .get_layer(layer)
+            .filter(|w| w.enabled && w.sense.is_focusable() && w.id != query)
+            .map(|w| w.id)
+            .last()
+    })?;
+    if control == Some(last) && cx.keys.consume(BasicKey::Tab) {
+        ui.memory_mut(|m| {
+            m.interested_in_focus(last, layer);
+            m.interested_in_focus(query, layer);
+        });
+        return None;
+    }
+    if control.is_none() && cx.keys.consume(BasicKey::BackTab) {
+        ui.memory_mut(|m| {
+            m.interested_in_focus(last, layer);
+            m.interested_in_focus(query, layer);
+            m.request_focus(last);
+        });
+        return Some(last);
+    }
+    control
+}
+
 /// 필드를 그리기 전에 egui 포커스를 막대의 키 소유(`want_focus`)에 맞춘다. 그린 뒤에 맞추면 키를 받은 패스에는 캐럿과
 /// 키 처리가 늦고 놓은 패스에는 남는다.
 ///
@@ -356,7 +398,7 @@ fn draw_counter(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
 
 /// 토글과 닫기 버튼 사이 구분선.
 fn draw_divider(ui: &mut egui::Ui, theme: &Theme) {
-    let height = theme.item_height_tab.value() * 0.6;
+    let height = theme.search_bar_divider_height().value();
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(theme.border_width.value(), height),
         egui::Sense::hover(),

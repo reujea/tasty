@@ -100,7 +100,7 @@ fn bar_state(ui: &mut egui::Ui, theme: &Theme, count: &str, invalid: bool, focus
                     toggle_chip(ui, theme, "Aa", false);
                     toggle_chip(ui, theme, ".*", invalid);
                     toggle_chip(ui, theme, "ab", !invalid);
-                    let h = theme.item_height_interactive.value() * 0.6;
+                    let h = theme.search_bar_divider_height().value();
                     let (r, _) = ui.allocate_exact_size(
                         egui::vec2(theme.border_width.value(), h),
                         egui::Sense::hover(),
@@ -175,6 +175,7 @@ mod tests {
                 .collect();
             assert_eq!(vertical.len(), 1, "세로 구분선 하나: {vertical:?}");
             assert_eq!(vertical[0].2, strong);
+            assert_eq!((vertical[0].0.y - vertical[0].1.y).abs(), 16.0);
         }
     }
 }

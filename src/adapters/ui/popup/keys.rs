@@ -1,14 +1,6 @@
 //! 팝업의 기본 조작 키. Esc·Enter·Space·화살표·Tab은 키 코드를 직접 비교하지 않고 단축키와 같은
 //! 바인딩 판정(`tasty_key_match`)으로 고른다. 바인딩은 설정 단축키 탭에 노출하지 않는 고정 값이라
 //! 사용자가 바꿀 수 없다. 숫자·글자 단축키는 콘텐츠 고유 키라 이 표에 두지 않는다.
-// 이유: 팝업 관리자가 이 표로 키를 고르기 전까지 시험 밖 호출자가 없다.
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "popups still read keys directly until the manager hands them this table"
-    )
-)]
 
 use crate::adapters::ui::input::edit_key::{EditBindings, EditKey};
 
