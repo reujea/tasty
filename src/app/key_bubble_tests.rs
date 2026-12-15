@@ -810,3 +810,54 @@ fn ibus_hangul_continues_in_the_plugin_after_focus_moves_to_search() {
     assert!(!rig.state().search.query.contains('가'));
     assert_eq!(rig.focus(), FocusNode::Popup(PopupNode::Host(host)));
 }
+
+/// 실제 창의 같은 바인딩을 네이티브 누름과 WebView 전달 경로에 넣는다.
+#[test]
+#[ignore = "requires the isolated X11 E2E display and a GPU adapter"]
+fn forwarded_candidates_match_the_window_command_order() {
+    use crate::host_api::webview::keys::ReceivedBinding;
+    use winit::keyboard::{Key, ModifiersState, NamedKey};
+    let _home = crate::test_support::IsolatedHome::new();
+    let mut rig = open_rig(P);
+    for (focus, expected) in [(P, "surf"), (T, "glob")] {
+        rig.with_state(|state, read| select(state, read, focus));
+        let _trace = rig.chord(&[CTRL, "F9"]);
+        assert_eq!(ran(&mut rig), [expected]);
+        let app = &mut rig.app;
+        let (main, engine) = crate::app::window_access::engines_mut!(app)
+            .window_pair(rig.window)
+            .unwrap();
+        let state = &mut main.state;
+        let target =
+            crate::app::webview_keys::forwarded_key_target(state, &engine, false, focus).unwrap();
+        let mgr = app.plugin_manager.as_mut().unwrap();
+        let kb = &engine.runtime.settings.keybindings;
+        let policy = crate::adapters::ui::input::shortcuts::webview_shortcut_policy(
+            kb,
+            crate::plugin_bridge::key_dispatch::webview_command_bindings(mgr, kb),
+            false,
+        );
+        let owner = crate::plugin_bridge::key_dispatch::plugin_surface(&engine.read(), focus);
+        let captured = policy
+            .capture(
+                &Key::Named(NamedKey::F9),
+                ModifiersState::CONTROL,
+                owner.as_ref().map(|(id, _)| id.as_str()),
+                false,
+            )
+            .unwrap();
+        assert!(captured.ordered().any(|binding| match binding {
+            ReceivedBinding::Plugin(scope, command) =>
+                crate::app::plugin_glue::shortcut::run_forwarded_plugin_binding(
+                    state,
+                    &engine,
+                    Some(mgr),
+                    scope,
+                    command,
+                    target
+                ),
+            _ => false,
+        }));
+        assert_eq!(ran(&mut rig), [expected]);
+    }
+}

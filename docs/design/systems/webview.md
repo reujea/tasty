@@ -1196,6 +1196,8 @@ webview surface 의 zoom·JS·원격 콘텐츠·색 구성표는 그 kind 를 �
 3. kind 선언의 `[surface_kinds.webview_defaults]`. 설정 창에 노출하지 않을 기본값을 정할 때 쓴다. markdown 은 `sandbox_scripts = false` 로 JS 를 기본으로 켠다.
 4. 호스트 기본값.
 
+생성할 때는 표시 여부와 관계없이 네 값을 모두 적용한다. 이후에는 각 WebView에 마지막으로 요청한 값과 비교한다. 스크립트와 원격 콘텐츠 허용은 숨은 탭에도 즉시 반영한다. 배율과 색 구성은 보이는 탭에만 요청한다. 숨은 동안 여러 번 바뀌면 다시 보이는 첫 프레임에 위치·크기를 갱신하면서 마지막 값만 한 번 적용한다. 원래 값으로 돌아왔으면 다시 요청하지 않는다.
+
 zoom 단축키·명령 팔레트는 설정 값을 바꾸지 않는다. kind 가 `zoomable = true` 이고 plugin 이 등록한 kind 이면 host 는 그 surface 로 [`surface.zoom_requested`](../../reference/event-catalog.md#surface-scopesurface) 요청만 보내고, 실행 중 배율과 그 값을 언제까지 둘지는 plugin 이 정한다. plugin 은 [`webview.set_zoom`](../../reference/api.md) 으로 자기 WebView surface 의 배율을 정하며, 이 값은 그 surface 객체에만 남고 설정 파일에 쓰지 않는다. 그 값이 있으면 위 순서보다 앞서고, `null` 을 보내면 위 순서로 돌아간다. 설정 창에서 `zoom` 을 저장해도 host 는 plugin 이 든 값을 지우지 않는다. 어느 kind 가 단축키 대상인지는 그 kind 매니페스트의 `zoomable` 선언이 정하고, 요청에 반응하는지는 그 plugin 이 `surface.zoom_requested` 를 구독해 처리하는지에 달렸다. 번들되는 공식 플러그인의 판은 `official-plugins.lock.toml`([공식 플러그인 잠금 파일](../../dev-guide/plugin-packaging.md#공식-플러그인-잠금-파일))이 정하므로, 어느 번들 plugin 이 해당하는지는 그 판의 매니페스트를 본다.
 
 html 은 이 값을 전역 sandbox 로 받고 문서마다 스크립트를 판정하는 게이트(`attach_script_gate`)를 따로 붙인다. 게이트는 `script_gate` 를 선언한 kind(번들 html)에만 붙으므로 선언하지 않은 커스텀 webview kind 의 `sandbox_scripts` 는 문서 판정 없이 그대로 JS 켜기·끄기로 적용된다.

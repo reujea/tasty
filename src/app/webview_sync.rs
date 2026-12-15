@@ -9,10 +9,13 @@ mod navigation;
 mod page_geometry;
 mod pending_work;
 mod reveal_wake;
+mod settings;
 use construction::create_missing_webviews;
 use navigation::{apply_agent_history_step, apply_user_nav};
 use page_geometry::{apply_native_holes, edge_reserved, page_bounds};
 pub(crate) use pending_work::awaits_webview_work;
+use settings::reapply_changed_settings;
+pub(crate) use settings::resolve_webview_settings;
 
 use crate::plugin::PluginManager;
 use crate::plugin_bridge::remote_surface::RemoteSurface;
@@ -680,27 +683,6 @@ fn page_input_yields_to_band(_view: &MainView, _sid: u32) -> bool {
     false
 }
 
-/// Synchronize native WebView instances with the current state.
-/// 살아있는 webview 마다 현재 설정을 해석해, 마지막 적용값과 다를 때만 backend 에 재적용한다
-/// (변경 없으면 backend 호출 0 — 매 프레임 호출 회피).
-fn reapply_changed_settings(
-    view: &mut MainView,
-    engine: &crate::runtime::engine_access::EngineRef<'_>,
-) {
-    let live_sids: Vec<u32> = view.webviews.keys().copied().collect();
-    for sid in live_sids {
-        let resolved = resolve_webview_settings(engine, sid);
-        if view.webview_applied_settings.get(&sid) == Some(&resolved) {
-            continue;
-        }
-        if let Some(wv) = view.webviews.get(&sid) {
-            tracing::debug!("WebView surface {sid}: requesting settings {resolved:?}");
-            resolved.apply(wv);
-        }
-        view.webview_applied_settings.insert(sid, resolved);
-    }
-}
-
 /// Creates webviews for new Html panels, destroys removed ones,
 /// updates bounds and visibility based on active workspace/tab.
 fn sync_webviews(
@@ -961,6 +943,7 @@ fn sync_webviews(
         view.webview_key_bridge.input_order.focus_synchronized();
     }
     let any_visible = !revealed.is_empty();
+    reapply_changed_settings(view, engine, &revealed);
     publish_native_content_rects(view, &active_physical, revealed);
     note_reveal_pending(view, &reveal_pending);
     // 키 폴링 tick 의 게이트(`app::webview_keys`) — 드러난 webview 가 없으면
@@ -970,7 +953,6 @@ fn sync_webviews(
     // Remove webviews for closed Html surfaces
     key_release::retain_webview_state(view, |sid| all_html_ids.contains(&sid));
 
-    reapply_changed_settings(view, engine);
     apply_webview_requests(view, engine);
 
     // native nav_state 를 RemoteSurface 로 mirror — egui 렌더 경로(egui_panels →
@@ -1072,32 +1054,6 @@ fn find_remote_surface<'e>(
     find_surface_anywhere(view, engine, surface_id)?
         .as_any()
         .downcast_ref::<crate::plugin_bridge::remote_surface::RemoteSurface>()
-}
-
-/// surface kind를 등록한 plugin의 WebView 설정을 읽는다. 기본값은 그 plugin의 선언을 따른다.
-/// 소유 plugin이 `webview.set_zoom`으로 든 배율이 있으면 배율만 그 값이 설정 값보다 앞선다.
-/// 생성·재동기화와 `surface.zoom_requested`의 `zoom`이 이 함수 하나로 배율을 정한다.
-/// html의 문서 단위 스크립트 허용은 이 값을 전역 sandbox로 받아 backend 게이트가 적용한다(docs/surfaces/html/index.md).
-pub(crate) fn resolve_webview_settings(
-    engine: &crate::runtime::engine_access::EngineRef<'_>,
-    surface_id: u32,
-) -> crate::webview::HtmlWebViewSettings {
-    let surface = engine.find_surface_by_id(surface_id);
-    let source = surface
-        .map(|s| s.kind())
-        .and_then(crate::runtime::surface_registry::webview_kind::webview_settings_source);
-    let mut settings =
-        crate::webview::HtmlWebViewSettings::resolve(source.as_ref(), &engine.runtime.settings);
-    if let Some(zoom) = surface
-        .and_then(|s| {
-            s.as_any()
-                .downcast_ref::<crate::plugin_bridge::remote_surface::RemoteSurface>()
-        })
-        .and_then(|remote| remote.plugin_zoom())
-    {
-        settings.zoom_percent = zoom;
-    }
-    settings
 }
 
 /// Find the URL for an Html panel by surface ID.

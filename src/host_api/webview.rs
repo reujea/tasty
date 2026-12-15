@@ -396,10 +396,34 @@ impl HtmlWebViewSettings {
 
     /// backend에 설정을 요청한다. 비동기 필터 준비·플랫폼의 미지원 항목 때문에 즉시 적용을 보장하지 않는다.
     pub fn apply(&self, wv: &PlatformWebView) {
-        wv.set_zoom(self.zoom_percent / 100.0);
-        wv.set_javascript_enabled(self.javascript_enabled);
-        wv.set_color_scheme(self.color_scheme);
-        wv.set_remote_content_allowed(self.allow_remote_content);
+        self.apply_changes(wv, None);
+    }
+
+    /// 새 페이지의 초기 설정과 콘텐츠 정책은 숨은 동안에도 반영한다.
+    pub(crate) fn for_visibility(self, previous: Option<Self>, visible: bool) -> Self {
+        match previous {
+            Some(old) if !visible => Self {
+                zoom_percent: old.zoom_percent,
+                color_scheme: old.color_scheme,
+                ..self
+            },
+            _ => self,
+        }
+    }
+
+    pub(crate) fn apply_changes(self, wv: &PlatformWebView, previous: Option<Self>) {
+        if previous.is_none_or(|old| old.zoom_percent != self.zoom_percent) {
+            wv.set_zoom(self.zoom_percent / 100.0);
+        }
+        if previous.is_none_or(|old| old.javascript_enabled != self.javascript_enabled) {
+            wv.set_javascript_enabled(self.javascript_enabled);
+        }
+        if previous.is_none_or(|old| old.color_scheme != self.color_scheme) {
+            wv.set_color_scheme(self.color_scheme);
+        }
+        if previous.is_none_or(|old| old.allow_remote_content != self.allow_remote_content) {
+            wv.set_remote_content_allowed(self.allow_remote_content);
+        }
     }
 }
 
@@ -521,4 +545,37 @@ mod settings_resolve_tests {
             130.0
         );
     }
+}
+
+#[test]
+fn hidden_pages_apply_policy_immediately_and_coalesce_visual_changes() {
+    let old = HtmlWebViewSettings::default();
+    let mut applied = old;
+    for zoom in [125., 150., 175.] {
+        let desired = HtmlWebViewSettings {
+            zoom_percent: zoom,
+            color_scheme: ColorScheme::Dark,
+            javascript_enabled: !old.javascript_enabled,
+            allow_remote_content: !old.allow_remote_content,
+        };
+        assert_eq!(desired.for_visibility(None, false), desired);
+        applied = desired.for_visibility(Some(applied), false);
+        assert_eq!(
+            applied,
+            HtmlWebViewSettings {
+                zoom_percent: old.zoom_percent,
+                color_scheme: old.color_scheme,
+                ..desired
+            }
+        );
+        assert_eq!(desired.for_visibility(Some(applied), true), desired);
+    }
+    let latest = HtmlWebViewSettings {
+        zoom_percent: 175.,
+        color_scheme: ColorScheme::Dark,
+        ..applied
+    };
+    let shown = latest.for_visibility(Some(applied), true);
+    assert_eq!(shown, latest);
+    assert_eq!(latest.for_visibility(Some(shown), true), shown);
 }
