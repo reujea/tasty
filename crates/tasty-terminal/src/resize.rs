@@ -251,22 +251,9 @@ impl TerminalState {
             .all(|cell| crate::scrollback::cell_is_blank(cell.str(), cell.attrs()))
     }
 
-    /// Heuristic: returns true when the line's rightmost cell is occupied by a
-    /// non-space grapheme — the signature of a soft-wrap.
+    /// Only a deferred wrap that actually fired joins adjacent rows.
     pub(crate) fn line_was_soft_wrapped(line: &termwiz::surface::line::Line, cols: usize) -> bool {
-        if cols == 0 {
-            return false;
-        }
-        for cell in line.visible_cells() {
-            let idx = cell.cell_index();
-            let width = cell.width().max(1);
-            // A cell that occupies the rightmost column has its right edge at `cols`.
-            if idx + width == cols {
-                let s = cell.str();
-                return !s.is_empty() && s.trim() != "";
-            }
-        }
-        false
+        cols > 0 && line.last_cell_was_wrapped()
     }
 
     /// Before termwiz truncates lines on a cols shrink, move the cells that would

@@ -336,15 +336,14 @@ fn detect_row_links(
     }
 }
 
-/// 행의 줄바꿈 여부. scrollback은 저장된 wrapped를 쓰고 현재 화면은
-/// 오른쪽 끝의 공백 아닌 글리프로 추정한다. tasty-terminal의 캡처와 같은 기준이다.
+/// 화면과 스크롤백 모두 다음 글자 출력으로 일어난 자동 줄바꿈만 잇는다.
 fn row_wrapped(rows: &mut RowReader<'_, '_>, absolute_row: usize) -> Option<bool> {
     if absolute_row < rows.scrollback_len {
         rows.history(absolute_row).map(|line| line.wrapped)
     } else {
         let screen_row = absolute_row - rows.scrollback_len;
         let line = rows.screen_line(screen_row)?;
-        Some(screen_line_soft_wrapped(line, line.len()))
+        Some(line.last_cell_was_wrapped())
     }
 }
 
@@ -359,21 +358,77 @@ fn row_cols(rows: &mut RowReader<'_, '_>, absolute_row: usize) -> Option<usize> 
     }
 }
 
-/// screen 라인 소프트 wrap 휴리스틱: 맨 오른쪽 컬럼이 공백 아닌 grapheme 로
-/// 채워져 있으면 wrap. `tasty-terminal` 의 scrollback 캡처용 휴리스틱과 동일 기준.
-fn screen_line_soft_wrapped(line: &termwiz::surface::line::Line, cols: usize) -> bool {
-    if cols == 0 {
-        return false;
-    }
-    for cell in line.visible_cells() {
-        let idx = cell.cell_index();
-        let width = cell.width().max(1);
-        if idx + width == cols {
-            let s = cell.str();
-            return !s.is_empty() && s.trim() != "";
+/// Reuse the single-line matcher on one logical line, then project its columns
+/// back onto the terminal. Limit history reads on long unbroken output.
+fn wrapped_path(
+    rows: &mut RowReader<'_, '_>,
+    row: usize,
+    col: usize,
+    cwd: Option<&Path>,
+    mirror: bool,
+) -> Option<LinkSpan> {
+    let mut first = row;
+    while first > rows.terminal.first_row() && row_wrapped(rows, first - 1) == Some(true) {
+        first -= 1;
+        if row - first >= 64 {
+            return None;
         }
     }
-    false
+    if first == row && row_wrapped(rows, row) != Some(true) {
+        return None;
+    }
+    let mut cells = Vec::new();
+    let mut ranges = Vec::new();
+    let mut offset = 0;
+    for r in first..first + 64 {
+        let start = cells.len();
+        if r < rows.scrollback_len {
+            cells.extend(rows.history(r)?.to_cells());
+        } else {
+            let line = rows.screen_line(r - rows.scrollback_len)?;
+            cells.extend(
+                line.visible_cells()
+                    .map(|c| (c.str().to_owned(), c.attrs().clone())),
+            );
+        }
+        let width: usize = cells[start..]
+            .iter()
+            .map(|(s, _)| unicode_width(s.chars().next().unwrap_or(' ')))
+            .sum();
+        ranges.push((r, offset, offset + width));
+        offset += width;
+        if row_wrapped(rows, r) != Some(true) {
+            break;
+        }
+        if ranges.len() == 64 {
+            return None;
+        }
+    }
+    let (_, base, end) = ranges[row - first];
+    let hit = base + col;
+    if hit >= end {
+        return None;
+    }
+    let span = detect_scrollback_line(&cells, 0, cwd, mirror)
+        .into_iter()
+        .find(|s| s.contains(hit, 0))?;
+    if !span.uri.starts_with("file://") {
+        return None;
+    }
+    let (left, right) = span.range_at(0)?;
+    let segments: Vec<_> = ranges
+        .into_iter()
+        .filter(|&(_, a, b)| a < b && a <= right && b > left)
+        .map(|(absolute_row, a, b)| LinkSegment {
+            absolute_row,
+            start_col: left.saturating_sub(a),
+            end_col: right.min(b - 1) - a,
+        })
+        .collect();
+    (segments.len() > 1).then_some(LinkSpan {
+        uri: span.uri,
+        segments,
+    })
 }
 
 /// OSC8 wrap 체인을 아래 방향으로 병합한다. `span`의 마지막 행이 wrapped 이고
@@ -442,7 +497,7 @@ fn merge_wrap_chain_up(
 }
 
 /// 해당 위치의 링크를 찾는다. 인접 행의 wrap 표시와 URI가 같으면 위아래로 합친다.
-/// 일반 텍스트 URL·경로는 이어진 행에서 보통 같은 URI로 검출되지 않아 병합되지 않는다.
+/// 일반 텍스트 경로도 자동 줄바꿈을 이은 뒤 검사한다.
 pub fn link_at(
     terminal: &tasty_terminal::Terminal,
     col: usize,
@@ -466,6 +521,9 @@ pub fn link_at_view(
         return None;
     }
     let mut rows = RowReader::new(terminal);
+    if let Some(link) = wrapped_path(&mut rows, absolute_row, col, cwd_ref, mirror) {
+        return Some(link);
+    }
     let spans = detect_row_links(&mut rows, absolute_row, cwd_ref, mirror)?;
     let mut found = spans.into_iter().find(|s| s.contains(col, absolute_row))?;
     merge_wrap_chain_down(&mut rows, cwd_ref, mirror, &mut found);
@@ -618,6 +676,38 @@ mod disk_tests;
 mod tests {
     use super::*;
 
+    #[test]
+    fn auto_wrap_joins_paths_but_full_width_crlf_does_not() {
+        let mut t = tasty_terminal::Terminal::new_detached(10, 4);
+        let cwd = Some(Path::new("/repo"));
+        t.feed_bytes(b"  .sample-workspace/x.png");
+        for scroll in [false, true] {
+            if scroll {
+                t.feed_bytes(b"\r\n1\r\n2\r\n3\r\n4");
+            }
+            for (r, c) in [(0, 2), (1, 0), (2, 3)] {
+                let link = link_at(&t, c, r, cwd, true).unwrap();
+                assert_eq!(link.uri, "file:///repo/.sample-workspace/x.png");
+                assert_eq!(link.segments.len(), 3);
+                assert_eq!(link.range_at(0), Some((2, 9)));
+                assert_eq!(link.range_at(2), Some((0, 4)));
+            }
+        }
+        let mut t = tasty_terminal::Terminal::new_detached(10, 4);
+        t.feed_bytes(b"  src/a.rs\r\nlib/b.rs");
+        assert!(
+            link_at(&t, 4, 0, cwd, true)
+                .unwrap()
+                .uri
+                .ends_with("/src/a.rs")
+        );
+        assert!(
+            link_at(&t, 2, 1, cwd, true)
+                .unwrap()
+                .uri
+                .ends_with("/lib/b.rs")
+        );
+    }
     #[test]
     fn link_hit_test_uses_the_anchored_row_after_front_trim() {
         let mut terminal = tasty_terminal::Terminal::new_detached(40, 3);

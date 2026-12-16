@@ -8,7 +8,7 @@ use termwiz::surface::{Change, Position};
 
 /// A line stored as joined text, per-cell byte lengths, and runs of equal attributes.
 /// This avoids retaining a separate String per cell. cells reconstructs borrowed cell views.
-/// wrapped marks a presumed soft wrap for copy; capture uses a heuristic and may misclassify a full row.
+/// True when another printable grapheme continued this row at the left margin.
 #[derive(Debug, Clone)]
 pub struct ScrollbackLine {
     pub(crate) text: String,
@@ -585,9 +585,7 @@ impl TerminalState {
         to_draw.len()
     }
 
-    /// Capture rows before scrolling. termwiz does not retain a wrap flag here, so a
-    /// nonblank rightmost cell is treated as a soft wrap. A hard newline after a full row
-    /// can be misclassified and cause copied lines to join.
+    /// Capture rows and their recorded wrap boundaries before scrolling.
     pub(crate) fn capture_top_lines(&self, count: usize) -> Vec<crate::scrollback::ScrollbackLine> {
         let surface = self.surface();
         let cols = self.cols;
@@ -734,7 +732,21 @@ impl TerminalState {
             if brk.at > prev {
                 self.write_text_run(text[prev..brk.at].to_string());
             }
+            if !matches!(brk.kind, BreakKind::Clamp) && !text[brk.at..].starts_with(['\r', '\n']) {
+                // Only the next printable grapheme proves a deferred wrap. A full
+                // row followed by CR/LF must remain a separate logical line.
+                let (_, y) = self.surface().cursor_position();
+                if let Some(cell) = self
+                    .surface_mut()
+                    .screen_cells()
+                    .get_mut(y)
+                    .and_then(|row| row.last_mut())
+                {
+                    cell.attrs_mut().set_wrapped(true);
+                }
+            }
             match brk.kind {
+                BreakKind::ContinueRow => {}
                 BreakKind::SurfaceScroll => {
                     self.note_relayout();
                     // Capture before termwiz's full-screen scroll, except on the alternate
@@ -863,7 +875,15 @@ impl TerminalState {
                                 reset_column: true,
                                 kind,
                             }),
-                            None => ypos += 1,
+                            None => {
+                                breaks.push(TextBreak {
+                                    at: byte,
+                                    skip: 0,
+                                    reset_column: true,
+                                    kind: BreakKind::ContinueRow,
+                                });
+                                ypos += 1;
+                            }
                         }
                         xpos = 0;
                     }
@@ -895,6 +915,7 @@ struct TextBreak {
 /// What must happen at a [`TextBreak`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BreakKind {
+    ContinueRow,
     /// Full-screen region with the cursor on the last row: termwiz's own
     /// `scroll_screen_up` is exactly the region scroll, so only the row it is
     /// about to evict needs snapshotting.
