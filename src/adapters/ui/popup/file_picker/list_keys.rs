@@ -346,7 +346,9 @@ pub(super) fn take_keys(
     // 같은 패스에서 Tab 뒤에 온 키 누름. 패스 시작에 읽은 위젯 포커스는 그 누름의 포커스가 아니다.
     let after_tab = keys.keymap_presses_after_tab(classify);
     let mut press = 0;
-    let mut enter_after_tab = false;
+    let mut enter_after_tab = None;
+    let mut owned_count = 0;
+    let backwards=ui.input(|i|i.events.iter().any(|e|matches!(e,egui::Event::Key{key:egui::Key::Tab,pressed:true,modifiers,..} if modifiers.shift)));
     let confirm = file_picker_confirm_enabled(p);
     // 앞선 행 키가 선택을 바꿔 확정을 켤 수 있는지. 목록이 Loaded 이고 고를 수 있는 행이 있을 때, 이동은 선택이 따라가는
     // 모드(열기·폴더)에서, Space 는 모든 모드에서다.
@@ -370,8 +372,10 @@ pub(super) fn take_keys(
             // Tab 뒤 Enter 는 그린 뒤 포커스로 다시 가른다([`settle_tab_enter`]). 확정이 꺼져 있으면 Tab 이 옮긴 위젯이
             // egui 에서 받는다.
             ListKey::Confirm if tabbed => {
-                let own = confirm || row_key_before;
-                enter_after_tab |= own;
+                let own = confirm || row_key_before || ids.name_field.is_some();
+                if own {
+                    enter_after_tab.get_or_insert(owned_count);
+                }
                 own
             }
             ListKey::Confirm => confirm || text_focus || row_key_before,
@@ -381,6 +385,7 @@ pub(super) fn take_keys(
             }
             ListKey::Parent | ListKey::Move(_) => true,
         };
+        owned_count += usize::from(own);
         row_key_before |= own
             && rows_ready
             && match op {
@@ -390,6 +395,22 @@ pub(super) fn take_keys(
             };
         own
     });
+    let pending = WidgetIds::key(ui).with("deferred_enter");
+    let mut keys = keys;
+    if ui.data_mut(|d| d.remove_temp::<u64>(pending)) == Some(ui.ctx().cumulative_pass_nr()) {
+        keys.insert(0, ListKey::Confirm);
+        enter_after_tab = Some(0);
+    } else if backwards
+        && let Some(at) = enter_after_tab
+        && !keys[..at].contains(&ListKey::Confirm)
+    {
+        // egui assigns the previous widget at the start of the next pass.
+        let frame = ui.ctx().cumulative_pass_nr();
+        ui.data_mut(|d| d.insert_temp(pending, frame + 1));
+        ui.ctx().request_repaint();
+        keys.truncate(at);
+        enter_after_tab = None;
+    }
     Taken {
         keys,
         enter_after_tab,
@@ -402,7 +423,7 @@ pub(super) struct Taken {
     /// 도착 순서의 조작.
     pub(super) keys: Vec<ListKey>,
     /// 같은 패스의 Tab 뒤에 온 Enter 를 확정 몫으로 뺐다. 그린 뒤 포커스로 다시 가른다.
-    pub(super) enter_after_tab: bool,
+    pub(super) enter_after_tab: Option<usize>,
 }
 
 /// 그린 뒤 피커 몫 키를 확정한다. 같은 패스의 Tab 이 닫힌 `…` 메뉴 버튼으로 포커스를 옮겼으면 그 뒤 Enter 는 확정하지
@@ -410,15 +431,14 @@ pub(super) struct Taken {
 pub(super) fn settle_tab_enter(ui: &egui::Ui, taken: Taken, ids: &WidgetIds) -> Vec<ListKey> {
     let mut keys = taken.keys;
     let focused = ui.memory(|m| m.focused());
-    if taken.enter_after_tab
+    if let Some(at) = taken.enter_after_tab
+        && !keys[..at].contains(&ListKey::Confirm)
         && focused.is_some()
         && focused == ids.menu_button
         && let Some(menu) = ids.menu
         && !ui.memory(|m| m.is_popup_open(menu))
     {
-        if let Some(at) = keys.iter().position(|k| *k == ListKey::Confirm) {
-            keys.truncate(at);
-        }
+        keys.truncate(at);
         ui.memory_mut(|m| m.open_popup(menu));
     }
     keys

@@ -114,6 +114,16 @@ pub fn draw_file_picker_view(
     props: &FilePickerProps<'_>,
     keys: &mut super::keys::PopupKeys,
 ) -> FilePickerViewOut {
+    draw_picker(ui, props, keys, false)
+}
+
+/// 설정 창 폴더 선택기에서는 선택한 폴더를 다시 누르면 행 포커스도 풀린다.
+pub(crate) fn draw_picker(
+    ui: &mut egui::Ui,
+    props: &FilePickerProps<'_>,
+    keys: &mut super::keys::PopupKeys,
+    toggle_folder: bool,
+) -> FilePickerViewOut {
     // 피커 몫 키는 위젯을 그리기 전에 입력에서 뺀다. 그래서 이름 칸·버튼이 그 키를 보지 않는다.
     let taken = list_keys::take_keys(ui, props, keys, list_keys::WidgetIds::load(ui));
     // 콘텐츠 영역은 창 가장자리까지 온다. 구역마다 배경·구분선은 전폭으로 두고
@@ -146,6 +156,11 @@ pub fn draw_file_picker_view(
     if !out.actions.iter().any(|a| settles(props, a)) {
         let open = matches!(props.mode, FilePickerMode::Open { .. });
         let focus_row = out.actions.iter().fold(props.focus_row, |row, a| match a {
+            FilePickerAction::Select(name)
+                if toggle_folder && props.selected.first() == Some(name) =>
+            {
+                None
+            }
             FilePickerAction::Select(name) => Some(name.as_str()),
             FilePickerAction::ConfirmEntry(name) if !open => Some(name.as_str()),
             FilePickerAction::ClearSelection => None,

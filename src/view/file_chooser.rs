@@ -23,7 +23,7 @@ use tasty_type_appearance::theme::Theme;
 // 크기는 메인 창 파일 피커와 같은 상수를 읽는다 — 저장 모드도 같은 640×480 프레임이다.
 use crate::adapters::ui::popup::file_picker::{
     CrumbView, FilePickerAction, FilePickerEntryView, FilePickerMode, FilePickerProps, FpViewState,
-    POPUP_HEIGHT, POPUP_WIDTH, crumb_label, draw_file_picker_view, matches_filters, path_ancestors,
+    POPUP_HEIGHT, POPUP_WIDTH, crumb_label, draw_picker, matches_filters, path_ancestors,
 };
 use crate::core::fs_list::DirEntryInfo;
 use crate::i18n::{t, t_count_template};
@@ -606,7 +606,7 @@ fn draw_view(
         filters: &s.filters,
         filter_showing: t("filepicker.filter_showing"),
     };
-    let out = draw_file_picker_view(ui, &props, keys);
+    let out = draw_picker(ui, &props, keys, s.is_folder());
     crate::adapters::ui::popup::report_header_drag_rect(
         ui.ctx(),
         crate::adapters::ui::popup::file_picker::FILE_PICKER_POPUP_ID,
