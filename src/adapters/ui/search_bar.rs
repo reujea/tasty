@@ -213,9 +213,11 @@ pub(crate) fn draw_search_bar(
         };
         draw_counter(ui, &counter_text, counter_color.into());
 
+        let keys = cx.keys.button_activation();
         let nav_enabled = !search.matches.is_empty();
         if nav_button(
             ui,
+            &keys,
             &theme,
             icons::CHEVRON_UP,
             nav_enabled,
@@ -227,6 +229,7 @@ pub(crate) fn draw_search_bar(
         }
         if nav_button(
             ui,
+            &keys,
             &theme,
             icons::CHEVRON_DOWN,
             nav_enabled,
@@ -239,6 +242,7 @@ pub(crate) fn draw_search_bar(
 
         if toggle_button(
             ui,
+            &keys,
             &theme,
             "Aa",
             !search.case_insensitive,
@@ -247,12 +251,20 @@ pub(crate) fn draw_search_bar(
             search.case_insensitive = !search.case_insensitive;
             run_search(search, engine);
         }
-        if toggle_button(ui, &theme, ".*", search.regex, t("search.regex_tooltip")) {
+        if toggle_button(
+            ui,
+            &keys,
+            &theme,
+            ".*",
+            search.regex,
+            t("search.regex_tooltip"),
+        ) {
             search.regex = !search.regex;
             run_search(search, engine);
         }
         if toggle_button(
             ui,
+            &keys,
             &theme,
             "ab",
             search.whole_word,
@@ -265,6 +277,7 @@ pub(crate) fn draw_search_bar(
         draw_divider(ui, &theme);
         if nav_button(
             ui,
+            &keys,
             &theme,
             icons::CLOSE,
             true,
@@ -464,6 +477,7 @@ fn icon_button_frame(
 /// disabled ink로 그리고 클릭을 받지 않는다. Returns true when clicked.
 fn nav_button(
     ui: &mut egui::Ui,
+    keys: &tasty_ui_widgets::ButtonActivation,
     theme: &Theme,
     icon: icons::Icon,
     enabled: bool,
@@ -471,7 +485,7 @@ fn nav_button(
     tooltip: impl Into<egui::WidgetText>,
 ) -> bool {
     let (rect, mut resp) = icon_button_frame(ui, theme, enabled, false);
-    tasty_ui_widgets::filter_activation(ui, &mut resp, stepper);
+    keys.apply(ui, &mut resp, stepper);
     // disabled 아이콘 버튼은 공용 IconButton과 같이 opacity 없이 disabled ink를 쓴다.
     let color: egui::Color32 = if !enabled {
         theme.state_disabled_fg().into()
@@ -495,13 +509,14 @@ fn nav_button(
 /// text_primary, 비활성이면 배경 없음 + text_muted. Returns true when clicked.
 fn toggle_button(
     ui: &mut egui::Ui,
+    keys: &tasty_ui_widgets::ButtonActivation,
     theme: &Theme,
     label: &str,
     active: bool,
     tooltip: impl Into<egui::WidgetText>,
 ) -> bool {
     let (rect, mut resp) = icon_button_frame(ui, theme, true, active);
-    tasty_ui_widgets::filter_activation(ui, &mut resp, false);
+    keys.apply(ui, &mut resp, false);
     let color: egui::Color32 = if active {
         theme.text_primary().into()
     } else {

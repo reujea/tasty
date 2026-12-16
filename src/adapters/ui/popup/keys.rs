@@ -164,6 +164,15 @@ impl PopupKeys {
         )
     }
 
+    /// 검색 띠의 단추가 쓸 Enter와 Space 사건만 이 통로의 소유자에게 넘긴다.
+    pub(crate) fn button_activation(&self) -> tasty_ui_widgets::ButtonActivation {
+        if !self.receives {
+            return Default::default();
+        }
+        self.ctx
+            .input(|input| tasty_ui_widgets::ButtonActivation::from_events(&input.events))
+    }
+
     /// 이 통로가 키를 주는지.
     pub(crate) fn receives(&self) -> bool {
         self.receives
