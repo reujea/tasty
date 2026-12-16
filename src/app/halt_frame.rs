@@ -50,7 +50,7 @@ impl App {
                 self.engine_release_poll_deadline(),
                 self.runner_stop_poll_deadline(),
             ),
-            paint,
+            min_deadline(paint, self.quit_deadline()),
         )
     }
 

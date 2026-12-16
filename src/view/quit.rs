@@ -12,7 +12,7 @@ use tasty_ui_widgets::{hspace, vspace};
 /// 종료 확인 다이얼로그. 사용자에게 종료/최소화를 묻는다.
 pub struct QuitView {
     pub base: ViewBase,
-    shown: bool,
+    pub(crate) deadline: Option<std::time::Instant>,
     pending_action: ViewAction,
     /// This window's clipboard. A copy from its selectable labels goes through the copy door.
     clipboard: crate::clipboard::terminal::TerminalClipboard,
@@ -29,7 +29,7 @@ impl QuitView {
     ) -> Self {
         Self {
             base: ViewBase::new(gpu, winit),
-            shown: false,
+            deadline: None,
             pending_action: ViewAction::None,
             clipboard,
             toasts: crate::adapters::ui::ToastManager::new(),
@@ -143,10 +143,16 @@ impl View for QuitView {
 
 impl ModalView for QuitView {
     fn shown(&self) -> bool {
-        self.shown
+        self.deadline.is_some()
     }
     fn set_shown(&mut self, v: bool) {
-        self.shown = v;
+        if v {
+            self.deadline.get_or_insert_with(|| {
+                std::time::Instant::now() + std::time::Duration::from_secs(30)
+            });
+        } else {
+            self.deadline = None;
+        }
     }
 }
 

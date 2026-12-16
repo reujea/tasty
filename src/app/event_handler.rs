@@ -414,6 +414,15 @@ impl ApplicationHandler<AppEvent> for App {
         // 부팅·종료 중에는 일반 타이머를 처리하지 않고 각 상태 머신이 대기를 정한다.
         // 평상시 대기 시각은 말미에서 타이머·지연 repaint를 함께 반영한다.
 
+        if self.state.shutdown.is_none()
+            && self
+                .quit_deadline()
+                .is_some_and(|at| std::time::Instant::now() >= at)
+        {
+            self.close_active_modal();
+            self.begin_shutdown(event_loop);
+        }
+
         // exit 요청 뒤에도 콜백이 올 수 있어 종료 가드를 유지한다.
         // 종료 단계는 새 IPC를 실행하지 않고 종료 중이라는 응답을 보낸다.
         if self.state.shutdown.is_some() {
@@ -2286,6 +2295,7 @@ impl App {
                 self.plugin_manager.as_ref().and_then(|m| m.next_deadline()),
             )
         };
+        let deadline = min_deadline(deadline, self.quit_deadline());
         let deadline = min_deadline(deadline, self.journal.cleanup_poll_deadline());
         let deadline = min_deadline(deadline, self.engine_release_poll_deadline());
         let deadline = min_deadline(deadline, self.runner_stop_poll_deadline());
