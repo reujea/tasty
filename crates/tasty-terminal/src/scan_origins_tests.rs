@@ -6,7 +6,7 @@ const MS: Duration = Duration::from_millis(1);
 
 fn idle_terminal() -> Terminal {
     let t = Terminal::new_detached(80, 24);
-    let past = Instant::now() - Duration::from_secs(300);
+    let past = tasty_utils::test_wait::ago(Duration::from_secs(10));
     let mut st = t.lock_state();
     st.last_output_at = past;
     st.last_activity_at = past;

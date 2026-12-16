@@ -2,6 +2,16 @@
 
 use std::time::{Duration, Instant};
 
+/// 시험이 실제 경과 시간을 읽을 때만 쓴다. 부팅 직후 과거 시각을 나타낼 수 없으면
+/// 실제 시각에서 시작해 해당 간격이 지날 때까지 기다린다.
+pub fn ago(age: Duration) -> Instant {
+    let now = Instant::now();
+    now.checked_sub(age).unwrap_or_else(|| {
+        std::thread::sleep(age);
+        now
+    })
+}
+
 /// `holds` 가 참이 되기를 `deadline` 까지 기다린다. 기한에 닿으면 한 번 더 읽어 그 값을 돌려준다.
 /// 기한 전에 읽은 거짓 뒤에 검사 스레드가 밀려, 그 사이 기한 안에 참이 된 값을 놓치지 않기 위해서다.
 /// 기한 뒤의 마지막 읽기에서도 `holds` 를 그대로 부르므로, 그 안의 진행 작업(결과 거두기 등)이 기한

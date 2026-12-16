@@ -30,7 +30,7 @@ mod tests {
         let (_state, mut session) = crate::state::tests::test_state();
         let sid = 7_702;
         let mut terminal = tasty_terminal::Terminal::new_detached(80, 24);
-        terminal.feed_bytes_at(b"work", Instant::now() - Duration::from_secs(2));
+        terminal.feed_bytes_at(b"work", tasty_utils::test_wait::ago(Duration::from_secs(2)));
         session.runtime.terminals.insert(sid, terminal, None);
         let mut engine = session.borrow_mut();
         let inert = || HookBinding::Handler("test.missing-handler".into());

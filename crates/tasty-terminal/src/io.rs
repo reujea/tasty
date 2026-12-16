@@ -78,7 +78,7 @@ impl TerminalState {
     /// enqueues identically but leaves the window alone. See
     /// `docs/design/policies/busy-indicator.md`.
     pub(crate) fn write_input(&mut self, bytes: Vec<u8>) {
-        self.last_input_at = std::time::Instant::now();
+        self.last_input_at = Some(std::time::Instant::now());
         self.enqueue_to_pty(bytes);
     }
 
@@ -277,7 +277,7 @@ impl Terminal {
         sink.send(bytes)?;
         let progress = sink.progress().clone();
         state.enqueued_count += 1;
-        state.last_input_at = std::time::Instant::now();
+        state.last_input_at = Some(std::time::Instant::now());
         Ok(WriteAck {
             progress,
             target: state.enqueued_count,
@@ -304,7 +304,7 @@ impl Terminal {
         sink.send(bytes)?;
         let progress = sink.progress().clone();
         state.enqueued_count += 1;
-        state.last_input_at = std::time::Instant::now();
+        state.last_input_at = Some(std::time::Instant::now());
         Ok(WriteAck {
             progress,
             target: state.enqueued_count,

@@ -13,12 +13,12 @@ fn tui() -> ForegroundProcessInfo {
 
 fn idle_terminal() -> Terminal {
     let t = Terminal::new_detached(80, 24);
-    let past = Instant::now() - Duration::from_secs(300);
+    let past = tasty_utils::test_wait::ago(Duration::from_secs(10));
     let mut st = t.lock_state();
     st.last_output_at = past;
     st.last_activity_at = past;
     st.last_activity_chunk_at = past;
-    st.last_input_at = past;
+    st.last_input_at = Some(past);
     drop(st);
     t
 }
@@ -133,7 +133,7 @@ fn a_failed_apply_restores_the_previous_state() {
     t.restore_resize_window(token);
     t.process_bytes(b"real");
     assert!(busy(&mut t));
-    assert!(t.silence_since() > Instant::now() - Duration::from_secs(1));
+    assert!(t.silence_since() > tasty_utils::test_wait::ago(Duration::from_secs(1)));
 }
 
 /// Given 재연결로 닫힌 구간, When 새 연결의 출력이 오면, Then 침묵 기준이 그 출력이다. 이미 억제한
@@ -184,7 +184,7 @@ fn flush_opens_the_window_only_when_the_os_size_changes() {
 fn a_mirror_classifies_output_by_the_time_it_was_received() {
     let mut t = idle_terminal();
     let before = t.silence_since();
-    let resized = Instant::now() - Duration::from_secs(2);
+    let resized = tasty_utils::test_wait::ago(Duration::from_secs(2));
     t.note_resize_redraw_at(resized);
     t.feed_bytes_at(b"\x1b[Hredraw", resized + Duration::from_millis(50));
     assert_eq!(t.silence_since(), before, "구간 안에 받은 재그리기");
@@ -199,7 +199,7 @@ fn a_mirror_classifies_output_by_the_time_it_was_received() {
 #[test]
 fn output_received_when_the_new_connection_began_is_not_a_redraw() {
     let mut t = idle_terminal();
-    let resized = Instant::now() - Duration::from_millis(100);
+    let resized = tasty_utils::test_wait::ago(Duration::from_millis(100));
     t.note_resize_redraw_at(resized);
     let began = resized + Duration::from_millis(10);
     t.bind_external_input(std::sync::Arc::new(|_| Ok(())), Some(began));
@@ -212,7 +212,7 @@ fn output_received_when_the_new_connection_began_is_not_a_redraw() {
 #[test]
 fn a_resize_at_the_reconnect_instant_does_not_inherit_the_old_window() {
     let mut t = idle_terminal();
-    let resized = Instant::now() - Duration::from_millis(100);
+    let resized = tasty_utils::test_wait::ago(Duration::from_millis(100));
     t.note_resize_redraw_at(resized);
     let began = resized + Duration::from_millis(10);
     t.bind_external_input(std::sync::Arc::new(|_| Ok(())), Some(began));
@@ -226,7 +226,7 @@ fn a_resize_at_the_reconnect_instant_does_not_inherit_the_old_window() {
 #[test]
 fn a_resize_at_the_window_end_does_not_inherit_the_window() {
     let mut t = idle_terminal();
-    let resized = Instant::now() - Duration::from_secs(2);
+    let resized = tasty_utils::test_wait::ago(Duration::from_secs(2));
     t.note_resize_redraw_at(resized);
     let end = resized + RESIZE_REDRAW_WINDOW;
     t.feed_bytes_at(b"work", end);

@@ -33,7 +33,7 @@ fn post_hook() -> IpcHookDecl {
 }
 
 fn past() -> Instant {
-    Instant::now() - Duration::from_secs(1)
+    tasty_utils::test_wait::ago(Duration::from_secs(1))
 }
 
 /// 만료 뒤 target 응답이 와도 post-hook을 부르지 않는다. 호출자는 이미 오류를 받았다.

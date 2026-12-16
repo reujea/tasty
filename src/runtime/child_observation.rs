@@ -66,7 +66,7 @@ mod tests {
         let (_state, mut session) = crate::state::tests::test_state();
         let sid = 7_701;
         let mut terminal = tasty_terminal::Terminal::new_detached(80, 24);
-        terminal.feed_bytes_at(b"work", Instant::now() - Duration::from_secs(2));
+        terminal.feed_bytes_at(b"work", tasty_utils::test_wait::ago(Duration::from_secs(2)));
         terminal.note_resize_redraw_at(Instant::now());
         terminal.feed_bytes(b"\x1b[Hredraw");
         session.runtime.terminals.insert(sid, terminal, None);

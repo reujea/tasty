@@ -141,7 +141,7 @@ mod tests {
         e.note_prompt_boundary_seen(1);
         e.live.shell_integration_first_output_at.insert(
             1,
-            std::time::Instant::now() - std::time::Duration::from_secs(999),
+            tasty_utils::test_wait::ago(std::time::Duration::from_secs(11)),
         );
         assert!(!e.take_shell_integration_hint_due(1));
     }
@@ -153,7 +153,7 @@ mod tests {
         let mut e = e_session.borrow_mut();
         e.live.shell_integration_first_output_at.insert(
             1,
-            std::time::Instant::now() - std::time::Duration::from_secs(999),
+            tasty_utils::test_wait::ago(std::time::Duration::from_secs(11)),
         );
         assert!(e.take_shell_integration_hint_due(1));
         assert!(!e.take_shell_integration_hint_due(1));
@@ -167,12 +167,12 @@ mod tests {
         let mut e = e_session.borrow_mut();
         e.live.shell_integration_first_output_at.insert(
             1,
-            std::time::Instant::now() - std::time::Duration::from_secs(999),
+            tasty_utils::test_wait::ago(std::time::Duration::from_secs(11)),
         );
         e.note_prompt_boundary_seen(2);
         e.live.shell_integration_first_output_at.insert(
             2,
-            std::time::Instant::now() - std::time::Duration::from_secs(999),
+            tasty_utils::test_wait::ago(std::time::Duration::from_secs(11)),
         );
         assert!(e.take_shell_integration_hint_due(1));
         assert!(!e.take_shell_integration_hint_due(2));

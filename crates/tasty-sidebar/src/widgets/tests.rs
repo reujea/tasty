@@ -992,7 +992,9 @@ fn a_mark_tooltip_stands_above_its_mark_and_every_row_tooltip_faces_the_work_are
         );
 
         let loading = [WorkspaceEntryView {
-            loading_since: Some(std::time::Instant::now() - std::time::Duration::from_secs(1)),
+            loading_since: Some(tasty_utils::test_wait::ago(std::time::Duration::from_secs(
+                1,
+            ))),
             ..workspace("farm", false)
         }];
         let plain = [workspace("plain", false)];

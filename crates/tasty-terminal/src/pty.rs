@@ -134,7 +134,7 @@ pub struct PtyState {
     /// 마지막으로 OS에 성공적으로 적용한 크기. spawn 크기로 시작한다. 같은 크기 재적용은 앱이 다시
     /// 그릴 이유가 없어 재그리기 구간을 열지 않는다.
     pub(crate) os_applied: Option<(usize, usize)>,
-    pub(crate) last_alive_check: Instant,
+    pub(crate) last_alive_check: Option<Instant>,
     pub(crate) exit_observed: bool,
     pub(crate) reader_eof: Arc<AtomicBool>,
     pub(crate) exit_settled: Arc<AtomicBool>,
@@ -149,7 +149,7 @@ impl PtyState {
             pending_resize: None,
             last_resize_flush: Instant::now(),
             os_applied: None,
-            last_alive_check: Instant::now() - ALIVE_CHECK_INTERVAL,
+            last_alive_check: None,
             exit_observed: false,
             reader_eof: Arc::new(AtomicBool::new(false)),
             exit_settled: Arc::new(AtomicBool::new(false)),
@@ -450,10 +450,15 @@ impl Pty {
             return false;
         }
         let reader_gone = self.state.reader_eof.load(Ordering::Acquire);
-        if !reader_gone && self.state.last_alive_check.elapsed() < ALIVE_CHECK_INTERVAL {
+        if !reader_gone
+            && self
+                .state
+                .last_alive_check
+                .is_some_and(|at| at.elapsed() < ALIVE_CHECK_INTERVAL)
+        {
             return false;
         }
-        self.state.last_alive_check = Instant::now();
+        self.state.last_alive_check = Some(Instant::now());
         if self.check_alive() {
             return false;
         }

@@ -198,7 +198,7 @@ fn shell_integration_hint_is_judged_without_output_events() {
         .shell_integration_first_output_at
         .get_mut(&sid)
         .expect("출력 이벤트 없이도 첫 출력 시각을 기록해야 한다");
-    *first = std::time::Instant::now() - std::time::Duration::from_secs(999);
+    *first = tasty_utils::test_wait::ago(std::time::Duration::from_secs(11));
 
     let generation = engine
         .runtime
@@ -224,7 +224,7 @@ fn shell_integration_hint_skips_terminals_without_a_local_pty() {
     engine.runtime.terminals.insert(mirror_sid, mirror, None);
     engine.live.shell_integration_first_output_at.insert(
         mirror_sid,
-        std::time::Instant::now() - std::time::Duration::from_secs(999),
+        tasty_utils::test_wait::ago(std::time::Duration::from_secs(11)),
     );
 
     assert!(

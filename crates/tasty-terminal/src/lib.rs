@@ -233,7 +233,7 @@ pub(crate) struct TerminalState {
     /// 진행 중인 로컬 OS 크기 적용이 열기 전에 두었던 구간(`resize_redraw.rs`). 적용 중이 아니면 None.
     resize_in_flight: Option<Option<resize_redraw::ResizeRedraw>>,
     /// Timestamp of the most recent user input sent to the PTY.
-    last_input_at: std::time::Instant,
+    last_input_at: Option<std::time::Instant>,
     /// Timestamp of the most recent output action that repositioned the cursor
     /// or edited the screen.
     last_screen_control_at: Option<std::time::Instant>,
@@ -475,7 +475,7 @@ impl TerminalState {
             resize_redraw: None,
             resize_in_flight: None,
             // Start in the past so the first PTY output is never mistaken for echo.
-            last_input_at: std::time::Instant::now() - INPUT_ECHO_WINDOW,
+            last_input_at: None,
             last_screen_control_at: None,
             emit_output_events: false,
             current_pen: CellAttributes::default(),
@@ -534,8 +534,8 @@ impl TerminalState {
     fn record_activity(&mut self, chunk_at: std::time::Instant) {
         self.last_activity_chunk_at = chunk_at;
         self.last_activity_echo = Some(
-            chunk_at
-                .checked_duration_since(self.last_input_at)
+            self.last_input_at
+                .and_then(|at| chunk_at.checked_duration_since(at))
                 .is_some_and(|elapsed| elapsed <= INPUT_ECHO_WINDOW),
         );
     }

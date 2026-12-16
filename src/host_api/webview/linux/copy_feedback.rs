@@ -143,7 +143,7 @@ mod tests {
     #[test]
     fn an_old_or_retired_event_cannot_trigger_a_later_toast() {
         let events = Evidence::default();
-        events.0.borrow_mut().owner = Some(Instant::now() - WINDOW * 2);
+        events.0.borrow_mut().owner = Some(tasty_utils::test_wait::ago(WINDOW * 2));
         events.observed(false);
         assert_eq!(events.take(), None);
         events.clear();

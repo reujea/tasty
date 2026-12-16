@@ -212,7 +212,7 @@ fn a_fast_pre_hook_and_its_slow_target_land_on_one_row_in_order() {
     );
     let (target_id, _) = pending_to(&mgr, OWNER);
     if let Some(p) = mgr.pending_requests.get_mut(&target_id) {
-        p.sent_at = Instant::now() - Duration::from_millis(150);
+        p.sent_at = tasty_utils::test_wait::ago(Duration::from_millis(150));
     }
     mgr.handle_plugin_response(OWNER, ok(target_id));
 
@@ -329,7 +329,7 @@ fn a_slow_answer_lands_on_the_original_requests_row() {
     let (req_id, _) = pending_to(&mgr, OWNER);
     // 실제 대기 대신 전송 시각을 조정해 실행 부하의 영향을 줄인다.
     if let Some(p) = mgr.pending_requests.get_mut(&req_id) {
-        p.sent_at = Instant::now() - Duration::from_millis(150);
+        p.sent_at = tasty_utils::test_wait::ago(Duration::from_millis(150));
     }
     mgr.handle_plugin_response(OWNER, ok(req_id));
     let rows = log.snapshot().rows;
@@ -392,7 +392,7 @@ fn a_forward_cancelled_by_plugin_removal_lands_as_cancelled() {
     let (mut mgr, seq, _rx) = forwarded(&log);
     let (req_id, _) = pending_to(&mgr, OWNER);
     if let Some(p) = mgr.pending_requests.get_mut(&req_id) {
-        p.sent_at = Instant::now() - Duration::from_millis(150);
+        p.sent_at = tasty_utils::test_wait::ago(Duration::from_millis(150));
     }
     mgr.cancel_pending_namespace_calls(OWNER, "removed");
     let rows = log.snapshot().rows;
@@ -437,7 +437,7 @@ fn an_expired_pre_hook_keeps_the_row_open_for_its_target() {
     );
     let (target_id, _) = pending_to(&mgr, OWNER);
     if let Some(p) = mgr.pending_requests.get_mut(&target_id) {
-        p.sent_at = Instant::now() - Duration::from_millis(150);
+        p.sent_at = tasty_utils::test_wait::ago(Duration::from_millis(150));
     }
     mgr.handle_plugin_response(OWNER, ok(target_id));
 

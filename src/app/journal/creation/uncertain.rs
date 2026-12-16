@@ -325,7 +325,7 @@ mod tests {
     fn an_unacknowledged_record_asks_for_no_past_wake_up() {
         let mut state = Uncertain::pending("waiting".into(), UncertainOwner::EngineOwned);
         state.phase = Reconciliation::AwaitingCommit {
-            not_before: std::time::Instant::now() - std::time::Duration::from_secs(1),
+            not_before: tasty_utils::test_wait::ago(std::time::Duration::from_secs(1)),
         };
         let now = std::time::Instant::now();
         assert!(

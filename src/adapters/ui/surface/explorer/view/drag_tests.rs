@@ -196,7 +196,7 @@ fn hover_expansion_uses_the_theme_delay_and_resets_when_leaving() {
         Some((&dir, Kind::Tree { open: false })),
     );
     assert!(!view.expanded.contains(&dir));
-    view.ops.drag.hover = Some((dir.clone(), Instant::now() - delay));
+    view.ops.drag.hover = Some((dir.clone(), tasty_utils::test_wait::ago(delay)));
     expand_after_hover(
         &ctx,
         &theme,

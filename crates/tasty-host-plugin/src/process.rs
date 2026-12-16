@@ -157,11 +157,8 @@ impl PluginProcess {
     }
 
     /// 실제 대기 없이 수신 시각을 시험하도록 마지막 수신 시각을 과거로 옮긴다.
-    pub(crate) fn backdate_pong_for_test(&self, by: Duration) {
-        let mut last = self.last_pong.lock().expect("fresh mutex");
-        *last = Instant::now()
-            .checked_sub(by)
-            .expect("the clock goes back far enough");
+    pub(crate) fn set_pong_for_test(&self, at: Instant) {
+        *self.last_pong.lock().expect("fresh mutex") = at;
     }
 
     /// 답하지 않은 ping을 `by` 전에 보낸 상태로 만든다. 마지막 수신은 그 송신보다 이르다.

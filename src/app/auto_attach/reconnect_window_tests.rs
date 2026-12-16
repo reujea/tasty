@@ -23,7 +23,7 @@ fn an_expired_window_ends_the_attempt_in_progress() {
     app.ensure_row_token(ROW);
     let window = app.reconnect_window();
     let mut slot = ReconnectSlot::new();
-    slot.started = Instant::now() - window - Duration::from_secs(1);
+    slot.started = tasty_utils::test_wait::ago(window + Duration::from_secs(1));
     let deadline = slot.started + window;
     app.remote.reconnect.insert(ROW, slot);
     let token = app
@@ -177,7 +177,7 @@ fn a_connection_ready_after_the_window_ran_out_is_not_installed() {
     let _socket = peer.recv_timeout(Duration::from_secs(5)).unwrap();
     let window = app.reconnect_window();
     app.remote.reconnect.get_mut(&ROW).unwrap().started =
-        Instant::now() - window - Duration::from_secs(1);
+        tasty_utils::test_wait::ago(window + Duration::from_secs(1));
 
     app.run_install_stage();
 

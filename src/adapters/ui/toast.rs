@@ -660,7 +660,7 @@ mod tests {
     fn coalesce_keeps_an_opaque_card_opaque() {
         let mut mgr = ToastManager::new();
         mgr.push("dup", ToastKind::Info, ToastScope::Window);
-        let shown = Instant::now() - Duration::from_millis(300);
+        let shown = tasty_utils::test_wait::ago(Duration::from_millis(300));
         mgr.toasts[0].spawned_at = shown;
         mgr.push("dup", ToastKind::Info, ToastScope::Window);
         assert_eq!(mgr.toasts.len(), 1);
@@ -899,7 +899,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut mgr = ToastManager::new();
         mgr.keyed_pages.push(screen());
-        let t0 = Instant::now() - Duration::from_secs(60);
+        let t0 = tasty_utils::test_wait::ago(Duration::from_secs(60));
         let (id, _) = shown_card(&ctx, &mut mgr, t0);
         let rect = card_of(&mgr, id);
         let layout = window_layout();
@@ -928,7 +928,7 @@ mod tests {
     fn leaving_after_an_idle_hover_restarts_the_lifetime() {
         let ctx = egui::Context::default();
         let mut mgr = ToastManager::new();
-        let t0 = Instant::now() - Duration::from_secs(60);
+        let t0 = tasty_utils::test_wait::ago(Duration::from_secs(60));
         let (id, center) = shown_card(&ctx, &mut mgr, t0);
         let hover = after(t0, 500);
         frame(
@@ -955,9 +955,9 @@ mod tests {
     fn an_idle_held_card_still_absorbs_the_same_message() {
         let ctx = egui::Context::default();
         let mut mgr = ToastManager::new();
-        let t0 = Instant::now() - Duration::from_secs(60);
+        let t0 = tasty_utils::test_wait::ago(Duration::from_secs(60));
         let (id, center) = shown_card(&ctx, &mut mgr, t0);
-        let hover = Instant::now() - Duration::from_millis(600);
+        let hover = tasty_utils::test_wait::ago(Duration::from_millis(600));
         frame(
             &ctx,
             &mut mgr,
@@ -985,7 +985,7 @@ mod tests {
             let ctx = egui::Context::default();
             assert_eq!(mgr.lifetime, DEFAULT_LIFETIME);
             mgr.set_lifetime_ms(global.overlay.toast_duration_ms);
-            let t0 = Instant::now() - Duration::from_secs(60);
+            let t0 = tasty_utils::test_wait::ago(Duration::from_secs(60));
             let (_, center) = shown_card(&ctx, &mut mgr, t0);
             frame(
                 &ctx,
@@ -1014,7 +1014,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut mgr = ToastManager::new();
         mgr.set_lifetime_ms(2000);
-        let t0 = Instant::now() - Duration::from_secs(60);
+        let t0 = tasty_utils::test_wait::ago(Duration::from_secs(60));
         let (id, center) = shown_card(&ctx, &mut mgr, t0);
         frame(
             &ctx,
@@ -1042,7 +1042,7 @@ mod tests {
     fn reduced_motion_leaving_after_an_idle_hover_restarts_the_lifetime() {
         let ctx = egui::Context::default();
         let mut mgr = ToastManager::new();
-        let t0 = Instant::now() - Duration::from_secs(60);
+        let t0 = tasty_utils::test_wait::ago(Duration::from_secs(60));
         let (id, center) = shown_card(&ctx, &mut mgr, t0);
         let hover = after(t0, 500);
         frame(

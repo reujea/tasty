@@ -61,7 +61,7 @@ fn cursor_suppression_ignores_recent_input_echo() {
     let mut terminal = Terminal::new_detached(80, 24);
     {
         let mut st = terminal.lock_state();
-        st.last_input_at = std::time::Instant::now();
+        st.last_input_at = Some(std::time::Instant::now());
     }
     terminal.process_bytes(b"x");
 
@@ -74,7 +74,7 @@ fn cursor_suppression_detects_repaint_immediately_after_input() {
     let mut terminal = Terminal::new_detached(80, 24);
     {
         let mut st = terminal.lock_state();
-        st.last_input_at = std::time::Instant::now();
+        st.last_input_at = Some(std::time::Instant::now());
     }
     terminal.process_bytes(b"\x1b[3D\x1b[2K");
 
@@ -1946,8 +1946,8 @@ fn snapshot_as_vt_does_not_rearm_the_capture_hint_between_tracking_bits() {
 #[test]
 fn alive_check_throttled_within_window() {
     let (mut t, mut pty) = test_pty_terminal(80, 24);
-    // In-the-past init: the first process() must check immediately.
-    assert!(pty.state.last_alive_check.elapsed() >= ALIVE_CHECK_INTERVAL);
+    // The first process call must check immediately.
+    assert!(pty.state.last_alive_check.is_none());
 
     // 첫 process 호출이 검사 시각을 갱신했는지 직접 비교한다.
     let before = pty.state.last_alive_check;
@@ -2868,7 +2868,8 @@ fn terminal_query_response_does_not_suppress_busy() {
     assert!(terminal.busy_with_foreground(FAKE_SHELL_PID, Some(&fake_fg("editor", 2))));
     let st = terminal.lock_state();
     assert!(
-        st.last_activity_at > st.last_input_at + INPUT_ECHO_WINDOW,
+        st.last_input_at
+            .is_none_or(|at| st.last_activity_at > at + INPUT_ECHO_WINDOW),
         "터미널 자체 응답이 입력 에코 억제 창을 갱신하면 안 된다",
     );
 }
@@ -2883,7 +2884,10 @@ fn user_input_still_suppresses_echo() {
     assert!(terminal.last_output_is_input_echo());
     assert!(!terminal.busy_with_foreground(FAKE_SHELL_PID, Some(&fake_fg("editor", 2))));
     let st = terminal.lock_state();
-    assert!(st.last_activity_at <= st.last_input_at + INPUT_ECHO_WINDOW);
+    assert!(
+        st.last_input_at
+            .is_some_and(|at| st.last_activity_at <= at + INPUT_ECHO_WINDOW)
+    );
 }
 
 #[test]
@@ -2920,7 +2924,7 @@ fn set_times(t: &Terminal, output_ago: std::time::Duration, input_ago: std::time
     let output_at = now.checked_sub(output_ago).expect("instant underflow");
     st.last_output_at = output_at;
     st.last_activity_at = output_at;
-    st.last_input_at = now.checked_sub(input_ago).expect("instant underflow");
+    st.last_input_at = now.checked_sub(input_ago);
     st.record_activity(output_at);
 }
 
@@ -3318,7 +3322,7 @@ fn silent_inputs_do_not_hide_program_output_or_invent_initial_activity() {
     {
         let mut st = terminal.lock_state();
         let now = std::time::Instant::now();
-        st.last_input_at = now - INPUT_ECHO_WINDOW - ms(1);
+        st.last_input_at = now.checked_sub(INPUT_ECHO_WINDOW + ms(1));
         st.ingest_at(b"output", now);
     }
     terminal.send_key("x");

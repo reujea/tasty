@@ -138,7 +138,7 @@ fn expire_the_slot(app: &mut App) {
         .reconnect
         .get_mut(&ROW)
         .expect("the slot")
-        .started = Instant::now() - window - Duration::from_secs(1);
+        .started = tasty_utils::test_wait::ago(window + Duration::from_secs(1));
 }
 
 /// 같은 대상의 행 B 표지로 막힌 연결된 행 A 가 손실 재동기화를 시작한 뒤 옛 전송이 Lost 로 끝났고, 출력에

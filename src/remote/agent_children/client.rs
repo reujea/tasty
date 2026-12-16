@@ -610,7 +610,7 @@ mod tests {
         let mut waiting = call(4, Some(ParentKey::Surface(3)));
         waiting.state = CallState::Adopting;
         waiting.spawned = vec![9];
-        waiting.started = Instant::now() - Duration::from_secs(40);
+        waiting.started = tasty_utils::test_wait::ago(Duration::from_secs(40));
         client().calls.insert(id, waiting);
         let reply = call_reply(
             id,

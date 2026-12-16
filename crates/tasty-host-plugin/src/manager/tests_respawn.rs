@@ -248,10 +248,10 @@ fn a_failure_outside_an_automatic_restart_is_not_retried() {
 #[test]
 fn an_unresponsive_restart_starts_the_streak() {
     let mut mgr = PluginManager::new(Arc::new(NoopWakerFactory));
-    let base = Instant::now() - Duration::from_secs(200);
+    let base = Instant::now() + Duration::from_secs(1);
     let mut process = PluginProcess::stub_for_test(ID);
     process.set_ping_owed_since(Some(base));
-    process.backdate_pong_for_test(Duration::from_secs(300));
+    process.set_pong_for_test(base - Duration::from_secs(1));
     mgr.processes.insert(ID.into(), process);
     mgr.restart_unresponsive_plugins(base + Duration::from_secs(61));
     assert!(!mgr.is_running(ID), "무응답 plugin 을 재시작하지 않았다");
@@ -462,10 +462,10 @@ fn a_swap_during_an_unresponsive_retire_restores_the_restart_on_an_unchanged_fai
     let pkg = write_plugin(&home.path().join("plugin"), CONNECTS);
     for restore_while_retiring in [true, false] {
         let mut mgr = manager(&pkg);
-        let base = Instant::now() - Duration::from_secs(200);
+        let base = Instant::now() + Duration::from_secs(1);
         let mut process = PluginProcess::stub_for_test(ID);
         process.set_ping_owed_since(Some(base));
-        process.backdate_pong_for_test(Duration::from_secs(300));
+        process.set_pong_for_test(base - Duration::from_secs(1));
         mgr.processes.insert(ID.into(), process);
         mgr.restart_unresponsive_plugins(base + Duration::from_secs(61));
         assert!(mgr.is_retiring(ID));

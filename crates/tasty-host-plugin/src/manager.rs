@@ -916,7 +916,7 @@ prefix = "{prefix}"
                 kind: PendingRequestKind::Other,
                 // 실제로 기다린 것이 아니라 **보낸 시각을 뒤로 밀어** 잰다 — 시험이
                 // 자기 벽시계를 쓰면 부하에 따라 값이 흔들린다.
-                sent_at: Instant::now() - Duration::from_millis(50),
+                sent_at: tasty_utils::test_wait::ago(Duration::from_millis(50)),
                 to: "com.example.x".into(),
                 origin: None,
             },
@@ -1009,7 +1009,7 @@ prefix = "{prefix}"
                         plugin_id: plugin_id.into(),
                         response_tx: tx,
                         original_id: serde_json::json!(id),
-                        deadline: Instant::now() - Duration::from_secs(1),
+                        deadline: tasty_utils::test_wait::ago(Duration::from_secs(1)),
                     },
                 ),
             );
@@ -1413,8 +1413,10 @@ prefix = "{prefix}"
 
     #[test]
     fn expired_namespace_invoke_answers_its_caller_and_leaves_pending() {
-        let (still_pending, resp) =
-            sweep_one_namespace_invoke(Instant::now(), Instant::now() - Duration::from_secs(1));
+        let (still_pending, resp) = sweep_one_namespace_invoke(
+            Instant::now(),
+            tasty_utils::test_wait::ago(Duration::from_secs(1)),
+        );
         assert!(!still_pending, "만료된 pending 이 남았다");
         let resp = resp.expect("만료 시 caller 에 회신이 가야 한다");
         assert_eq!(resp.id, serde_json::json!(42));

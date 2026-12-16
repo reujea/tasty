@@ -1054,7 +1054,7 @@ mod tests {
         let mut slot = ReconnectSlot::new();
         slot.next_attempt = Instant::now() + std::time::Duration::from_secs(10);
         assert!(!reconnect_due(Some(&slot), Instant::now()));
-        slot.next_attempt = Instant::now() - std::time::Duration::from_secs(1);
+        slot.next_attempt = tasty_utils::test_wait::ago(std::time::Duration::from_secs(1));
         assert!(reconnect_due(Some(&slot), Instant::now()));
     }
 
@@ -1062,7 +1062,7 @@ mod tests {
     fn reconnect_due_is_false_when_given_up_even_past_next_attempt() {
         let mut slot = ReconnectSlot::new();
         slot.given_up = true;
-        slot.next_attempt = Instant::now() - std::time::Duration::from_secs(1);
+        slot.next_attempt = tasty_utils::test_wait::ago(std::time::Duration::from_secs(1));
         assert!(!reconnect_due(Some(&slot), Instant::now()));
     }
 

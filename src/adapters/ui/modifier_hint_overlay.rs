@@ -909,7 +909,7 @@ mod tests {
     fn a_hold_and_its_reset_use_the_arrival_time_given() {
         let theme = crate::theme::theme();
         let mut rt = ModifierHintRuntime::default();
-        let pressed = Instant::now() - std::time::Duration::from_millis(600);
+        let pressed = tasty_utils::test_wait::ago(std::time::Duration::from_millis(600));
         rt.update_hold(true, false, false, false, pressed);
         let (_, elapsed, _) = rt.debug_snapshot();
         assert!(elapsed.expect("held") >= std::time::Duration::from_millis(600));

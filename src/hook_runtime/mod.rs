@@ -296,7 +296,7 @@ mod tests {
         let exec = HookExecutor::new(None);
         let id = rt.add_surface_hook(4, HookEvent::IdleTimeout(1), inert(), false);
         rt.add_surface_hook(5, HookEvent::IdleTimeout(1), inert(), false);
-        let at = std::time::Instant::now() - std::time::Duration::from_secs(5);
+        let at = tasty_utils::test_wait::ago(std::time::Duration::from_secs(5));
         let last_output = |sid: u32| (sid == 4).then_some(at);
 
         let first = rt.fire_idle_timeouts(&exec, last_output);

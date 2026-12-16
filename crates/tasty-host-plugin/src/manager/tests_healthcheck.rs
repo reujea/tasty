@@ -1,5 +1,5 @@
 //! 메인 루프가 멈춰 ping을 보내지 못한 시간을 무응답으로 세지 않는지 확인한다.
-//! 정지는 pump에 넘기는 now를 건너뛰어 만들고, 수신 시각은 과거로 옮겨 흉내 낸다.
+//! 정지는 pump에 넘기는 now를 건너뛰어 만들고, 수신 시각도 같은 기준 시각에서 계산한다.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -25,7 +25,7 @@ fn mgr_at(base: Instant) -> PluginManager {
 
 /// 플러그인이 `at`에 응답한 것처럼 마지막 수신 시각을 둔다.
 fn answered_at(m: &PluginManager, at: Instant) {
-    m.processes[ID].backdate_pong_for_test(Instant::now() - at);
+    m.processes[ID].set_pong_for_test(at);
 }
 
 fn alive(m: &PluginManager) -> bool {
@@ -34,7 +34,7 @@ fn alive(m: &PluginManager) -> bool {
 
 #[test]
 fn the_first_ping_tick_after_a_stall_does_not_restart() {
-    let base = Instant::now() - S(400);
+    let base = Instant::now();
     let mut m = mgr_at(base);
     m.pump(base + S(15));
     answered_at(&m, base + S(16));
@@ -58,7 +58,7 @@ fn the_first_ping_tick_after_a_stall_does_not_restart() {
 
 #[test]
 fn a_real_hang_after_a_stall_restarts_sixty_seconds_after_the_resume_ping() {
-    let base = Instant::now() - S(400);
+    let base = Instant::now();
     let mut m = mgr_at(base);
     m.pump(base + S(15));
     answered_at(&m, base + S(16));
@@ -74,7 +74,7 @@ fn a_real_hang_after_a_stall_restarts_sixty_seconds_after_the_resume_ping() {
 
 #[test]
 fn a_hang_without_a_stall_is_caught_within_seventy_five_seconds() {
-    let base = Instant::now() - S(200);
+    let base = Instant::now();
     let mut m = mgr_at(base);
     m.pump(base + S(15));
     answered_at(&m, base + S(16)); // 이 뒤로 응답이 멈춘다.
@@ -96,7 +96,7 @@ fn a_hang_without_a_stall_is_caught_within_seventy_five_seconds() {
 
 #[test]
 fn a_new_process_is_not_judged_before_its_first_ping() {
-    let base = Instant::now() - S(200);
+    let base = Instant::now();
     let mut m = mgr_at(base);
     answered_at(&m, base - S(100));
     m.restart_unresponsive_plugins(base + S(14));
@@ -106,7 +106,7 @@ fn a_new_process_is_not_judged_before_its_first_ping() {
 /// 루프가 격자보다 늦게 깨어나고 그 흔들림이 tick마다 달라도 검출이 한 tick 밀리지 않는다.
 #[test]
 fn wake_jitter_does_not_push_the_restart_a_tick_later() {
-    let base = Instant::now() - S(200);
+    let base = Instant::now();
     let ms = Duration::from_millis;
     let mut m = mgr_at(base);
     m.pump(base + S(15) + ms(40));
@@ -132,7 +132,7 @@ fn wake_jitter_does_not_push_the_restart_a_tick_later() {
 /// 재시작하지 않고, 기한을 복구 시각부터 다시 센다. 그 뒤에도 답하지 않으면 60초 뒤 재시작한다.
 #[test]
 fn an_unanswered_ping_before_a_stall_restarts_its_deadline_at_the_resume() {
-    let base = Instant::now() - S(400);
+    let base = Instant::now();
     let mut m = mgr_at(base);
     m.pump(base + S(15));
     answered_at(&m, base + S(16));
@@ -159,13 +159,13 @@ fn an_unanswered_ping_before_a_stall_restarts_its_deadline_at_the_resume() {
 #[test]
 fn a_stall_restarts_no_plugin_at_the_resume() {
     const OTHER: &str = "com.example.other";
-    let base = Instant::now() - S(400);
+    let base = Instant::now();
     let mut m = mgr_at(base);
     m.processes
         .insert(OTHER.into(), PluginProcess::stub_for_test(OTHER));
     m.pump(base + S(15));
     for id in [ID, OTHER] {
-        m.processes[id].backdate_pong_for_test(Instant::now() - (base + S(16)));
+        m.processes[id].set_pong_for_test(base + S(16));
     }
     m.pump(base + S(30)); // 둘 다 답하지 않은 채 73초 정지한다.
     m.pump(base + S(30 + 73));
@@ -179,7 +179,7 @@ fn a_stall_restarts_no_plugin_at_the_resume() {
 /// 정지가 풀린 판정은 namespace 연속 만료로도 재시작하지 않는다. 만료 기록은 남아 다음 판정에서 센다.
 #[test]
 fn the_resume_judgment_defers_a_namespace_expiry_restart() {
-    let base = Instant::now() - S(400);
+    let base = Instant::now();
     let mut m = mgr_at(base);
     m.pump(base + S(15));
     answered_at(&m, base + S(16));
@@ -203,7 +203,7 @@ fn the_resume_judgment_defers_a_namespace_expiry_restart() {
 /// 정상 간격으로 pump가 돌면 정지로 보지 않는다. 15초 간격 판정이 기한을 미루지 않는다.
 #[test]
 fn a_normal_pump_gap_is_not_a_stall() {
-    let base = Instant::now() - S(200);
+    let base = Instant::now();
     let mut m = mgr_at(base);
     assert!(!m.reanchor_after_main_loop_stall(base));
     for t in [15, 30, 45] {
@@ -218,7 +218,7 @@ fn a_normal_pump_gap_is_not_a_stall() {
 /// 정지 직전 ping의 응답을 수신 스레드가 정지 중에 기록했으면 복구 때 재시작하지 않는다.
 #[test]
 fn an_answer_recorded_during_the_stall_counts_as_answered() {
-    let base = Instant::now() - S(400);
+    let base = Instant::now();
     let mut m = mgr_at(base);
     m.pump(base + S(15));
     answered_at(&m, base + S(16));
@@ -233,7 +233,7 @@ fn an_answer_recorded_during_the_stall_counts_as_answered() {
 /// 60초 뒤다(실제 송신 뒤로는 45.1초). docs/dev-guide/timer-hub.md의 서술을 고정한다.
 #[test]
 fn a_recovery_between_grid_points_restarts_sixty_seconds_after_the_grid_time() {
-    let base = Instant::now() - S(400);
+    let base = Instant::now();
     let mut m = mgr_at(base);
     m.pump(base + S(15));
     answered_at(&m, base + S(16));

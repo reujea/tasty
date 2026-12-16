@@ -177,10 +177,10 @@ fn an_unresponsive_restart_records_one_start_after_the_retirement() {
             .is_some_and(|p| p.connected_at().is_some())
     });
 
-    let base = Instant::now() - Duration::from_secs(200);
+    let base = Instant::now() + Duration::from_secs(1);
     let process = mgr.processes.get_mut(ID).expect("running");
     process.set_ping_owed_since(Some(base));
-    process.backdate_pong_for_test(Duration::from_secs(300));
+    process.set_pong_for_test(base - Duration::from_secs(1));
     mgr.restart_unresponsive_plugins(base + Duration::from_secs(61));
     assert!(!mgr.is_running(ID), "무응답 plugin 을 내리지 않았다");
     assert!(!mgr.has_start_records(), "회수 전에 기록을 남겼다");

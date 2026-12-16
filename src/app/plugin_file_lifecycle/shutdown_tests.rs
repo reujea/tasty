@@ -8,7 +8,7 @@ use std::{
 const ID: &str = "com.example.shutdown-files";
 pub(crate) fn expired_drain() -> WriterDrain {
     let mut drain = WriterDrain::default();
-    let start = Instant::now() - WRITER_DRAIN_TIMEOUT;
+    let start = tasty_utils::test_wait::ago(WRITER_DRAIN_TIMEOUT);
     assert!(drain.keep_waiting(1, start, "test pending"));
     assert!(!drain.keep_waiting(1, Instant::now(), "test expired"));
     drain

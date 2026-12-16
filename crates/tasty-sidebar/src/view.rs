@@ -789,7 +789,9 @@ mod tests {
     /// 로딩 중인 워크스페이스 "build-farm"을 둘째 행으로 그린 출력. 모션 감소로 키캡 페이드를 건너뛴다.
     fn loading_sidebar(switch_held: bool, active: bool) -> (egui::FullOutput, Theme) {
         let mut ws = mock_ws("build-farm", active);
-        ws.loading_since = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+        ws.loading_since = Some(tasty_utils::test_wait::ago(std::time::Duration::from_secs(
+            1,
+        )));
         let workspaces = vec![mock_ws("main", !active), ws];
         let theme = loading_theme();
         let output = loading_sidebar_frame(
@@ -891,7 +893,9 @@ mod tests {
         let ctx = egui::Context::default();
         let theme = loading_theme();
         let mut ws = mock_ws("build-farm", false);
-        ws.loading_since = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+        ws.loading_since = Some(tasty_utils::test_wait::ago(std::time::Duration::from_secs(
+            1,
+        )));
         ws.attached = attached;
         let workspaces = vec![mock_ws("main", true), ws];
         let first =

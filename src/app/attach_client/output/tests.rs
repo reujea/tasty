@@ -790,7 +790,7 @@ fn mirror_events_applied_together_keep_their_receive_times() {
             .expect("mirror 터미널");
         (term.dimensions(), term.silence_since())
     };
-    let resized = std::time::Instant::now() - std::time::Duration::from_secs(3);
+    let resized = tasty_utils::test_wait::ago(std::time::Duration::from_secs(3));
     let redraw = resized + std::time::Duration::from_millis(50);
     let (size, silence) = apply(
         &mut sess,

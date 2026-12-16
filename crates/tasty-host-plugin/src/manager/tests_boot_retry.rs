@@ -189,7 +189,7 @@ fn a_boot_connect_failure_is_retried_until_the_limit() {
         pump_until(&mut mgr, "재시도 기동의 연결 실패", |m| {
             !m.is_running(ID)
         });
-        failed_at = Instant::now() - HANDSHAKE;
+        failed_at = tasty_utils::test_wait::ago(HANDSHAKE);
     }
     assert_auto_disabled(&mut mgr, FailureKind::ConnectFailed);
     shut_down(&mut mgr);
