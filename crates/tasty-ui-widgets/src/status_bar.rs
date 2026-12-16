@@ -195,9 +195,10 @@ pub fn draw_status_bar_view(
     drawn = 0;
     if shown[5].is_some() {
         gap_before(&mut bar, &mut drawn);
-        let resp =
+        let mut resp =
             kbd_cell(&mut bar, th, bar_h, &data.palette_keys).on_hover_text(&data.palette_tooltip);
         resize_priority_hovered |= resp.hovered();
+        crate::button::filter_activation(&bar, &mut resp, false);
         if resp.clicked() {
             actions.push(StatusBarAction::OpenPalette);
         }

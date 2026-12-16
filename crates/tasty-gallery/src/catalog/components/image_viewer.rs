@@ -792,7 +792,7 @@ fn paint_bar(ui: &mut egui::Ui, theme: &Theme) {
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         // 오른쪽부터 역순: − · % · + · Fit.
         ui.spacing_mut().item_spacing.x = ZOOM_GROUP_GAP.value();
-        icon_button(ui, theme, icons::MINUS, true);
+        step_button(ui, theme, icons::MINUS, true, true);
         let (pct, _) = ui.allocate_exact_size(
             egui::vec2(theme.image_zoom_min_width().value(), PAINT_SEP_H.value()),
             egui::Sense::hover(),
@@ -804,7 +804,7 @@ fn paint_bar(ui: &mut egui::Ui, theme: &Theme) {
             egui::FontId::monospace(theme.image_zoom_font_size().value()),
             theme.text_muted().to_egui(),
         );
-        icon_button(ui, theme, icons::PLUS, true);
+        step_button(ui, theme, icons::PLUS, true, true);
         Button::new("Fit")
             .variant(ButtonVariant::Secondary)
             .size(ControlSize::Sm)
@@ -946,7 +946,11 @@ fn popup(
 
 /// 크기 sm IconButton에 tasty-icons 글리프를 그린다.
 fn icon_button(ui: &mut egui::Ui, theme: &Theme, icon: icons::Icon, enabled: bool) {
+    step_button(ui, theme, icon, enabled, false);
+}
+fn step_button(ui: &mut egui::Ui, theme: &Theme, icon: icons::Icon, enabled: bool, stepper: bool) {
     IconButton::new()
+        .stepper(stepper)
         .size(ControlSize::Sm)
         .enabled(enabled)
         .show(ui, theme, &|ui, rect, c| {

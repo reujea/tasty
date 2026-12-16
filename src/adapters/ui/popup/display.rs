@@ -116,7 +116,7 @@ pub(crate) fn draw_collapsed(
             .with_clip_rect(clip)
             .rect_filled(scrim, 0.0, th.scrim().to_egui());
     }
-    let keyed = keys.consume(super::keys::BasicKey::Expand);
+    let keyed = keys.consume_fresh(super::keys::BasicKey::Expand);
     let clicked = egui::Area::new(layer_id.id)
         .order(egui::Order::Foreground)
         .fixed_pos(frame.rect.min)
@@ -267,7 +267,7 @@ pub(crate) fn collapse_button(
     if let Some(err) = out.glyph_error {
         tracing::warn!("popup collapse button glyph failed to load: {err}");
     }
-    out.focused && keys.consume(super::keys::BasicKey::Expand)
+    out.focused && keys.consume_fresh(super::keys::BasicKey::Expand)
 }
 
 impl PopupManager {

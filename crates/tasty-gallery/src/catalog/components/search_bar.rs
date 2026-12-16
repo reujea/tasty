@@ -95,8 +95,8 @@ fn bar_state(ui: &mut egui::Ui, theme: &Theme, count: &str, invalid: bool, focus
                             .size(theme.font_size_caption.value())
                             .color(counter_color.to_egui()),
                     );
-                    icon_btn(ui, theme, icons::CHEVRON_DOWN, false);
-                    icon_btn(ui, theme, icons::CHEVRON_RIGHT, false);
+                    icon_btn(ui, theme, icons::CHEVRON_DOWN, true);
+                    icon_btn(ui, theme, icons::CHEVRON_RIGHT, true);
                     toggle_chip(ui, theme, "Aa", false);
                     toggle_chip(ui, theme, ".*", invalid);
                     toggle_chip(ui, theme, "ab", !invalid);
@@ -120,10 +120,10 @@ fn bar_state(ui: &mut egui::Ui, theme: &Theme, count: &str, invalid: bool, focus
     );
 }
 
-fn icon_btn(ui: &mut egui::Ui, theme: &Theme, glyph: icons::MockGlyph, active: bool) {
+fn icon_btn(ui: &mut egui::Ui, theme: &Theme, glyph: icons::MockGlyph, stepper: bool) {
     IconButton::new()
         .variant(IconButtonVariant::Ghost)
-        .active(active)
+        .stepper(stepper)
         .show(ui, theme, &|ui, rect, c| {
             glyph.image(rect.height(), c).paint_at(ui, rect)
         });

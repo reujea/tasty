@@ -228,11 +228,21 @@ impl PopupKeys {
     /// 기본 조작 누름 가운데 소비 집합 안의 것을 소비한다. 소비했으면 기록하고 참이다. 지운 누름 바로 뒤의
     /// 글자 사건도 지운다(`tasty_key_match::consume_binding_egui`와 같은 규칙).
     pub(crate) fn consume(&mut self, basic: BasicKey) -> bool {
+        self.consume_press(basic, false)
+    }
+
+    /// 반복도 소비하되 첫 누름만 동작을 일으킨다.
+    pub(crate) fn consume_fresh(&mut self, basic: BasicKey) -> bool {
+        self.consume_press(basic, true)
+    }
+
+    fn consume_press(&mut self, basic: BasicKey, fresh_only: bool) -> bool {
         if !self.receives {
             return false;
         }
         let hit = self.ctx.input_mut(|i| {
             let mut hit = false;
+            let mut fresh = false;
             let mut n = 0;
             while n < i.events.len() {
                 let take = self
@@ -242,18 +252,18 @@ impl PopupKeys {
                     n += 1;
                     continue;
                 }
-                i.events.remove(n);
+                fresh |= !matches!(i.events.remove(n), egui::Event::Key { repeat: true, .. });
                 hit = true;
                 if matches!(i.events.get(n), Some(egui::Event::Text(_))) {
                     i.events.remove(n);
                 }
             }
-            hit
+            (hit, fresh)
         });
-        if hit {
+        if hit.0 {
             self.consumed.push(ConsumedKey::Basic(basic));
         }
-        hit
+        hit.0 && (!fresh_only || hit.1)
     }
 
     /// 콘텐츠 고유 키(숫자·글자 단축키)를 소비한다. 소비 집합 밖 조합은 소비하지 않는다.

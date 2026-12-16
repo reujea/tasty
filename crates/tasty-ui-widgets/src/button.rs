@@ -313,19 +313,7 @@ impl<'a> Button<'a> {
             egui::Sense::hover()
         };
         let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(desired_w, height), sense);
-        // egui treats every Space/Enter down as an activation. Keep real pointer clicks
-        // and the wire's first key down, even on hosts which send no key up to panes.
-        if resp
-            .flags
-            .contains(egui::response::Flags::FAKE_PRIMARY_CLICKED)
-            && ui.ctx().data(|d| {
-                d.get_temp::<bool>(press_only_keys_id().with("repeated_activation"))
-                    .unwrap_or(false)
-            })
-        {
-            resp.flags
-                .remove(egui::response::Flags::FAKE_PRIMARY_CLICKED);
-        }
+        filter_activation(ui, &mut resp, false);
         // 초기 포커스는 할당 직후 요청한다(즉시 반영되어 이 패스의 링 판정에 든다).
         request_initial_focus(&resp, self.request_focus && self.enabled);
 
@@ -543,6 +531,57 @@ fn ghost_label(
 mod tests {
     use super::*;
 
+    #[test]
+    fn activation_belongs_to_the_original_press() {
+        for stepper in [false, true] {
+            for key in [egui::Key::Enter, egui::Key::Space] {
+                let ctx = egui::Context::default();
+                let theme = latte();
+                let frame = |pressed: Option<bool>, repeat: bool| {
+                    let events = pressed
+                        .map(|pressed| egui::Event::Key {
+                            key,
+                            pressed,
+                            repeat,
+                            physical_key: None,
+                            modifiers: Default::default(),
+                        })
+                        .into_iter()
+                        .collect();
+                    let mut click = false;
+                    let _frame = ctx.run(
+                        egui::RawInput {
+                            events,
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            egui::CentralPanel::default().show(ctx, |ui| {
+                                let r = if stepper {
+                                    crate::IconButton::new().stepper(true).show(
+                                        ui,
+                                        &theme,
+                                        &|_, _, _| {},
+                                    )
+                                } else {
+                                    Button::new("Open").show(ui, &theme)
+                                };
+                                r.request_focus();
+                                click = r.clicked();
+                            });
+                        },
+                    );
+                    click
+                };
+                frame(None, false);
+                let release = stepper && key == egui::Key::Space;
+                assert_eq!(frame(Some(true), false), !release);
+                assert_eq!(frame(Some(true), true), stepper && !release);
+                assert_eq!(frame(Some(false), false), release);
+                assert_eq!(frame(Some(true), false), !release);
+            }
+        }
+    }
+
     fn latte() -> Theme {
         let file = tasty_themes::ThemeFile::parse(tasty_themes::LATTE_TOML_TEXT).expect("latte");
         let (partial, is_light) = file.to_partial();
@@ -732,5 +771,70 @@ mod tests {
         assert_eq!(button(true, false).label_ink(&theme, fg), fg);
         assert_eq!(button(true, true).label_ink(&theme, fg), danger);
         assert_eq!(button(false, true).label_ink(&theme, fg), fg);
+    }
+}
+
+/// Keep pointer and accessibility actions intact. Only the focused stepper that saw
+/// the initial key down may repeat Enter or activate on Space release.
+pub(crate) fn filter_activation(ui: &egui::Ui, resp: &mut egui::Response, stepper: bool) {
+    use egui::{Event, Key, response::Flags};
+    let flag = Flags::FAKE_PRIMARY_CLICKED;
+    let id = resp.id.with("activation_keys");
+    let focused = resp.has_focus() && resp.enabled();
+    let mut held = if focused && stepper {
+        ui.data(|d| d.get_temp::<(bool, bool)>(id))
+            .unwrap_or_default()
+    } else {
+        (false, false)
+    };
+    let mut saw = false;
+    let mut fire = false;
+    if focused {
+        ui.input(|i| {
+            for event in &i.events {
+                if let Event::Key {
+                    key: key @ (Key::Enter | Key::Space),
+                    pressed,
+                    repeat,
+                    ..
+                } = event
+                {
+                    saw |= *pressed;
+                    if !stepper {
+                        fire |= *pressed && !*repeat;
+                        continue;
+                    }
+                    match key {
+                        Key::Enter => {
+                            if !repeat {
+                                held.0 = *pressed;
+                            }
+                            fire |= *pressed && held.0;
+                        }
+                        _ => {
+                            if !pressed {
+                                fire |= held.1;
+                                held.1 = false;
+                            } else if !repeat {
+                                held.1 = true;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+    if stepper {
+        ui.data_mut(|d| d.insert_temp(id, held));
+    }
+    if saw && !fire
+        || ui.ctx().data(|d| {
+            d.get_temp::<bool>(press_only_keys_id().with("repeated_activation"))
+                .unwrap_or(false)
+        })
+    {
+        resp.flags.remove(flag);
+    } else if stepper && fire {
+        resp.flags.insert(flag);
     }
 }

@@ -27,6 +27,7 @@ pub struct IconButton {
     focus_ring: bool,
     /// 클릭·포커스·호버를 받는다(기본). 거짓이면 같은 모양만 그린다.
     interactive: bool,
+    stepper: bool,
 }
 
 impl Default for IconButton {
@@ -39,11 +40,18 @@ impl Default for IconButton {
             ground: crate::Ground::Panel,
             focus_ring: true,
             interactive: true,
+            stepper: false,
         }
     }
 }
 
 impl IconButton {
+    /// Allow held Enter for previous, next and zoom controls. Space acts on release.
+    pub fn stepper(mut self, enabled: bool) -> Self {
+        self.stepper = enabled;
+        self
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -100,7 +108,8 @@ impl IconButton {
         } else {
             egui::Sense::hover()
         };
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(side, side), sense);
+        let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(side, side), sense);
+        crate::button::filter_activation(ui, &mut resp, self.stepper);
         let radius = theme.icon_button_radius().value();
 
         // solid 배경과 테두리는 대응 컴포넌트 토큰이 없어 의미별 토큰을 사용한다.
