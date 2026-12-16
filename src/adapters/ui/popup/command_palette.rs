@@ -229,7 +229,11 @@ pub(crate) fn draw_command_palette_view(
                         item.enabled,
                     );
                     if !item.enabled {
-                        if resp.contains_pointer() {
+                        if resp.contains_pointer()
+                            && ui.input(|i| {
+                                i.pointer.hover_pos().is_some_and(|p| resp.rect.contains(p))
+                            })
+                        {
                             reason = Some((resp.id, resp.rect, item.label.as_str()));
                             if keys.receives() {
                                 ui.memory_mut(|m| m.request_focus(field_id));
@@ -1083,9 +1087,15 @@ mod view_tests {
         let ctx = egui::Context::default();
         let theme = mocha_fallback();
         let mut buf = String::new();
+        let disabled = items
+            .iter()
+            .any(|item| item.label == label && !item.enabled);
+        let mut time = 0.0;
         let mut frame = |events: Vec<egui::Event>| {
+            time += theme.tooltip_delay().to_secs_f64() + 0.1;
             let raw = egui::RawInput {
                 events,
+                time: Some(time),
                 ..Default::default()
             };
             let mut action = CommandPaletteAction::None;
@@ -1118,6 +1128,16 @@ mod view_tests {
                 _ => None,
             })
             .unwrap_or_else(|| panic!("{label} was not painted"));
+        if disabled {
+            let has_reason = |out: &egui::FullOutput| {
+                out.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(text) if text.galley.text()==t("command_palette.unavailable_no_surface")))
+            };
+            assert!(out.shapes.iter().any(|s| matches!(&s.shape,egui::Shape::Text(text) if text.galley.text()==label && text.fallback_color==theme.state_disabled_fg().to_egui())));
+            assert!(!has_reason(&frame(vec![egui::Event::PointerMoved(pos)]).1));
+            frame(vec![]);
+            assert!(has_reason(&frame(vec![]).1));
+            assert!(!has_reason(&frame(vec![egui::Event::PointerGone]).1));
+        }
         let button = |pressed| egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
@@ -1321,6 +1341,23 @@ pub(crate) mod enabled_tests {
     use super::*;
 
     const SURFACE_POPUP: &str = "com.example.viewer/confirm";
+
+    #[test]
+    fn an_empty_session_keeps_surface_commands_visible_but_inert() {
+        let (mut state, _session) = palette_with_popup_command();
+        state
+            .tool_registry
+            .set_surface_popups([SURFACE_POPUP.to_string()].into_iter().collect());
+        let (_, mut empty) = crate::state::tests::test_state_from_model(Default::default());
+        let engine = empty.borrow_mut();
+        let read = engine.read();
+        assert!(state.command_surface_target(&read).is_none());
+        let (items, _) = palette_rows(&state, &read, "viewer.confirm.only");
+        assert_eq!(items.len(), 1);
+        assert!(!items[0].enabled);
+        press_enter_on_confirm(&mut state, &read);
+        assert!(state.command_palette.pending_run.is_none());
+    }
 
     /// 생성 대기 초안이 대상일 때도 surface 팝업을 여는 plugin 명령은 실행할 수 있는 행이다.
     #[test]
