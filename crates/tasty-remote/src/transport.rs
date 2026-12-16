@@ -512,6 +512,16 @@ pub fn attach_rejection_reason(error: &str) -> Option<&str> {
         .filter(|reason| !reason.is_empty())
 }
 
+/// 서버가 점유 거절과 함께 보낸 클라이언트 번호만 읽는다.
+pub fn rejected_holder(error: &str) -> Option<u32> {
+    error
+        .strip_prefix(ATTACH_REJECTED)?
+        .strip_prefix("already_attached (holder ")?
+        .strip_suffix(')')?
+        .parse()
+        .ok()
+}
+
 pub fn parse_attach_descriptor(ctrl: &Value) -> anyhow::Result<(String, Vec<Value>, Value)> {
     match ctrl.get("event").and_then(|v| v.as_str()) {
         Some("attached_workspace") => {}
@@ -520,6 +530,12 @@ pub fn parse_attach_descriptor(ctrl: &Value) -> anyhow::Result<(String, Vec<Valu
                 .get("reason")
                 .and_then(|v| v.as_str())
                 .unwrap_or("unknown");
+            if reason == "already_attached"
+                && let Some(id) = ctrl["holder"].as_u64().and_then(|n| u32::try_from(n).ok())
+            {
+                anyhow::bail!("{ATTACH_REJECTED}{reason} (holder {id})");
+            }
+            let reason = reason.split_whitespace().next().unwrap_or("unknown");
             anyhow::bail!("{ATTACH_REJECTED}{reason}");
         }
         other => anyhow::bail!("unexpected attach control event: {other:?}"),

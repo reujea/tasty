@@ -859,7 +859,22 @@ impl App {
             FailureOrigin::Library { permanent, notice } => {
                 permanent.then(|| notice.unwrap_or_else(|| notice::resolve_failure_kind(err)))
             }
-            FailureOrigin::Message => connect_failure_kind(&err.to_string()),
+            FailureOrigin::Message => {
+                let message = err.to_string();
+                let retiring =
+                    tasty_remote::transport::rejected_holder(&message).is_some_and(|id| {
+                        self.remote.sessions.iter().any(|s| {
+                            s.state.saved_row == Some(row)
+                                && s.state.phase == SessionState::Reconnecting
+                                && s.state.client_id == id
+                        })
+                    });
+                if retiring {
+                    None
+                } else {
+                    connect_failure_kind(&message)
+                }
+            }
         };
         if let Some(kind) = permanent {
             if let Some(binding) = self.saved_row_binding(row) {

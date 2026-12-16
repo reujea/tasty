@@ -235,3 +235,34 @@ fn the_reconnect_window_starts_when_the_app_judges_the_drop() {
         after.saturating_duration_since(ended)
     );
 }
+
+#[test]
+fn only_the_retiring_holder_keeps_the_reconnect_window_open() {
+    if crate::test_support::rerun_alone(
+        module_path!(),
+        "only_the_retiring_holder_keeps_the_reconnect_window_open",
+    ) {
+        return;
+    }
+    let _home = crate::test_support::IsolatedHome::new();
+    let event_loop = event_loop();
+    let mut app = app_with_saved_row(&event_loop, Some(SessionState::Reconnecting));
+    app.remote.sessions[0].state.client_id = 42;
+    let rejection = |holder| {
+        tasty_remote::transport::parse_attach_descriptor(&serde_json::json!({
+            "event":"attach_error","reason":"already_attached","holder":holder
+        }))
+        .unwrap_err()
+    };
+    app.on_reconnect_failure(ROW, &rejection(42), super::FailureOrigin::Message);
+    assert_eq!(
+        app.remote.sessions[0].state.phase,
+        SessionState::Reconnecting
+    );
+    assert_eq!(app.remote.reconnect[&ROW].attempts, 1);
+    app.on_reconnect_failure(ROW, &rejection(43), super::FailureOrigin::Message);
+    assert_eq!(
+        app.remote.sessions[0].state.phase,
+        SessionState::Disconnected
+    );
+}

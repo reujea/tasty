@@ -428,8 +428,7 @@ pub struct ClientSessionState {
     /// 읽기·쓰기 실패나 종료 통지를 메인 루프의 정리 경로에 전달한다.
     /// 재연결 때 sender를 교체하며 입력 forwarder는 같은 공유 핸들을 유지한다.
     pub phase: SessionState,
-    // 이유: 서버 세션 ID를 보관한다. 현재 이 필드를 읽는 경로는 없다.
-    #[allow(dead_code)]
+    /// 재연결 중 서버가 아직 이 연결을 점유자로 보는지 판정한다.
     pub client_id: u32,
     /// bulk 연결이 기존 점유에 연결할 원격 workspace ID.
     pub remote_workspace: u32,
