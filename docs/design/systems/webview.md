@@ -178,7 +178,7 @@ macOS의 WKNavigationAction 공개 API에는 같은 값이 없다. `navigationTy
 - `KeyWebView`의 `mouseDown:`이 클릭을 기록하고 `mouseUp:`이 시각을 뗀 때로 옮긴다. 이 경로는 누름 알림(`note_press`)과 같다. 페이지 스크립트의 `dispatchEvent`·`click()`·`location.hash` 변경은 NSResponder를 거치지 않으므로 클릭을 만들지 못한다.
 - 클릭 뒤 1초 안에 탐색 결정에 들어온 main frame 탐색 하나만 `user_gesture`가 참이다. 1초는 WebKit이 사용자 제스처를 타이머로 넘겨주는 상한(`UserGestureToken::maximumIntervalForUserGestureForwarding`)과 같다. 클릭 처리기 안의 `location.hash` 변경(Markdown 폴더 버튼)이 여기에 해당한다.
 - 서브프레임 탐색은 참이 되지 않고 클릭을 소비하지도 않는다. 시간이 지난 클릭은 버린다.
-- macOS에서 키보드로 링크·버튼을 활성화한 탐색(Enter·Space)은 OS 클릭이 아니므로 참이 되지 않는다. Linux 엔진은 키 입력도 제스처로 보고하고, Windows의 같은 문서 이동은 아래의 키 증명을 쓴다. macOS에서 전체 키보드 접근 설정 없이 Tab이 버튼에 가는지는 측정하지 않았다.
+- macOS에서 키보드로 링크·버튼을 활성화한 탐색(Enter·Space)은 새 클릭을 만들지 않는다. 앞선 OS 클릭이 1초 안에 아직 소비되지 않았다면 그 클릭으로 참이 될 수 있다. Linux 엔진은 키 입력도 제스처로 보고하고, Windows의 같은 문서 이동은 아래의 키 증명을 쓴다. macOS에서 전체 키보드 접근 설정 없이 Tab이 버튼에 가는지는 측정하지 않았다.
 - 사용 API의 최소 macOS(MacOSX SDK 26.2 헤더): `NSResponder` `mouseDown:`·`mouseUp:`은 가용성 표기가 없다. `WKNavigationAction`의 macOS용 `buttonNumber`·`modifierFlags`는 개별 표기 없이 클래스의 `API_AVAILABLE(macos(10.10))`을 따른다. `loadFileURL:allowingReadAccessToURL:`은 `macos(10.11)`이다. 모두 macOS 11 이전부터 있다. 실행은 macOS 27.2에서만 확인했다.
 - 호스트가 시작한 `load_url`·`load_html`·`reload`·`go_back`·`go_forward`는 남은 클릭을 지운다. 에이전트·IPC 로드가 앞선 클릭을 이어받지 않게 하기 위해서다.
 - 남은 한계: 클릭 뒤 1초 안에 페이지 스크립트가 시작한 다른 탐색도 참이 된다. Linux·Windows 엔진의 제스처 전달과 같은 성질이다. 호스트 로드 요청과 그 탐색 결정 사이에 사용자가 클릭하면 그 호스트 탐색이 클릭을 소비할 수 있다. 증명은 소유 plugin 작성 페이지·URL 일치·한 번 소비 규칙을 함께 통과해야 쓰인다.
@@ -413,7 +413,7 @@ Windows의 DevTools 명령은 같은 WebView에 비동기로 전달되며, `cont
 Tasty 바인딩 해제는 Tasty가 더한 키를 없앨 뿐이다. 그 밖의 바인딩(예: `alt+c`, `ctrl+shift+c`)은 페이지 keydown
 대신 편집 명령으로 실행된다. 페이지 텍스트의 실행 취소·다시 실행은 `page_undo`·`page_redo`이며 Explorer 파일 이력의
 `explorer_undo`·`explorer_redo`와 별개다. 두 쌍은 같은 조합을 써도 충돌로 보지 않는다(`SHARED_COMBO_PAIRS`).
-macOS에는 엔진 기본 키가 없으므로 `page_undo`·`page_redo` 바인딩을 지우면 페이지 실행 취소 키도 없다.
+macOS는 사용자가 바인딩을 지워도 다른 명령이 쓰지 않는 ⌘Z·⇧⌘Z를 WKWebView 편집 명령으로 실행한다.
 문자·단어 이동과 확장 선택·삭제, Tab 이동은 엔진 기본 키를 쓰며 Tasty 액션을 두지 않는다.
 
 host 창이 키를 받았거나(native 자식이 포커스를 갖지 않은 상태) 명령 팔레트에서 편집 액션을 실행하면 포커스
@@ -425,7 +425,7 @@ host 모달이 열려 있거나 키를 받은 surface가 창의 키 쥘 곳(`key
 가졌어도 편집 바인딩 키와, 바인딩에 없더라도 엔진이 스스로 편집으로 처리하는 키(Windows·Linux의 Ctrl+C/X/V/A,
 Ctrl/Shift+Insert, Shift+Delete, Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y와 엔진 키 표의 Ctrl+Shift+V 서식 없는 붙여넣기,
 Windows의 Alt+Backspace·Alt+Shift+Backspace 실행 취소·다시 실행, Linux의 Ctrl+/ 전체 선택)를 실행하지도 페이지에
-보내지도 않는다(`WebViewKeySink::blocks_edit_key`). 이 추가 키는 막는 동안에만 쓰며 평소에는 엔진 처리에 그대로 둔다. macOS WKWebView는 Edit 메뉴 없이 Cmd 편집 키를 실행하지 않으므로 바인딩만 막는다.
+보내지도 않는다(`WebViewKeySink::blocks_edit_key`). 이 추가 키는 막는 동안에만 쓰며 평소에는 엔진 처리에 그대로 둔다. macOS는 바인딩과 표준 Cmd 편집 키를 함께 막는다.
 모달 상태는 모달을 열고 닫을 때(`set_active_modal`·`take_active_modal`), 키 쥘 곳과 대기 알림 결과표는 그 값을 바꿀 수 있는
 자리마다 bridge에 알린다(`key_release::publish_key_holder`, 자리는 위 대기 알림 예측). 편집 키는 받은 자리에서 그때 게시된 값과
 대기열의 누름 알림으로 판정한다. Linux 편집 명령은 확장의 순서 확인 뒤 같은 전달 게이트(`WebViewKeySink::edit_reply_blocked`:

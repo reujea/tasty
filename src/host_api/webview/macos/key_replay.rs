@@ -188,7 +188,10 @@ impl KeyWebView {
             ivars.replay.decide(code, false);
             return true;
         }
-        // Edit 메뉴가 없어 Cmd 편집 키(실행 취소 포함)도 사용자 바인딩으로 이 WebView의 편집 명령을 실행한다.
+        // 사용자 바인딩이 없는 표준 키는 다른 호스트 명령이 쓰지 않을 때만 WebKit으로 보낸다.
+        let native = super::super::WebViewEditAction::ALL
+            .into_iter()
+            .find(|a| a.is_engine_key(&key, mods));
         let forwarded = match ivars
             .key_bridge
             .edit_action(ivars.surface_id, &key, &physical, mods)
@@ -216,8 +219,10 @@ impl KeyWebView {
                 true
             }
             None => {
-                ivars.replay.decide(code, true);
-                false
+                let handled = native
+                    .is_some_and(|action| super::edit_command::run_editing_command(self, action));
+                ivars.replay.decide(code, !handled);
+                handled
             }
         }
     }

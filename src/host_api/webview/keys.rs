@@ -55,16 +55,31 @@ impl WebViewEditAction {
     /// 원칙의 예외이며 Windows의 실행 취소·다시 실행 엔진 키(Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y)만 해당한다. 웹 앱이
     /// 실제 키 keydown으로 자기 실행 취소를 처리하게 둔다. 복사·잘라내기·붙여넣기·전체 선택은 엔진 키여도
     /// Tasty가 실행하고 키를 넘기지 않는다. Linux WebKitGTK는 이 임베딩에서 Ctrl+Z 계열을 스스로 실행하지
-    /// 않으므로 Tasty가 받는다. macOS WKWebView는 Edit 메뉴 없이 Cmd 편집 키를 실행하지 않으므로 대상이 없다.
+    /// 않으므로 Tasty가 받는다. macOS는 호스트 단축키 판정 후 응답자 체인으로 넘긴다.
     fn is_engine_default(self, key: &Key, mods: ModifiersState) -> bool {
         cfg!(windows) && matches!(self, Self::Undo | Self::Redo) && self.is_engine_key(key, mods)
     }
 
     /// 엔진이 바인딩과 관계없이 스스로 편집으로 처리할 수 있는 키. 입력을 막은 동안에는 바인딩에
-    /// 없어도 페이지로 보내지 않는다. macOS는 Edit 메뉴가 없어 대상이 없다.
-    fn is_engine_key(self, key: &Key, mods: ModifiersState) -> bool {
+    /// 없어도 페이지로 보내지 않는다. macOS는 표준 편집 조합을 확인한다.
+    pub(super) fn is_engine_key(self, key: &Key, mods: ModifiersState) -> bool {
         if cfg!(target_os = "macos") {
-            return false;
+            let Key::Character(ch) = key else {
+                return false;
+            };
+            let expected = match self {
+                Self::Copy => "c",
+                Self::Cut => "x",
+                Self::Paste => "v",
+                Self::SelectAll => "a",
+                Self::Undo | Self::Redo => "z",
+            };
+            let required = if self == Self::Redo {
+                ModifiersState::SUPER | ModifiersState::SHIFT
+            } else {
+                ModifiersState::SUPER
+            };
+            return mods == required && ch.eq_ignore_ascii_case(expected);
         }
         let ctrl_only = mods == ModifiersState::CONTROL;
         let shift_only = mods == ModifiersState::SHIFT;
@@ -1532,6 +1547,25 @@ mod tests {
             bridge.edit_action(1, &ch("x"), &unknown_physical(), alt_mod()),
             None,
             "바인딩 변경이 즉시 반영된다"
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn command_edit_keys_match_only_standard_modifiers() {
+        for (action, key) in [
+            (WebViewEditAction::Paste, "v"),
+            (WebViewEditAction::Copy, "c"),
+            (WebViewEditAction::SelectAll, "a"),
+            (WebViewEditAction::Cut, "x"),
+            (WebViewEditAction::Undo, "z"),
+        ] {
+            assert!(action.is_engine_key(&ch(key), ModifiersState::SUPER));
+            assert!(!action.is_engine_key(&ch(key), ModifiersState::CONTROL));
+        }
+        assert!(
+            WebViewEditAction::Redo
+                .is_engine_key(&ch("z"), ModifiersState::SUPER | ModifiersState::SHIFT)
         );
     }
 

@@ -232,7 +232,10 @@ pub fn decide_key_to_terminal(
                     sent,
                 };
             }
-            if let Some(text) = text {
+            // Unhandled Command chords can still have printable winit text on macOS.
+            if let Some(text) = text
+                && !(cfg!(target_os = "macos") && modifiers.super_key())
+            {
                 let s = text.as_str();
                 if !s.is_empty() {
                     payloads.push(KeyPayload::Text(s.to_string()));
@@ -565,6 +568,24 @@ mod tests {
         assert!(should_forward_text(",", false, true));
         // IME 비활성이면 non-ASCII 도 통과(합성 문자 직접 입력).
         assert!(should_forward_text("한", false, false));
+    }
+
+    #[test]
+    fn command_text_is_suppressed_only_on_macos() {
+        for c in ["g", "y", "c"] {
+            let text = Some(c.into());
+            let key = Key::Character(c.into());
+            for mods in [
+                ModifiersState::SUPER,
+                ModifiersState::ALT,
+                ModifiersState::empty(),
+            ] {
+                let out = decide_key_to_terminal(read_state(false), &key, &text, mods);
+                let blocked = cfg!(target_os = "macos") && mods.super_key();
+                assert_eq!(out.sent, !blocked);
+                assert_eq!(out.payloads.is_empty(), blocked);
+            }
+        }
     }
 
     #[test]
