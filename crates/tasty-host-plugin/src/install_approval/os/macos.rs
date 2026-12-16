@@ -82,16 +82,17 @@ pub(super) fn authorize(request: &Request) -> AuthResult {
         items: &mut message,
     };
     // SAFETY: both one-item arrays and the UTF-8 buffer live until the synchronous call returns.
-    // No rights array is requested. The owned reference is freed once on every result.
-    let (status, freed) = unsafe {
-        let status = AuthorizationCopyRights(
+    // No rights array is requested.
+    let status = unsafe {
+        AuthorizationCopyRights(
             auth,
             &rights,
             &environment,
             INTERACTION_ALLOWED | EXTEND_RIGHTS,
             ptr::null_mut(),
-        );
-        (status, AuthorizationFree(auth, DESTROY_RIGHTS))
+        )
     };
+    // SAFETY: `auth` is the owned reference created above and is freed once on every result.
+    let freed = unsafe { AuthorizationFree(auth, DESTROY_RIGHTS) };
     outcome(if status == 0 { freed } else { status })
 }
