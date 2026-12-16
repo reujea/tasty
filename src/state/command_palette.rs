@@ -64,7 +64,7 @@ pub struct CommandPaletteState {
 pub struct PaletteInput {
     pub query: String,
     /// 필터링된 결과에서 선택한 인덱스.
-    pub selected: usize,
+    pub selected: Option<usize>,
 }
 
 /// 대소문자를 구분하지 않고 부분 문자열·부분 수열을 검색해 점수순으로 반환한다.

@@ -558,7 +558,7 @@ fn command_palette_outside_click_close_resets_query_and_selection() {
         crate::adapters::ui::popup::PopupPayload::CommandPalette(
             crate::state::command_palette::PaletteInput {
                 query: "workspace".to_string(),
-                selected: 2,
+                selected: Some(2),
             },
         ),
     );

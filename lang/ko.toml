@@ -1770,6 +1770,7 @@ attach_profile_missing_hint = "지정한 SSH 프로필을 찾을 수 없습니�
 err_ssh_ref_empty = "사용할 SSH 프로필을 선택하세요."
 
 [command_palette]
+unavailable_no_surface = "이 명령을 실행하려면 서피스를 선택하세요"
 heading = "명령 팔레트"
 placeholder = "명령을 검색하려면 입력하세요…"
 no_results = "일치하는 명령 없음"

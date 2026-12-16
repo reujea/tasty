@@ -1770,6 +1770,7 @@ attach_profile_missing_hint = "参照する ssh プロファイルが見つか�
 err_ssh_ref_empty = "参照する ssh プロファイルを選択してください。"
 
 [command_palette]
+unavailable_no_surface = "このコマンドを実行するにはサーフェスを選択してください"
 heading = "コマンドパレット"
 placeholder = "入力してコマンドを検索…"
 no_results = "一致するコマンドがありません"

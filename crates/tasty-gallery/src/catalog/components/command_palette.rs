@@ -14,6 +14,39 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
         palette_card_state(ui, theme, BoxEdge::NORMAL, true);
     });
 
+    spec::stage(ui, theme, StageVariant::Column, |ui| {
+        let reason = crate::i18n::t("command_palette.unavailable_no_surface");
+        let paint = |ui: &mut egui::Ui, rect: egui::Rect, c: egui::Color32| {
+            icons::TERMINAL.image(rect.height(), c).paint_at(ui, rect)
+        };
+        kit::frame_card_edge(
+            ui,
+            theme,
+            theme.palette_width(),
+            kit::raised_fill(theme),
+            BoxEdge::NORMAL,
+            |ui| {
+                let disabled = menu_item_kbd(
+                    ui,
+                    theme,
+                    Some(&paint),
+                    "New Terminal",
+                    &["Ctrl", "T"],
+                    MenuItemVariant::Normal,
+                    false,
+                    false,
+                );
+                tasty_ui_widgets::hover_tooltip_toward(
+                    ui,
+                    theme,
+                    &disabled,
+                    reason,
+                    tasty_ui_widgets::TooltipPlacement::Right,
+                );
+                row(ui, theme, icons::SETTINGS, "Settings", &["Ctrl", ","], true);
+            },
+        );
+    });
     spec::meta(
         ui,
         theme,

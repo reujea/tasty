@@ -1777,6 +1777,7 @@ attach_profile_missing_hint = "未找到引用的 SSH 配置档。"
 err_ssh_ref_empty = "选择要引用的 SSH 配置档。"
 
 [command_palette]
+unavailable_no_surface = "选择 Surface 以运行此命令"
 heading = "命令面板"
 placeholder = "输入以搜索命令…"
 no_results = "无匹配命令"

@@ -1819,6 +1819,7 @@ attach_profile_missing_hint = "Referenced ssh profile not found."
 err_ssh_ref_empty = "Choose an ssh profile to reference."
 
 [command_palette]
+unavailable_no_surface = "Select a surface to run this command"
 heading = "Command palette"
 placeholder = "Type to search commands…"
 no_results = "No matching commands"

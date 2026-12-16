@@ -11,7 +11,7 @@ use crate::theme;
 use crate::theme::Theme;
 use tasty_settings::KeybindingSettings;
 use tasty_type_geometry::length::LogicalPx;
-use tasty_ui_widgets::{KbdKey, margin_all};
+use tasty_ui_widgets::{MenuItemVariant, margin_all, menu_item_kbd};
 
 /// footer 힌트 사이 가로 간격. 디자인 전사값 14 로 4px 그리드 밖이다
 /// (`spacing_md`=12 와 2px 차).
@@ -74,7 +74,7 @@ pub struct CommandItemView {
     /// 행 좌측 leading 아이콘. 6개 디자인 명시 명령은 전용 아이콘, 나머지 동적
     /// 명령은 `COMMAND` fallback 글리프. None 이면 빈 슬롯 (라벨 정렬은 유지).
     pub icon: Option<icons::Icon>,
-    /// 지금 실행할 수 있는지. false 면 클릭과 Enter 로 실행하지 않는다. 모양은 아직 같다.
+    /// 지금 실행할 수 있는지. false 면 클릭과 Enter 로 실행하지 않는다. 비활성 잉크로 그린다.
     pub enabled: bool,
 }
 
@@ -87,7 +87,7 @@ pub struct CommandPaletteProps<'a> {
     /// 필터된 명령 목록. 순서는 wrapper 의 score 정렬 결과.
     pub items: Vec<CommandItemView>,
     /// 현재 선택 인덱스 — items 가 비어 있으면 무시.
-    pub selected_index: usize,
+    pub selected_index: Option<usize>,
     /// 쿼리 입력 버퍼. View 가 `TextEdit` 으로 직접 mutate.
     pub query_buffer: &'a mut String,
     /// 푸터 힌트 — 네비게이션 동작 라벨 (`↑↓ {navigate}`).
@@ -106,9 +106,9 @@ pub enum CommandPaletteAction {
     Execute {
         index: usize,
     },
-    /// TextEdit 의 내용이 변경됨. wrapper 는 selected_index 를 0 으로 리셋.
+    /// TextEdit 의 내용이 변경됨. wrapper 는 다음 결과에서 실행 가능한 첫 행을 고른다.
     QueryChanged,
-    /// 키보드 ↑/↓ 또는 마우스 hover 로 선택 인덱스 변경. items 범위 내에서만 발생.
+    /// 키보드 ↑/↓ 로 선택 인덱스 변경. items 범위 내에서만 발생.
     SelectionChanged(usize),
 }
 
@@ -123,7 +123,7 @@ pub(crate) fn draw_command_palette_view(
     let (up, down, enter) = (
         keys.consume(BasicKey::Up),
         keys.consume(BasicKey::Down),
-        keys.consume(BasicKey::Confirm),
+        keys.consume_fresh(BasicKey::Confirm),
     );
 
     let mut action = CommandPaletteAction::None;
@@ -132,21 +132,25 @@ pub(crate) fn draw_command_palette_view(
     // 행도 강조하지 않는다. 한 글자라도 입력하면 첫 매칭 행이 강조된다.
     let query_empty = props.query_buffer.is_empty();
 
-    if !props.items.is_empty() {
-        if down {
-            let next = (props.selected_index + 1).min(props.items.len() - 1);
-            if next != props.selected_index {
-                action = CommandPaletteAction::SelectionChanged(next);
-            }
-        }
-        if up {
-            let next = props.selected_index.saturating_sub(1);
-            if next != props.selected_index {
-                action = CommandPaletteAction::SelectionChanged(next);
-            }
+    let mut selected = props
+        .selected_index
+        .or_else(|| props.items.iter().position(|item| item.enabled))
+        .filter(|&i| props.items.get(i).is_some_and(|item| item.enabled));
+    if let Some(i) = selected {
+        let next = if down {
+            (i + 1..props.items.len()).find(|&n| props.items[n].enabled)
+        } else if up {
+            (0..i).rev().find(|&n| props.items[n].enabled)
+        } else {
+            None
+        };
+        if let Some(n) = next {
+            selected = Some(n);
+            action = CommandPaletteAction::SelectionChanged(n);
         }
     }
-
+    let mut reason = None;
+    let field_id = ui.make_persistent_id("command_palette_query");
     // 공통 content_margin 없이 검색·목록·푸터에 각각 여백을 준다.
     let full = ui.max_rect();
     let sep = egui::Stroke::new(theme.border_width.value(), theme.border_strong());
@@ -156,7 +160,6 @@ pub(crate) fn draw_command_palette_view(
     let search_ir = egui::Frame::NONE
         .inner_margin(margin_all(theme.spacing_md))
         .show(ui, |ui| {
-            let field_id = ui.make_persistent_id("command_palette_query");
             // 첫 그리기 몫에 이미 글자가 있으면 TextEdit이 그 입력을 읽기 전에 포커스를 준다.
             if keys.receives() {
                 ui.memory_mut(|memory| memory.request_focus(field_id));
@@ -196,74 +199,65 @@ pub(crate) fn draw_command_palette_view(
                 return;
             }
             let row_height = palette_row_height(theme);
-            // 행 치수는 디자인 MenuItem과 같은 토큰이다(갤러리 `menu_item_kbd`와 공용).
-            let pad_x = theme.menu_item_padding_x().value();
-            let icon_size = theme.icon_glyph_size_md.value();
-            let icon_gap = theme.spacing_sm.value();
-            let radius = theme.menu_item_radius().value();
-            let selected_idx = props.selected_index;
             let list_h =
                 (footer_top - ui.cursor().top() - theme.spacing_sm.value()).max(row_height);
-            egui::ScrollArea::vertical()
+            let mut area = egui::ScrollArea::vertical()
                 .max_height(list_h)
                 .auto_shrink([false, false])
-                .drag_to_scroll(false)
-                .show(ui, |ui| {
-                    for (i, item) in props.items.iter().enumerate() {
-                        let (rect, resp) = ui.allocate_exact_size(
-                            egui::vec2(ui.available_width(), row_height),
-                            egui::Sense::click(),
-                        );
-                        let is_selected = row_highlighted(query_empty, i, selected_idx);
-                        if is_selected {
-                            ui.painter().rect_filled(
-                                rect,
-                                radius,
-                                theme.active_overlay.to_egui_premultiplied(),
-                            );
-                        } else if resp.hovered() {
-                            ui.painter().rect_filled(
-                                rect,
-                                radius,
-                                theme.hover_overlay.to_egui_premultiplied(),
-                            );
-                        }
-                        let color: egui::Color32 = if is_selected || resp.hovered() {
-                            theme.text_on_active().into()
-                        } else {
-                            theme.text_muted_raised().into()
-                        };
-
+                .drag_to_scroll(false);
+            if query_changed {
+                area = area.vertical_scroll_offset(0.0);
+            }
+            area.show_viewport(ui, |ui, viewport| {
+                let visible = viewport.translate(ui.max_rect().min.to_vec2());
+                for (i, item) in props.items.iter().enumerate() {
+                    let paint = |ui: &mut egui::Ui, rect: egui::Rect, c: egui::Color32| {
                         if let Some(icon) = item.icon {
-                            let icon_rect = egui::Rect::from_min_size(
-                                egui::pos2(rect.min.x + pad_x, rect.center().y - icon_size / 2.0),
-                                egui::vec2(icon_size, icon_size),
-                            );
-                            icon.image(icon_size, color).paint_at(ui, icon_rect);
+                            icon.image(rect.height(), c).paint_at(ui, rect);
                         }
-                        let label_x = rect.min.x + pad_x + icon_size + icon_gap;
-                        ui.painter().text(
-                            egui::pos2(label_x, rect.center().y),
-                            egui::Align2::LEFT_CENTER,
-                            &item.label,
-                            egui::FontId::proportional(theme.font_size_body.value()),
-                            color,
-                        );
-                        draw_keycaps(
-                            ui,
-                            theme,
-                            rect.max.x - pad_x,
-                            rect.center().y,
-                            &item.shortcut_keys,
-                            is_selected,
-                        );
-                        if resp.clicked() && item.enabled {
-                            action = CommandPaletteAction::Execute { index: i };
+                    };
+                    let caps: Vec<_> = item.shortcut_keys.iter().map(String::as_str).collect();
+                    let active = selected.is_some_and(|n| row_highlighted(query_empty, i, n));
+                    let resp = menu_item_kbd(
+                        ui,
+                        theme,
+                        Some(&paint),
+                        &item.label,
+                        &caps,
+                        MenuItemVariant::Normal,
+                        active,
+                        item.enabled,
+                    );
+                    if !item.enabled {
+                        if resp.contains_pointer() {
+                            reason = Some((resp.id, resp.rect, item.label.as_str()));
+                            if keys.receives() {
+                                ui.memory_mut(|m| m.request_focus(field_id));
+                            }
                         }
+                        continue;
                     }
-                });
+                    if query_changed {
+                        continue;
+                    }
+                    if resp.clicked() {
+                        action = CommandPaletteAction::Execute { index: i };
+                    }
+                    if selected != Some(i) {
+                        continue;
+                    }
+                    let shown = visible.intersect(resp.rect).is_positive();
+                    if enter && shown {
+                        action = CommandPaletteAction::Execute { index: i };
+                    } else if (enter || down || up || props.selected_index.is_none())
+                        && !visible.contains_rect(resp.rect)
+                    {
+                        resp.scroll_to_me(None);
+                    }
+                }
+            });
         });
-
+    palette_reason(ui, theme, full, reason, query_changed);
     let cur = ui.cursor().top();
     if cur < footer_top {
         ui.add_space(footer_top - cur);
@@ -295,17 +289,6 @@ pub(crate) fn draw_command_palette_view(
             });
         });
 
-    if enter
-        && props
-            .items
-            .get(props.selected_index)
-            .is_some_and(|item| item.enabled)
-    {
-        action = CommandPaletteAction::Execute {
-            index: props.selected_index,
-        };
-    }
-
     action
 }
 
@@ -315,25 +298,53 @@ fn row_highlighted(query_empty: bool, row: usize, selected: usize) -> bool {
     !query_empty && row == selected
 }
 
-/// 공용 키캡 위젯으로 키캡을 오른쪽 정렬한다. 강조 행이면 `+`를 선택 행 색으로 그린다.
-fn draw_keycaps(
+fn palette_reason(
     ui: &egui::Ui,
     theme: &Theme,
-    right_x: f32,
-    center_y: f32,
-    keys: &[String],
-    on_active: bool,
+    card: egui::Rect,
+    hover: Option<(egui::Id, egui::Rect, &str)>,
+    edited: bool,
 ) {
-    if keys.is_empty() {
+    use tasty_ui_widgets::{Tooltip, TooltipPlacement, tooltip_hover_delay_elapsed};
+    let ctx = ui.ctx();
+    let timer = ui.id().with("unavailable");
+    let room = ctx.screen_rect();
+    let slot = hover.map(|(id, row, label)| {
+        id.with((
+            row.min.x.to_bits(),
+            row.min.y.to_bits(),
+            label,
+            room.width().to_bits(),
+            room.height().to_bits(),
+        ))
+    });
+    let changed = ctx.data_mut(|d| {
+        let old = d.get_temp::<Option<egui::Id>>(timer).flatten();
+        d.insert_temp(timer, slot);
+        old != slot
+    });
+    if edited || changed || ctx.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO) {
+        tooltip_hover_delay_elapsed(ctx, theme, timer, false);
+    }
+    let Some((id, row, _)) = hover else {
+        return;
+    };
+    if edited || !tooltip_hover_delay_elapsed(ctx, theme, timer, true) {
         return;
     }
-    let parts: Vec<KbdKey<'_>> = keys.iter().map(|k| KbdKey::Text(k.as_str())).collect();
-    let ground = if on_active {
-        tasty_ui_widgets::Ground::Active
+    let tip = Tooltip::new(t("command_palette.unavailable_no_surface")).id_source(id);
+    let size = tip.bubble_size(ctx, theme);
+    let gap = theme.spacing_xs.value();
+    let side = egui::Rect::from_x_y_ranges(card.x_range(), row.y_range());
+    if card.right() + gap + size.x <= room.right() {
+        tip.placement(TooltipPlacement::Right).show(ui, theme, side);
+    } else if card.left() - gap - size.x >= room.left() {
+        tip.placement(TooltipPlacement::Left).show(ui, theme, side);
+    } else if row.bottom() + gap + size.y <= room.bottom() {
+        tip.placement(TooltipPlacement::Bottom).show(ui, theme, row);
     } else {
-        tasty_ui_widgets::Ground::Raised
-    };
-    tasty_ui_widgets::kbd_parts_at(ui, theme, &parts, right_x, center_y, ground);
+        tip.placement(TooltipPlacement::Top).show(ui, theme, row);
+    }
 }
 
 /// 화면 항목과 실행할 명령을 같은 순서로 반환한다.
@@ -438,17 +449,15 @@ pub(super) fn draw_command_palette_popup(
         return PopupChoice::Close;
     };
 
-    if items.is_empty() {
-        input.selected = 0;
-    } else if input.selected >= items.len() {
-        input.selected = items.len() - 1;
-    }
-
+    let previous = input
+        .selected
+        .filter(|&i| items.get(i).is_some_and(|item| item.enabled));
+    input.selected = previous.or_else(|| items.iter().position(|item| item.enabled));
     let mut props = CommandPaletteProps {
         placeholder: t("command_palette.placeholder").to_string(),
         no_results_text: t("command_palette.no_results").to_string(),
         items,
-        selected_index: input.selected,
+        selected_index: previous,
         query_buffer: &mut input.query,
         hint_navigate: t("command_palette.hint_navigate").to_string(),
         hint_run: t("command_palette.hint_run").to_string(),
@@ -460,11 +469,11 @@ pub(super) fn draw_command_palette_popup(
     match view_action {
         CommandPaletteAction::None => PopupChoice::Stay,
         CommandPaletteAction::QueryChanged => {
-            input.selected = 0;
+            input.selected = None;
             PopupChoice::Stay
         }
         CommandPaletteAction::SelectionChanged(idx) => {
-            input.selected = idx;
+            input.selected = Some(idx);
             PopupChoice::Stay
         }
         CommandPaletteAction::Execute { index } => matched_commands
@@ -704,6 +713,10 @@ mod view_tests {
         let theme = mocha_fallback();
         let raw_input = egui::RawInput {
             events,
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(540.0, 320.0),
+            )),
             ..Default::default()
         };
 
@@ -714,7 +727,7 @@ mod view_tests {
                     placeholder: "Search…".to_string(),
                     no_results_text: "No matches".to_string(),
                     items: items_opt.take().unwrap_or_default(),
-                    selected_index,
+                    selected_index: Some(selected_index),
                     query_buffer: &mut buf,
                     hint_navigate: "navigate".to_string(),
                     hint_run: "run".to_string(),
@@ -757,7 +770,7 @@ mod view_tests {
                     placeholder: "Search…".to_string(),
                     no_results_text: "No matches".to_string(),
                     items: items_opt.take().unwrap_or_default(),
-                    selected_index: 0,
+                    selected_index: Some(0),
                     query_buffer: &mut buf,
                     hint_navigate: "navigate".to_string(),
                     hint_run: "run".to_string(),
@@ -880,7 +893,7 @@ mod view_tests {
                         placeholder: "Search…".to_string(),
                         no_results_text: "No matches".to_string(),
                         items: items.take().unwrap_or_default(),
-                        selected_index: 0,
+                        selected_index: Some(0),
                         query_buffer: &mut buf,
                         hint_navigate: "navigate".to_string(),
                         hint_run: "run".to_string(),
@@ -1015,6 +1028,50 @@ mod view_tests {
         assert_eq!(action, CommandPaletteAction::Execute { index: 1 });
     }
 
+    #[test]
+    fn arrows_skip_disabled_rows_and_stop_at_the_last_available_command() {
+        use CommandPaletteAction::{None as Idle, SelectionChanged};
+        use egui::Key::{ArrowDown, ArrowUp, Enter};
+        assert_eq!(
+            run_view(with_disabled(3, 1), 0, Some(ArrowDown)),
+            SelectionChanged(2)
+        );
+        assert_eq!(
+            run_view(with_disabled(3, 1), 2, Some(ArrowUp)),
+            SelectionChanged(0)
+        );
+        assert_eq!(run_view(with_disabled(3, 2), 1, Some(ArrowDown)), Idle);
+        assert_eq!(run_view(with_disabled(1, 0), 0, Some(Enter)), Idle);
+    }
+
+    #[test]
+    fn enter_reveals_a_hidden_row_before_a_new_press_can_execute_it() {
+        use crate::adapters::ui::popup::window_input_test_support::held_press;
+        let ctx = egui::Context::default();
+        ctx.set_style({
+            let mut style = (*ctx.style()).clone();
+            style.animation_time = 0.0;
+            style
+        });
+        let draw = |events| run_view_on(&ctx, make_items(40), 39, events);
+        let enter = || held_press(&ctx, egui::Key::Enter, None);
+        draw(vec![]);
+        assert_eq!(draw(vec![enter()]), CommandPaletteAction::None);
+        assert_eq!(draw(vec![enter()]), CommandPaletteAction::None);
+        let mut release = enter();
+        if let egui::Event::Key { pressed, .. } = &mut release {
+            *pressed = false;
+        }
+        draw(vec![release]);
+        for _ in 0..30 {
+            draw(vec![]);
+        }
+        assert_eq!(
+            draw(vec![enter()]),
+            CommandPaletteAction::Execute { index: 39 }
+        );
+    }
+
     fn with_disabled(count: usize, disabled: usize) -> Vec<CommandItemView> {
         let mut items = make_items(count);
         items[disabled].enabled = false;
@@ -1038,7 +1095,7 @@ mod view_tests {
                         placeholder: "Search…".to_string(),
                         no_results_text: "No matches".to_string(),
                         items: items.clone(),
-                        selected_index: 0,
+                        selected_index: Some(0),
                         query_buffer: &mut buf,
                         hint_navigate: "navigate".to_string(),
                         hint_run: "run".to_string(),
@@ -1179,7 +1236,7 @@ mod sizer_wiring_tests {
             .with_payload(crate::adapters::ui::popup::PopupPayload::CommandPalette(
                 crate::state::command_palette::PaletteInput {
                     query: query.to_string(),
-                    selected: 0,
+                    selected: Some(0),
                 },
             )),
             true,
@@ -1341,7 +1398,7 @@ pub(crate) mod enabled_tests {
         let mut payload = crate::adapters::ui::popup::PopupPayload::CommandPalette(
             crate::state::command_palette::PaletteInput {
                 query: query.into(),
-                selected: 0,
+                selected: Some(0),
             },
         );
         let ctx = egui::Context::default();
