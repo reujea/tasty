@@ -397,21 +397,22 @@ impl PopupKeys {
     pub(crate) fn keymap_presses_after_tab<T>(
         &self,
         classify: impl Fn(egui::Modifiers, egui::Key) -> Option<T>,
-    ) -> Vec<bool> {
+    ) -> Vec<Option<bool>> {
         if !self.receives {
             return Vec::new();
         }
         self.ctx.input(|i| {
-            let mut tab = false;
+            let mut tab = None;
             i.events
                 .iter()
                 .filter_map(|e| match e {
                     egui::Event::Key {
                         key: egui::Key::Tab,
                         pressed: true,
+                        modifiers,
                         ..
                     } => {
-                        tab = true;
+                        tab = Some(modifiers.shift);
                         None
                     }
                     egui::Event::Key {

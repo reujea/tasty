@@ -348,7 +348,7 @@ pub(super) fn take_keys(
     let mut press = 0;
     let mut enter_after_tab = None;
     let mut owned_count = 0;
-    let backwards=ui.input(|i|i.events.iter().any(|e|matches!(e,egui::Event::Key{key:egui::Key::Tab,pressed:true,modifiers,..} if modifiers.shift)));
+    let mut backwards = false;
     let confirm = file_picker_confirm_enabled(p);
     // 앞선 행 키가 선택을 바꿔 확정을 켤 수 있는지. 목록이 Loaded 이고 고를 수 있는 행이 있을 때, 이동은 선택이 따라가는
     // 모드(열기·폴더)에서, Space 는 모든 모드에서다.
@@ -359,7 +359,8 @@ pub(super) fn take_keys(
     let mut row_key_before = false;
     let mut menu_opening = false;
     let keys = keys.take_keymap_presses(classify, |op| {
-        let tabbed = after_tab.get(press).copied().unwrap_or(false);
+        let tab = after_tab.get(press).copied().flatten();
+        let tabbed = tab.is_some();
         press += 1;
         if menu_opening {
             return false;
@@ -373,8 +374,9 @@ pub(super) fn take_keys(
             // egui 에서 받는다.
             ListKey::Confirm if tabbed => {
                 let own = confirm || row_key_before || ids.name_field.is_some();
-                if own {
-                    enter_after_tab.get_or_insert(owned_count);
+                if own && enter_after_tab.is_none() {
+                    backwards = tab == Some(true);
+                    enter_after_tab = Some(owned_count);
                 }
                 own
             }
