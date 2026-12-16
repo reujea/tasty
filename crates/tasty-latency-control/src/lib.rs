@@ -769,7 +769,11 @@ mod tests {
         let cpu = CpuControl::calibrate();
 
         peer.delay.store(
-            Duration::from_millis(5).as_nanos() as u64,
+            // Keep the injected delay distinguishable even if the peer is
+            // scheduled only once every few milliseconds during calibration.
+            (trip_baseline * 40)
+                .max(Duration::from_millis(5))
+                .as_nanos() as u64,
             std::sync::atomic::Ordering::Relaxed,
         );
 

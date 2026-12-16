@@ -696,6 +696,9 @@ impl PendingShutdown {
     /// deadline 전에는 try_wait로 확인하고 살아 있으면 None을 반환한다.
     /// deadline을 넘었거나 확인에 실패하면 kill과 wait를 호출하므로 이 경로는 기다릴 수 있다.
     pub fn poll(&mut self) -> Option<ShutdownOutcome> {
+        self.poll_at(Instant::now())
+    }
+    fn poll_at(&mut self, now: Instant) -> Option<ShutdownOutcome> {
         let Some(child) = self.child.as_mut() else {
             return Some(ShutdownOutcome::NoChild);
         };
@@ -704,7 +707,7 @@ impl PendingShutdown {
                 self.child = None;
                 Some(ShutdownOutcome::Graceful)
             }
-            Ok(None) if Instant::now() <= self.deadline => None,
+            Ok(None) if now <= self.deadline => None,
             // deadline 초과. 강제 종료로 넘어간다.
             Ok(None) => Some(self.force_kill()),
             // 종료 상태를 읽지 못하면 강제 종료를 시도한다.
@@ -789,8 +792,11 @@ impl ShutdownBatch {
 
     /// 이번 순회에서 종료 처리를 마친 플러그인의 결과를 반환한다.
     pub fn poll(&mut self) -> Vec<ShutdownReport> {
+        self.poll_at(Instant::now())
+    }
+    fn poll_at(&mut self, now: Instant) -> Vec<ShutdownReport> {
         let mut done = Vec::new();
-        self.pending.retain_mut(|p| match p.poll() {
+        self.pending.retain_mut(|p| match p.poll_at(now) {
             Some(outcome) => {
                 done.push(ShutdownReport {
                     plugin_id: p.plugin_id.clone(),
@@ -1828,36 +1834,35 @@ mod shutdown_tests {
         }
     }
 
-    /// 응답 없는 자식 3개의 deadline 이 겹쳐야 한다 — 직렬이면 3×300ms 이상
-    /// 걸린다. 개별 타임아웃 의미론(각자 deadline 까지 기다린 뒤 force kill)은
-    /// `reason = killed` 로 유지되는지 함께 본다.
+    /// The third deadline must be serviced while both earlier children still
+    /// wait. The next pass expires both together, without timing OS reaping.
     #[test]
     fn shutdown_batch_waits_concurrently() {
         let children: Vec<Child> = (0..3).map(|_| spawn_test_child(true)).collect();
-        let deadline = Instant::now() + Duration::from_millis(300);
+        let now = Instant::now();
         let handles = children
             .into_iter()
             .enumerate()
-            .map(|(i, c)| pending(&format!("slow-{i}"), c, deadline))
+            .map(|(i, child)| {
+                let deadline = if i == 2 {
+                    now
+                } else {
+                    now + Duration::from_secs(20)
+                };
+                pending(&format!("slow-{i}"), child, deadline)
+            })
             .collect();
-
         let mut batch = ShutdownBatch::new(handles);
         assert_eq!(batch.total(), 3);
-
-        let t = Instant::now();
-        let reports = batch.wait();
-        let elapsed = t.elapsed();
-
+        let first = batch.poll_at(now + Duration::from_secs(1));
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].plugin_id, "slow-2");
+        assert_eq!(first[0].outcome, ShutdownOutcome::Killed);
+        assert!(!batch.is_done());
+        let rest = batch.poll_at(now + Duration::from_secs(21));
+        assert_eq!(rest.len(), 2);
+        assert!(rest.iter().all(|r| r.outcome == ShutdownOutcome::Killed));
         assert!(batch.is_done());
-        assert_eq!(reports.len(), 3);
-        assert!(
-            reports.iter().all(|r| r.outcome == ShutdownOutcome::Killed),
-            "deadline 을 넘긴 자식은 force kill 이어야 한다"
-        );
-        assert!(
-            elapsed < Duration::from_millis(700),
-            "대기가 겹치지 않았다 (직렬이면 900ms 이상): {elapsed:?}"
-        );
     }
 
     /// 스스로 종료하는 자식은 deadline 을 소모하지 않고 graceful 로 빠진다.
