@@ -44,6 +44,9 @@ pub struct AttachStream {
 }
 
 impl AttachStream {
+    pub fn client_id(&self) -> u32 {
+        self._link.client_id().expect("negotiated client id")
+    }
     /// 다음 읽기들이 프레임을 기다릴 시간. `None`이면 끝없이 기다린다. 지나면 읽기가 `TimedOut`으로
     /// 실패하고 링크는 그대로다.
     pub fn set_read_timeout(&mut self, timeout: Option<Duration>) -> std::io::Result<()> {

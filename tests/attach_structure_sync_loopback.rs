@@ -349,3 +349,43 @@ fn a_non_holder_cannot_kill_a_child_terminal_in_a_held_workspace() {
         "holder 는 여전히 구조 변경을 forward 할 수 있어야 한다"
     );
 }
+
+#[test]
+fn only_the_final_surface_close_marks_the_workspace_closed() {
+    let server = common::shared();
+    let ws = server.create_workspace("close-surface-marker");
+    let mut stream = open_workspace_attach(server.port(), ws.id);
+    let second = split_and_read_new_surface(&mut stream, ws.surface_id);
+    for (op_id, surface, last) in [(2, second, false), (3, ws.surface_id, true)] {
+        write_control_frame(
+            &mut stream,
+            &json!({"event":"structural_op","op_id":op_id,"op":{"kind":"close_surface","surface_id":surface}}),
+        );
+        let result = next_structural(&mut stream, "structural_result");
+        assert_eq!(result["ok"], true, "{result}");
+        assert_eq!(result["op_id"], op_id);
+        assert_eq!(
+            result["workspace_closed"].as_bool().unwrap_or(false),
+            last,
+            "{result}"
+        );
+        if !last {
+            let delta = next_structural(&mut stream, "structural_delta");
+            assert_eq!(surface_ids(&delta), vec![ws.surface_id]);
+        }
+    }
+    let live = server.call("workspace.list", json!({}));
+    assert!(!live.as_array().unwrap().iter().any(|r| r["id"] == ws.id));
+}
+
+#[test]
+fn occupancy_rejections_identify_the_link_that_still_holds_the_row() {
+    let server = common::shared();
+    let ws = server.create_workspace("reconnect-owner");
+    let first = open_workspace_attach(server.port(), ws.id);
+    let mut second = attach_common::open_workspace_attach_no_read(server.port(), ws.id);
+    let error: Value =
+        serde_json::from_slice(&attach_common::read_control_frame(&mut second)).unwrap();
+    assert_eq!(error["reason"], "already_attached");
+    assert_eq!(error["holder"], first.client_id());
+}
