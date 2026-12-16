@@ -219,6 +219,7 @@ pub(crate) fn draw_search_bar(
             &theme,
             icons::CHEVRON_UP,
             nav_enabled,
+            true,
             t("search.prev_match_tooltip"),
         ) {
             search.prev_match();
@@ -229,6 +230,7 @@ pub(crate) fn draw_search_bar(
             &theme,
             icons::CHEVRON_DOWN,
             nav_enabled,
+            true,
             t("search.next_match_tooltip"),
         ) {
             search.next_match();
@@ -261,7 +263,14 @@ pub(crate) fn draw_search_bar(
         }
 
         draw_divider(ui, &theme);
-        if nav_button(ui, &theme, icons::CLOSE, true, t("search.close_tooltip")) {
+        if nav_button(
+            ui,
+            &theme,
+            icons::CLOSE,
+            true,
+            false,
+            t("search.close_tooltip"),
+        ) {
             search.clear();
             action = PopupAction::Close;
         }
@@ -458,9 +467,11 @@ fn nav_button(
     theme: &Theme,
     icon: icons::Icon,
     enabled: bool,
+    stepper: bool,
     tooltip: impl Into<egui::WidgetText>,
 ) -> bool {
-    let (rect, resp) = icon_button_frame(ui, theme, enabled, false);
+    let (rect, mut resp) = icon_button_frame(ui, theme, enabled, false);
+    tasty_ui_widgets::filter_activation(ui, &mut resp, stepper);
     // disabled 아이콘 버튼은 공용 IconButton과 같이 opacity 없이 disabled ink를 쓴다.
     let color: egui::Color32 = if !enabled {
         theme.state_disabled_fg().into()
@@ -489,7 +500,8 @@ fn toggle_button(
     active: bool,
     tooltip: impl Into<egui::WidgetText>,
 ) -> bool {
-    let (rect, resp) = icon_button_frame(ui, theme, true, active);
+    let (rect, mut resp) = icon_button_frame(ui, theme, true, active);
+    tasty_ui_widgets::filter_activation(ui, &mut resp, false);
     let color: egui::Color32 = if active {
         theme.text_primary().into()
     } else {

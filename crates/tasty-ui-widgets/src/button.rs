@@ -529,7 +529,7 @@ fn ghost_label(
 
 /// Keep pointer and accessibility actions intact. Only the focused stepper that saw
 /// the initial key down may repeat Enter or activate on Space release.
-pub(crate) fn filter_activation(ui: &egui::Ui, resp: &mut egui::Response, stepper: bool) {
+pub fn filter_activation(ui: &egui::Ui, resp: &mut egui::Response, stepper: bool) {
     use egui::{Event, Key, response::Flags};
     let flag = Flags::FAKE_PRIMARY_CLICKED;
     let id = resp.id.with("activation_keys");
@@ -540,6 +540,10 @@ pub(crate) fn filter_activation(ui: &egui::Ui, resp: &mut egui::Response, steppe
     } else {
         (false, false)
     };
+    let repeat_only = ui.ctx().data(|d| {
+        d.get_temp::<bool>(press_only_keys_id().with("repeated_activation"))
+            .unwrap_or(false)
+    });
     let mut saw = false;
     let mut fire = false;
     if focused {
@@ -552,9 +556,10 @@ pub(crate) fn filter_activation(ui: &egui::Ui, resp: &mut egui::Response, steppe
                     ..
                 } = event
                 {
+                    let repeat = *repeat || (*pressed && repeat_only);
                     saw |= *pressed;
                     if !stepper {
-                        fire |= *pressed && !*repeat;
+                        fire |= *pressed && !repeat;
                         continue;
                     }
                     match key {
@@ -580,12 +585,7 @@ pub(crate) fn filter_activation(ui: &egui::Ui, resp: &mut egui::Response, steppe
     if stepper {
         ui.data_mut(|d| d.insert_temp(id, held));
     }
-    if saw && !fire
-        || ui.ctx().data(|d| {
-            d.get_temp::<bool>(press_only_keys_id().with("repeated_activation"))
-                .unwrap_or(false)
-        })
-    {
+    if (saw && !fire) || (!stepper && repeat_only) {
         resp.flags.remove(flag);
     } else if stepper && fire {
         resp.flags.insert(flag);
@@ -598,7 +598,7 @@ mod tests {
 
     #[test]
     fn activation_belongs_to_the_original_press() {
-        for stepper in [false, true] {
+        for (stepper, pane) in [(false, false), (true, false), (true, true), (false, true)] {
             for key in [egui::Key::Enter, egui::Key::Space] {
                 let ctx = egui::Context::default();
                 let theme = latte();
@@ -620,24 +620,36 @@ mod tests {
                             ..Default::default()
                         },
                         |ctx| {
-                            egui::CentralPanel::default().show(ctx, |ui| {
-                                let r = if stepper {
-                                    crate::IconButton::new().stepper(true).show(
-                                        ui,
-                                        &theme,
-                                        &|_, _, _| {},
-                                    )
-                                } else {
-                                    Button::new("Open").show(ui, &theme)
-                                };
-                                r.request_focus();
-                                click = r.clicked();
-                            });
+                            let draw = || {
+                                egui::CentralPanel::default().show(ctx, |ui| {
+                                    let r = if stepper {
+                                        crate::IconButton::new().stepper(true).show(
+                                            ui,
+                                            &theme,
+                                            &|_, _, _| {},
+                                        )
+                                    } else {
+                                        Button::new("Open").show(ui, &theme)
+                                    };
+                                    r.request_focus();
+                                    click = r.clicked();
+                                })
+                            };
+                            if pane {
+                                pane_button_keys_ctx(ctx, repeat, draw);
+                            } else {
+                                let mut draw = draw;
+                                draw();
+                            }
                         },
                     );
                     click
                 };
                 frame(None, false);
+                if pane {
+                    assert!(!frame(Some(true), true));
+                    assert!(!frame(Some(false), false));
+                }
                 let release = stepper && key == egui::Key::Space;
                 assert_eq!(frame(Some(true), false), !release);
                 assert_eq!(frame(Some(true), true), stepper && !release);
