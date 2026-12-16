@@ -25,6 +25,8 @@ const MAX_DROP_LEVEL: u8 = 6;
 /// 포커스 surface 가 mirror workspace 에 있을 때 좌측 맨 앞에 두는 원격 위치 항목.
 #[derive(Clone, Debug, Default)]
 pub struct StatusBarRemote {
+    /// 추정한 경로 문법이 있을 때만 툴팁 마지막에 보인다.
+    pub path_hint: Option<String>,
     /// 호스트 글자(attach 프로필 이름). 비면 `empty_label` 을 font-label 로 그린다.
     pub host: String,
     /// 연결이 끊겨 다시 연결하는 중이다. 원격 색을 빼고 `reconnecting_label` 을 붙인다.
@@ -544,6 +546,9 @@ fn remote_cell(
         ui.label(&remote.tooltip);
         if !remote.host.is_empty() {
             ui.label(egui::RichText::new(&remote.host).font(style.mono.clone()));
+        }
+        if let Some(hint) = &remote.path_hint {
+            ui.label(hint);
         }
     });
 }

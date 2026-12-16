@@ -821,6 +821,7 @@ fn the_download_dialog_carries_the_mirror_host() {
     engine.remote.mirror_locations.insert(
         ws,
         crate::remote::state::MirrorLocation {
+            guess_paths: false,
             host: "host".into(),
             reconnecting: false,
         },
@@ -1315,6 +1316,7 @@ fn the_remote_picker_mark_follows_the_mirror_reconnecting_state() {
     use crate::adapters::ui::popup::file_handler_picker::{follow_remote_location, opened_picker};
     use crate::remote::state::MirrorLocation;
     let location = |reconnecting| MirrorLocation {
+        guess_paths: false,
         host: "work-laptop-attach".into(),
         reconnecting,
     };
@@ -1363,6 +1365,7 @@ fn the_remote_picker_mark_follows_the_mirror_reconnecting_state() {
     engine.remote.mirror_locations.insert(
         ws,
         MirrorLocation {
+            guess_paths: false,
             host: "build-eu".into(),
             reconnecting: true,
         },
@@ -1494,6 +1497,7 @@ fn the_drawn_remote_mark_follows_the_location_while_the_picker_is_open() {
     let word = crate::i18n::t("status_bar.remote_reconnecting");
     let (_state, mut engine_session, mut payload, ws) =
         open_user_remote_picker(Some(MirrorLocation {
+            guess_paths: false,
             host: "work-laptop-attach".into(),
             reconnecting: false,
         }));
@@ -1505,6 +1509,7 @@ fn the_drawn_remote_mark_follows_the_location_while_the_picker_is_open() {
         session.borrow_mut().remote.mirror_locations.insert(
             ws,
             MirrorLocation {
+                guess_paths: false,
                 host: host.into(),
                 reconnecting: r,
             },
@@ -1546,6 +1551,7 @@ fn the_drawn_remote_mark_reads_its_own_mirror_not_another_or_the_active_one() {
     let host = "work-laptop-attach";
     let (mut state, mut engine_session, mut payload, ws) =
         open_user_remote_picker(Some(MirrorLocation {
+            guess_paths: false,
             host: host.into(),
             reconnecting: false,
         }));
@@ -1555,6 +1561,7 @@ fn the_drawn_remote_mark_reads_its_own_mirror_not_another_or_the_active_one() {
         engine.remote.mirror_locations.insert(
             other,
             MirrorLocation {
+                guess_paths: false,
                 host: host.into(),
                 reconnecting: true,
             },
@@ -1570,6 +1577,7 @@ fn the_drawn_remote_mark_reads_its_own_mirror_not_another_or_the_active_one() {
     engine_session.borrow_mut().remote.mirror_locations.insert(
         ws,
         MirrorLocation {
+            guess_paths: false,
             host: host.into(),
             reconnecting: true,
         },
@@ -1588,6 +1596,7 @@ fn a_picker_whose_origin_surface_is_gone_reads_no_mirror_state() {
     let host = "work-laptop-attach";
     let (_state, mut engine_session, mut payload, _ws) =
         open_user_remote_picker(Some(MirrorLocation {
+            guess_paths: false,
             host: host.into(),
             reconnecting: false,
         }));
@@ -1597,6 +1606,7 @@ fn a_picker_whose_origin_surface_is_gone_reads_no_mirror_state() {
         engine.remote.mirror_locations.insert(
             other,
             MirrorLocation {
+                guess_paths: false,
                 host: host.into(),
                 reconnecting: true,
             },

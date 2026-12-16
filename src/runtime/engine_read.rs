@@ -576,6 +576,7 @@ fn remote_graph_targets_never_fall_back_to_an_unrelated_workspace() {
     let (_, mut session) = crate::state::tests::test_state();
     let e = session.borrow_mut();
     let location = |name: &str| crate::remote::state::MirrorLocation {
+        guess_paths: false,
         host: name.to_owned(),
         reconnecting: false,
     };

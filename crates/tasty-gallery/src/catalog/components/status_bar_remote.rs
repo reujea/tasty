@@ -24,6 +24,7 @@ const FLOOR_RECONNECTING_W: LogicalPx = LogicalPx(200.0);
 /// 원격 항목. 문구는 본체와 같은 번역 키에서 읽는다.
 fn remote(host: &str, reconnecting: bool) -> StatusBarRemote {
     StatusBarRemote {
+        path_hint: None,
         host: host.into(),
         reconnecting,
         empty_label: crate::i18n::t("attach.mirror_pill_label").into(),
@@ -117,7 +118,37 @@ fn theme_frame(
 /// 기본 표본 — 디자인 Spec 의 BAR_ROWS 와 같은 줄.
 fn main_rows(theme: &Theme) -> Vec<(&'static str, LogicalPx, StatusBarData)> {
     let bar = |host: &str, reconnecting: bool| mirror_bar(theme, Some(remote(host, reconnecting)));
+    let sample = |host: &str, reconnecting, format: &str, disconnected| {
+        let mut item = remote(host, reconnecting);
+        if disconnected {
+            item.reconnecting = true;
+            item.reconnecting_label = crate::i18n::t("status_bar.remote_disconnected").into();
+        }
+        item.path_hint = Some(crate::i18n::t("attach.path_format_guessed").replace("{}", format));
+        mirror_bar(theme, Some(item))
+    };
     vec![
+        ("guess · POSIX", BAR_W, sample(MID, false, "POSIX", false)),
+        (
+            "guess · Windows",
+            BAR_W,
+            sample(MID, false, "Windows", false),
+        ),
+        (
+            "guess · reconnecting",
+            BAR_W,
+            sample(MID, true, "POSIX", false),
+        ),
+        (
+            "guess · disconnected",
+            BAR_W,
+            sample(MID, false, "Windows", true),
+        ),
+        (
+            "guess · no profile",
+            BAR_W,
+            sample("", false, "POSIX", false),
+        ),
         ("local surface — no remote item", BAR_W, local_bar(theme)),
         ("mirror · connected — profile host", BAR_W, bar(HOST, false)),
         (

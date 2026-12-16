@@ -2004,6 +2004,7 @@ explorer = "エクスプローラー"
 withdrawn = "新しい '{}' サーフェスを開けません: 提供していたプラグイン ({}) がオフになっているか、まだ再接続されていません。"
 
 [attach]
+path_format_guessed = "リモートの Tasty がパス形式を通知しなかったため、{} と推定しました。"
 held_title = "別の場所で接続中"
 held_body = "この画面は別のクライアントが占有しています。"
 held_workspace_title = "ワークスペース接続中"

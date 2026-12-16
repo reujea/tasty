@@ -2058,6 +2058,7 @@ explorer = "Explorer"
 withdrawn = "Can't open a new '{}' surface: the plugin that provides it ({}) is turned off or has not reconnected yet."
 
 [attach]
+path_format_guessed = "Path format guessed as {} (remote Tasty didn't report it)."
 held_title = "Attached elsewhere"
 held_body = "This surface is held by another client."
 held_workspace_title = "Workspace attached elsewhere"

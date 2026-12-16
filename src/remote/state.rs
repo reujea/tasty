@@ -22,6 +22,8 @@ pub(crate) struct ExplorerRemoteHost {
 #[cfg(feature = "gui")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MirrorLocation {
+    /// 이 연결은 서버가 알린 문법이 없어 원격 경로 모양을 따른다.
+    pub(crate) guess_paths: bool,
     /// 호스트 글자(`ClientSessionState::host_text`). 비면 화면이 `Remote` 낱말을 쓴다.
     pub(crate) host: String,
     /// 연결이 끊겨 다시 연결하는 중이다. 화면은 원격 색을 빼고 상태어를 붙인다.

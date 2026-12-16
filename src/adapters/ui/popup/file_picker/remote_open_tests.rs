@@ -192,6 +192,7 @@ fn has(texts: &[String], wanted: &str) -> bool {
 #[test]
 fn the_first_loading_frame_draws_the_host_badge_and_the_remote_loading_body() {
     let mut f = open_remote(Some(MirrorLocation {
+        guess_paths: false,
         host: String::new(),
         reconnecting: false,
     }));
@@ -210,6 +211,7 @@ fn the_first_loading_frame_draws_the_host_badge_and_the_remote_loading_body() {
     );
 
     let mut f = open_remote(Some(MirrorLocation {
+        guess_paths: false,
         host: "work-laptop-attach".into(),
         reconnecting: false,
     }));
@@ -232,6 +234,7 @@ fn a_picker_opened_before_the_location_sync_picks_up_the_host_later() {
     f.session.borrow_mut().remote.mirror_locations.insert(
         ws,
         MirrorLocation {
+            guess_paths: false,
             host: "work-laptop-attach".into(),
             reconnecting: false,
         },
@@ -254,6 +257,7 @@ fn an_open_picker_badge_follows_its_mirror_location_every_frame() {
                 engine.remote.mirror_locations.insert(
                     ws,
                     MirrorLocation {
+                        guess_paths: false,
                         host: host.into(),
                         reconnecting: false,
                     },
@@ -265,6 +269,7 @@ fn an_open_picker_badge_follows_its_mirror_location_every_frame() {
         }
     };
     let mut f = open_remote(Some(MirrorLocation {
+        guess_paths: false,
         host: String::new(),
         reconnecting: false,
     }));
@@ -312,6 +317,7 @@ fn timed_out_sent_at() -> std::time::Instant {
 fn the_host_badge_stays_when_the_first_listing_fails_or_times_out() {
     for timed_out in [false, true] {
         let mut f = open_remote(Some(MirrorLocation {
+            guess_paths: false,
             host: "work-laptop-attach".into(),
             reconnecting: false,
         }));

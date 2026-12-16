@@ -16,6 +16,7 @@ pub(super) fn locations_of(sessions: &[AttachClientSession]) -> HashMap<u32, Mir
             (
                 s.state.local_workspace,
                 MirrorLocation {
+                    guess_paths: s.transport.path_syntax.is_guessed(),
                     host: s.state.host_text(),
                     reconnecting: !live,
                 },
@@ -71,6 +72,7 @@ mod tests {
         assert_eq!(
             live[&10],
             MirrorLocation {
+                guess_paths: false,
                 host: "work-laptop-attach".into(),
                 reconnecting: false
             }
@@ -104,4 +106,24 @@ mod tests {
             assert!(!location.host.contains("127.0.0.1"), "{profile:?}");
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn only_the_current_transport_supplies_the_path_hint() {
+    use tasty_remote::remote_path_syntax::RemoteSyntax;
+    let mut session = crate::app::attach_client::tests::test_session(10, HashMap::new());
+    let previous = session.transport.path_syntax;
+    session.transport.path_syntax = RemoteSyntax::Unknown;
+    for phase in [
+        SessionState::Connected,
+        SessionState::Reconnecting,
+        SessionState::Disconnected,
+    ] {
+        session.state.phase = phase;
+        assert!(locations_of(std::slice::from_ref(&session))[&10].guess_paths);
+    }
+    session.transport.path_syntax = previous;
+    assert!(!locations_of(&[session])[&10].guess_paths);
+    assert!(locations_of(&[]).is_empty());
 }

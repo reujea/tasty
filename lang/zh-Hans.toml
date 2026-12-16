@@ -2011,6 +2011,7 @@ explorer = "文件浏览器"
 withdrawn = "无法打开新的 '{}' Surface：提供该种类的插件（{}）已关闭或尚未重新连接。"
 
 [attach]
+path_format_guessed = "远程 Tasty 未报告路径格式，因此推测为 {}。"
 held_title = "已在其他位置附加"
 held_body = "此 Surface 被其他客户端占用。"
 held_workspace_title = "工作区已在其他位置附加"

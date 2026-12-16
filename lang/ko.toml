@@ -2004,6 +2004,7 @@ explorer = "탐색기"
 withdrawn = "'{}' 서피스를 새로 열 수 없습니다. 이 종류를 제공하는 플러그인({})이 꺼져 있거나 아직 다시 연결되지 않았습니다."
 
 [attach]
+path_format_guessed = "원격 Tasty가 경로 형식을 알려 주지 않아 {}로 추정했습니다."
 held_title = "다른 곳에서 점유 중"
 held_body = "다른 클라이언트가 이 서피스를 사용하고 있습니다."
 held_workspace_title = "워크스페이스 점유 중"
