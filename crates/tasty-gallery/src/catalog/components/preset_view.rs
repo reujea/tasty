@@ -43,10 +43,6 @@ const ROW_SUB_FONT: LogicalPx = LogicalPx(10.5);
 const HEAD_TRACKING_EM: f32 = 0.06;
 /// 도구줄 높이 — `height: 44`.
 const TOOLBAR_H: LogicalPx = LogicalPx(44.0);
-/// 편집 중 이름 입력 폭 — `width: 150`.
-const NAME_INPUT_W: LogicalPx = LogicalPx(150.0);
-/// 편집 중 이름 입력 높이 — `height: 26`. 공용 Input 은 input-height(28) 고정이라 직접 그린다.
-const NAME_INPUT_H: LogicalPx = LogicalPx(26.0);
 /// 도구줄 세로 구분선 높이 — `height: 18`.
 const TOOLBAR_SEP_H: LogicalPx = LogicalPx(18.0);
 /// 저장 방식 안내 앞 체크 글리프 배율 — `transform: scale(.8)`. 자리는 원래 크기를 차지한다.
@@ -678,50 +674,13 @@ fn detail_column(ui: &mut egui::Ui, theme: &Theme, rect: egui::Rect, st: &mut Wi
     draw_scope_body(ui, theme, preview.shrink(theme.spacing_md.value()), &scope);
 }
 
-/// 편집 중 이름 입력 — 시안 `<input>`: 150 × 26, Input 칸 모양(input-bg 채움, input-border 테두리,
-/// input-fg 글자), radius, 13px, 좌우 8. 포커스면 input-border-focus 테두리와 바깥 링(앱 Input과 같다).
+/// 이름 칸은 본체와 같은 공용 입력을 쓴다.
 fn name_input(ui: &mut egui::Ui, theme: &Theme, buf: &mut String) {
-    let id = ui.make_persistent_id(NAME_INPUT_ID);
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(NAME_INPUT_W.value(), NAME_INPUT_H.value()),
-        egui::Sense::hover(),
-    );
-    let radius = theme.corner_radius.value();
-    ui.painter()
-        .rect_filled(rect, radius, theme.input_bg().to_egui());
-    let inner = rect.shrink2(egui::vec2(theme.spacing_sm.value(), 0.0));
-    let mut field = child(ui, inner, egui::Layout::left_to_right(egui::Align::Center));
-    let resp = field.add(
-        egui::TextEdit::singleline(buf)
-            .id(id)
-            .frame(false)
-            .margin(egui::Margin::ZERO)
-            .desired_width(inner.width())
-            .font(egui::FontId::proportional(theme.font_size_body.value()))
-            .text_color(theme.input_fg().to_egui()),
-    );
-    // 포커스를 안 뒤에 테두리를 그린다.
-    let focused = resp.has_focus();
-    let edge = if focused {
-        theme.input_border_focus()
-    } else {
-        theme.input_border()
-    };
-    ui.painter().rect_stroke(
-        rect,
-        radius,
-        egui::Stroke::new(theme.border_width.value(), edge.to_egui()),
-        egui::StrokeKind::Inside,
-    );
-    if focused {
-        tasty_ui_widgets::paint_field_ring(
-            ui.painter(),
-            theme,
-            rect,
-            radius,
-            theme.input_border_focus().to_egui(),
-        );
-    }
+    tasty_ui_widgets::Input::new()
+        .id(ui.make_persistent_id(NAME_INPUT_ID))
+        .text_covers_padding(true)
+        .width(theme.preset_rename_text_width().value() + 2.0 * theme.input_padding_x().value())
+        .show(ui, theme, buf);
 }
 
 /// 편집 중 이름 입력의 TextEdit id 소금.
@@ -741,7 +700,7 @@ mod tests {
             let mut buf = "Dev".to_owned();
             super::name_input(ui, theme, &mut buf);
         });
-        let size = egui::vec2(super::NAME_INPUT_W.value(), super::NAME_INPUT_H.value());
+        let size = egui::vec2(174.0, 28.0);
         p.shapes
             .iter()
             .filter_map(|s| match s {

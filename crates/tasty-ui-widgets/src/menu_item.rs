@@ -316,6 +316,7 @@ fn menu_item_inner(
         MenuItemVariant::Normal if active || hovered => theme.menu_item_fg_hover().to_egui(),
         MenuItemVariant::Normal if selected => theme.menu_item_selected_fg().to_egui(),
         MenuItemVariant::Normal => theme.menu_item_fg().to_egui(),
+        MenuItemVariant::Danger if active => theme.menu_item_part_fg_active().to_egui(),
         MenuItemVariant::Danger if hovered => theme.accent_danger_strong().to_egui(),
         MenuItemVariant::Danger => {
             active_part.unwrap_or_else(|| theme.accent_danger_raised().to_egui())
@@ -323,6 +324,7 @@ fn menu_item_inner(
     };
     let icon_color = active_part.unwrap_or_else(|| match variant {
         MenuItemVariant::Normal => theme.text_secondary().to_egui(),
+        MenuItemVariant::Danger if active => theme.menu_item_part_fg_active().to_egui(),
         MenuItemVariant::Danger if hovered => theme.accent_danger_raised().to_egui(),
         MenuItemVariant::Danger => theme.accent_danger().to_egui(),
     });

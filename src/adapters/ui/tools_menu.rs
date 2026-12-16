@@ -15,7 +15,7 @@ use crate::state::attach_pending::deferred::{
 use crate::state::command_target::CommandTarget;
 use crate::theme;
 use tasty_type_geometry::length::LogicalPx;
-use tasty_ui_widgets::{MenuItemVariant, fit_menu_width, menu_item, menu_separator};
+use tasty_ui_widgets::{MenuItemVariant, fit_menu_width, menu_item_kbd, menu_separator};
 
 /// Built-in tool entries that are not contributed by any plugin.
 /// `action` 으로 popup / 별도 winit 윈도우 오픈을 구분한다.
@@ -149,14 +149,124 @@ fn open_tool_popup(state: &mut MainViewState, id: &'static str, scope: popup::Po
     );
 }
 
+#[test]
+#[cfg(test)]
+fn tools_skip_blocked_rows_and_require_a_new_press() {
+    let mut nav = ToolSelection::default();
+    let enabled = [true, false, true];
+    for (op, index) in [
+        (Step::Next, 0),
+        (Step::Next, 2),
+        (Step::Next, 2),
+        (Step::Previous, 0),
+        (Step::Previous, 0),
+    ] {
+        nav.update(&enabled, op, false);
+        assert_eq!(nav.index, Some(index));
+    }
+    nav.update(&enabled, Step::Run, true);
+    assert!(!nav.execute);
+    nav.update(&enabled, Step::Run, false);
+    assert!(nav.execute);
+}
+
+#[derive(Clone, Copy)]
+enum Step {
+    Next,
+    Previous,
+    Run,
+}
+fn step(mods: egui::Modifiers, key: egui::Key) -> Option<Step> {
+    use egui::Key::*;
+    match key {
+        Tab if mods == egui::Modifiers::SHIFT => Some(Step::Previous),
+        _ if !mods.is_none() => None,
+        ArrowUp => Some(Step::Previous),
+        ArrowDown | Tab => Some(Step::Next),
+        Enter | Space => Some(Step::Run),
+        _ => None,
+    }
+}
+pub(crate) fn keymap(
+    key: crate::adapters::ui::input::key_route::RouteKey,
+    _: Option<&crate::settings::KeybindingSettings>,
+) -> bool {
+    key.key.and_then(|k| step(key.modifiers, k)).is_some()
+}
+#[derive(Clone, Copy, Default)]
+struct ToolSelection {
+    index: Option<usize>,
+    execute: bool,
+    reveal: bool,
+}
+impl ToolSelection {
+    fn update(&mut self, enabled: &[bool], op: Step, repeat: bool) {
+        let next = match op {
+            Step::Run => {
+                if !repeat {
+                    self.execute = true;
+                    self.reveal = true;
+                }
+                return;
+            }
+            Step::Previous => (0..self.index.unwrap_or(enabled.len()))
+                .rev()
+                .find(|&i| enabled[i]),
+            Step::Next => (self.index.map_or(0, |i| i + 1)..enabled.len()).find(|&i| enabled[i]),
+        };
+        self.index = next.or(self.index);
+        self.reveal = true;
+    }
+    fn chosen(self, ui: &egui::Ui, i: usize, r: &egui::Response) -> bool {
+        if self.index != Some(i) {
+            return r.clicked();
+        }
+        let clip = ui.clip_rect();
+        if self.reveal && !clip.contains_rect(r.rect) {
+            r.scroll_to_me(None);
+        }
+        r.clicked() || self.execute && clip.intersect(r.rect).is_positive()
+    }
+}
+
 pub(crate) fn draw_tools_menu(
     ui: &mut egui::Ui,
     registry: &ToolRegistry,
     target: Option<CommandSurfaceTarget>,
     payload: &mut PopupPayload,
+    keys: &mut popup::keys::PopupKeys,
+    instance: popup::PopupInstanceId,
 ) -> PopupChoice<ToolChoice> {
     let th = theme::theme();
     let items = registry.visible_items();
+    let id = ui.id().with(("tools_keyboard", instance.0));
+    let mut enabled = vec![true; BUILTIN_TOOLS.len()];
+    enabled.extend(
+        items
+            .iter()
+            .map(|item| tool_action_block(registry, &item.action, target).is_none()),
+    );
+    let mut selection = ToolSelection {
+        index: ui
+            .data(|d| d.get_temp::<usize>(id))
+            .filter(|&i| enabled.get(i) == Some(&true)),
+        ..Default::default()
+    };
+    for (op, repeat) in
+        keys.take_presses_with_repeat(|m, k, r| step(m, k).map(|op| (op, r)), |_| true)
+    {
+        selection.update(&enabled, op, repeat);
+        if selection.execute {
+            break;
+        }
+    }
+    ui.data_mut(|d| {
+        if let Some(i) = selection.index {
+            d.insert_temp(id, i)
+        } else {
+            d.remove::<usize>(id)
+        }
+    });
     *payload = PopupPayload::ToolsMenu {
         inner_width: measure_inner_width(ui.ctx(), &items),
     };
@@ -181,11 +291,11 @@ pub(crate) fn draw_tools_menu(
             .drag_to_scroll(false)
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                draw_tools_rows(ui, &th, registry, target, &items)
+                draw_tools_rows(ui, &th, registry, target, &items, selection)
             })
             .inner
     } else {
-        draw_tools_rows(ui, &th, registry, target, &items)
+        draw_tools_rows(ui, &th, registry, target, &items, selection)
     }
 }
 
@@ -196,10 +306,12 @@ fn draw_tools_rows(
     registry: &ToolRegistry,
     target: Option<CommandSurfaceTarget>,
     items: &[ToolItem],
+    selection: ToolSelection,
 ) -> PopupChoice<ToolChoice> {
     let mut builtin = None;
-    for entry in BUILTIN_TOOLS {
-        if row(ui, th, t(entry.label_key), true).clicked() {
+    for (i, entry) in BUILTIN_TOOLS.iter().enumerate() {
+        let resp = row(ui, th, t(entry.label_key), true, selection.index == Some(i));
+        if selection.chosen(ui, i, &resp) {
             builtin = Some(entry.action);
         }
     }
@@ -210,7 +322,7 @@ fn draw_tools_rows(
         menu_separator(ui, th);
     }
 
-    let (clicked, _) = draw_plugin_rows(ui, th, registry, target, items);
+    let (clicked, _) = draw_plugin_rows(ui, th, registry, target, items, selection);
     clicked.map_or(PopupChoice::Stay, |item| {
         PopupChoice::Submit(ToolChoice::Plugin(item))
     })
@@ -224,8 +336,15 @@ pub(crate) fn draw_for_test(
     cx: &mut popup::PopupCx<'_>,
 ) -> popup::PopupAction {
     let target = state.command_target(engine);
-    draw_tools_menu(ui, &state.tool_registry, target.surface, cx.payload)
-        .finish(|choice| choice.apply(state, engine, &target))
+    draw_tools_menu(
+        ui,
+        &state.tool_registry,
+        target.surface,
+        cx.payload,
+        &mut cx.keys,
+        cx.instance,
+    )
+    .finish(|choice| choice.apply(state, engine, &target))
 }
 
 /// 플러그인 항목 행을 그린다. 실행할 수 없는 항목도 그리되 비활성 행으로 그린다.
@@ -236,14 +355,16 @@ fn draw_plugin_rows(
     registry: &ToolRegistry,
     target: Option<CommandSurfaceTarget>,
     items: &[ToolItem],
+    selection: ToolSelection,
 ) -> (Option<ToolItem>, Vec<(String, egui::Response)>) {
     let mut clicked: Option<ToolItem> = None;
     let mut drawn = Vec::with_capacity(items.len());
-    for item in items {
+    for (offset, item) in items.iter().enumerate() {
+        let i = BUILTIN_TOOLS.len() + offset;
         let label = crate::adapters::ui::label_or_raw_key(&item.label_i18n_key);
         let enabled = tool_action_block(registry, &item.action, target).is_none();
-        let response = row(ui, th, &label, enabled);
-        if response.clicked() && enabled {
+        let response = row(ui, th, &label, enabled, selection.index == Some(i));
+        if enabled && selection.chosen(ui, i, &response) {
             clicked = Some(item.clone());
         }
         drawn.push((label, response));
@@ -253,15 +374,21 @@ fn draw_plugin_rows(
 
 /// 아이콘·단축키 없는 공용 MenuItem 행. 넘친 라벨은 공용 행이 끝을 줄인다.
 /// 실행할 수 없는 항목은 숨기지 않고 비활성 상태로 그린다.
-fn row(ui: &mut egui::Ui, th: &theme::Theme, label: &str, enabled: bool) -> egui::Response {
-    menu_item(
+fn row(
+    ui: &mut egui::Ui,
+    th: &theme::Theme,
+    label: &str,
+    enabled: bool,
+    active: bool,
+) -> egui::Response {
+    menu_item_kbd(
         ui,
         th,
         None,
         label,
-        None,
+        &[],
         MenuItemVariant::Normal,
-        false,
+        active,
         enabled,
     )
 }
@@ -881,6 +1008,7 @@ mod block_tests {
                         &state.tool_registry,
                         state.command_surface_target(read),
                         &[a.clone(), b.clone()],
+                        Default::default(),
                     )
                     .1;
                 });

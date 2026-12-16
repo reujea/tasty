@@ -26,7 +26,7 @@ fn name_field(ui: &mut egui::Ui, theme: &Theme, buf: &mut String, id: egui::Id) 
     tasty_ui_widgets::Input::new()
         .id(id)
         .text_covers_padding(true)
-        .width(RENAME_W.value())
+        .width(theme.preset_rename_text_width().value() + 2.0 * theme.input_padding_x().value())
         .show(ui, theme, buf)
 }
 
@@ -350,7 +350,7 @@ mod tests {
     use super::*;
     use crate::painted_test_support::{paint_ctx, themes};
 
-    /// 이름 칸 상자의 채움 색과 그 상자에 그린 획(획 쪽, 색). 칸 폭이 RENAME_W인 Inside 테두리 사각형을 읽는다.
+    /// 이름 칸 상자의 채움 색과 그 상자에 그린 획(획 쪽, 색). 칸 폭이 174인 Inside 테두리 사각형을 읽는다.
     fn field_look(
         theme: &Theme,
         focus: bool,
@@ -366,7 +366,7 @@ mod tests {
                 name_field(ui, theme, &mut buf, id);
             });
         });
-        let w = RENAME_W.value();
+        let w = theme.preset_rename_text_width().value() + 2.0 * theme.input_padding_x().value();
         let rect = p
             .shapes
             .iter()
@@ -415,7 +415,7 @@ mod tests {
         selected: Option<String>,
         toasts: ToastManager,
         rename: Option<RenameState>,
-        /// 마지막 패스에 그린 이름 칸 상자(폭 RENAME_W인 Inside 테두리).
+        /// 마지막 패스에 그린 이름 칸 상자(폭 174인 Inside 테두리).
         field: egui::Rect,
     }
 
@@ -532,7 +532,8 @@ mod tests {
                     });
                 });
             });
-            let w = RENAME_W.value();
+            let w =
+                theme.preset_rename_text_width().value() + 2.0 * theme.input_padding_x().value();
             if let Some(r) = out.shapes.iter().find_map(|c| match &c.shape {
                 egui::Shape::Rect(r)
                     if r.rect.width() == w

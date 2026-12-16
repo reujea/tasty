@@ -781,7 +781,7 @@ pub fn all_defs() -> &'static [PopupDef] {
             },
             PopupDef {
                 id: "tools_menu",
-                keymap: None,
+                keymap: Some(crate::adapters::ui::tools_menu::keymap),
                 decl: PopupDecl {
                     covers_scope: false,
                     outside_click: PopupOutsideClick::Close,
@@ -804,7 +804,7 @@ pub fn all_defs() -> &'static [PopupDef] {
                 on_open: None,
                 draw_fn: |ui, state, engine, cx| {
                     let target = state.command_target(engine);
-                    crate::adapters::ui::tools_menu::draw_tools_menu(ui, &state.tool_registry, target.surface, cx.payload)
+                    crate::adapters::ui::tools_menu::draw_tools_menu(ui, &state.tool_registry, target.surface, cx.payload, &mut cx.keys,cx.instance)
                         .finish(|choice| choice.apply(state, engine, &target))
                 },
                 // pending_open_preset_window는 App이 처리하는 요청이며 팝업이 닫힐 때 지우지 않는다.
