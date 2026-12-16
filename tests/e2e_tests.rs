@@ -1077,6 +1077,15 @@ fn tab_close_guard_is_tab_scoped_not_pane_scoped() {
 fn renderer_resolves_dim_and_plain_glyph_colors() {
     let (tasty, _ws, sid, _pid, _lane) = scenario("e2e-glyph-color");
 
+    // Shell startup can repaint the prompt after the first nonempty screen.
+    // Wait for a marker absent from the echoed command and leave the PTY
+    // reading silently until this test workspace is destroyed.
+    #[cfg(unix)]
+    {
+        tasty.set_mark(sid);
+        tasty.send_text(sid, "printf '%s%s\\n' GLYPH_ READY; exec cat\n");
+        tasty.wait_for_output(sid, "GLYPH_READY", Duration::from_secs(5));
+    }
     // 화면을 지우고 첫 행에 일반 Z와 dim Z를 순서대로 주입한다.
     let dim_seq = "1b5b324a1b5b485a1b5b326d5a1b5b306d";
     let fed = tasty.call(

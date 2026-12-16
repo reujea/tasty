@@ -4,6 +4,24 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::time::Instant;
 
+// A shell can write before the native window and its first presentation
+// have been published. Keep that setup time outside the measured stall.
+fn wait_for_window(app: &TastyInstance) {
+    assert!(
+        tasty_utils::test_wait::holds_by_every(
+            Instant::now() + super::common::RESPONSE_WAIT,
+            Duration::from_millis(25),
+            |_| {
+                app.call("window.list", json!({}))[0]["id"]
+                    .as_u64()
+                    .is_some()
+            }
+        ),
+        "window not published: {}",
+        app.stderr_tail()
+    );
+}
+
 fn connect(port: u16) -> BufReader<TcpStream> {
     let socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
     socket
@@ -73,7 +91,11 @@ fn first_committed_gui_session_runs_before_the_first_device_returns() {
 
 #[test]
 fn a_slow_initial_engine_still_shows_native_loading_progress() {
-    let app = TastyInstance::spawn_with_env(&[("TASTY_DEBUG_BOOT_ENGINE_DELAY_MS", "2500")]);
+    // With concurrent software GPU starts, device setup alone can outlast
+    // 2.5 s. Inject the same six-second stall as the native probes so the
+    // engine is still building when the first frame can be presented.
+    let app = TastyInstance::spawn_with_env(&[("TASTY_DEBUG_BOOT_ENGINE_DELAY_MS", "6000")]);
+    wait_for_window(&app);
     let log = std::fs::read_to_string(super::host_log(&app.tasty_home())).unwrap();
     let shown = log
         .find("T2.9 window_visible")
@@ -130,6 +152,9 @@ fn exercise_native_stall(site: &str, entry: &str) {
         env.push(("TASTY_DEBUG_INITIAL_DEVICE_STALL_MS", "6500"));
     }
     let app = TastyInstance::spawn_with_env(&env);
+    if !startup {
+        wait_for_window(&app);
+    }
     let log = super::host_log(&app.tasty_home());
     let logged =
         |needle: &str| std::fs::read_to_string(&log).is_ok_and(|lines| lines.contains(needle));
@@ -339,6 +364,7 @@ fn exercise_second_workspace(app: &TastyInstance, hold: Duration) {
 #[test]
 fn sustained_pty_events_and_process_exit_progress_while_the_window_is_stalled() {
     let app = TastyInstance::spawn_with_env(&[("TASTY_LOG", "warn,tasty::stall=warn")]);
+    wait_for_window(&app);
     let pane = app.first_pane_id();
     let sid = app.call("tab.create", json!({"pane_id":pane,"type":"terminal"}))["surface_id"]
         .as_u64()
