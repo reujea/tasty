@@ -20,8 +20,8 @@ concurrency:
 jobs:
   build-macos:
     runs-on: [self-hosted, macOS]
-    # macOS 전용 러너에서 아직 실측이 없어 이전 값을 둔다. 첫 실행 뒤 다시 정한다. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
-    timeout-minutes: 180
+    # 실측 최대 19.2분 × 5. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
+    timeout-minutes: 100
     steps:
       # 패키지는 처음부터 빌드한다. 이전 실행의 target을 지우도록 정리를 끄지 않는다. 기준: docs/dev-guide/ci-gates.md#러너의-빌드-캐시
       - uses: actions/checkout@v4
@@ -51,8 +51,8 @@ jobs:
 
   build-windows:
     runs-on: [self-hosted, Windows]
-    # 실측 최대 29.9분 × 5. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
-    timeout-minutes: 150
+    # 실측 최대 35.8분 × 5. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
+    timeout-minutes: 180
     defaults:
       run:
         working-directory: windows-package
@@ -144,8 +144,8 @@ jobs:
 
   build-linux-x64:
     runs-on: [self-hosted, Linux, X64]
-    # 실측 최대 17.6분 × 5. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
-    timeout-minutes: 90
+    # 실측 최대 19.9분 × 5. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
+    timeout-minutes: 100
     steps:
       # 패키지는 처음부터 빌드한다. 이전 실행의 target을 지우도록 정리를 끄지 않는다. 기준: docs/dev-guide/ci-gates.md#러너의-빌드-캐시
       - uses: actions/checkout@v4

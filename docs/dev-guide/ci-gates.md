@@ -16,6 +16,7 @@ DPI 수동 변환 검사는 `src/`와 `crates/`의 파일 수 하한을 각각 �
 
 | 검사 | 명령 | 채널 | 트리거 | 등급 |
 |---|---|---|---|---|
+| 배포 후보 패키징 | macOS DMG · Windows x64 · Linux x64 | `build-check.yml` | release 브랜치 push 전부 및 수동 실행 | 태그 전 후보 검사 |
 | 포맷 | `cargo fmt --check` (+ `crates/tasty-plugin-sdk-wasm/` 매니페스트) | `format-check.yml` (ubuntu-latest) | develop·release·main push · PR · 수동 | [실측] |
 | SemVer 가드 | `cargo test --locked -p tasty-ipc --no-default-features --no-fail-fast --test api_baseline_0_7 --test cli_naming_count_drift` · `cargo test --locked -p tasty-doc-guards --no-fail-fast --test changelog_unreleased` | `test.yml` 의 `semver-guards` (Linux X64-check — [Linux 러너 배치](#linux-러너-배치)) | develop·release·main push · 수동 | [배선] |
 | macOS 컴파일(debug·release) + 단위테스트 | `cargo check --workspace --locked` · `cargo test --workspace --lib --bins --locked --no-fail-fast` · `cargo check --workspace --release --locked`(스텝 `cargo check (release)`) · `cargo check --workspace --release --no-default-features --locked`(스텝 `cargo check (headless, release)`) — 두 release 스텝은 debug_assertions가 꺼진 macOS gui·headless 코드의 컴파일을 보고 `target/release`를 써서 다른 스텝의 `target/debug`와 분리된다, [배선] | `crossplatform-check-macos.yml` 의 `check-macos` (self-hosted macOS) | develop·release·main push(문서 제외) · PR · 수동 | [실측] |
@@ -297,6 +298,12 @@ self-hosted 잡들은 러너를 공유하므로 실행 대기와 빌드 시간�
 `target`을 지워도 `~/.cargo`의 레지스트리와 받은 소스는 남는다.
 디스크 여유는 그 실행의 최고 사용량과 비교하고, 로그의 `df`·`du` 값에 측정 시점을 남긴다.
 
+### 배포 후보 검사 범위
+
+release 브랜치의 문서 변경과 역병합도 패키징한다. 직전 태그와 트리가 같아도 서명용 입력과 외부 산출물이 바뀔 수 있고, 마지막 push가 문서 변경이면 앞선 후보 검사가 취소될 수 있다. 따라서 경로만 보고 건너뛰지 않는다. 태그 push는 release.yml이 맡는다.
+
+macOS와 Windows의 평상시 release 검사는 workspace 전체와 headless 조합을 유지한다. workspace 의존성의 feature가 합쳐지면 루트 패키지만 빌드할 때 나는 오류를 놓칠 수 있다. 실제 배포용 패키지와 feature 조합은 release 브랜치의 Build Check에서 패키징 스크립트로 검사한다. Linux·Windows ARM64 패키징은 release.yml에서만 실행한다.
+
 ### 잡 시간 상한
 
 모든 잡은 `timeout-minutes`를 둔다. 없으면 멈춘 시험이 GitHub Actions 기본값 360분 동안
@@ -320,18 +327,18 @@ self-hosted 잡들은 러너를 공유하므로 실행 대기와 빌드 시간�
     `cargo clippy (headless, release)`와 check-windows의 `cargo clippy (headless)`는 마지막 2회에만 있다.
     check-windows의 `cargo clippy (release)`는 이 30회 뒤에 더해 표본에 없고, check-windows 행은 아래 2026-12-09 측정으로 다시 쟀다.
     잡 전체 시간을 그대로 쓴다.
-  - check-macos의 `cargo check (release)`·`cargo check (headless, release)` 두 스텝은 2026-12-10에 더해 check-macos 행(12.4분)의
-    표본에 없다. 이 스텝을 넣은 뒤의 실행은 아직 없어 잡 시간은 미측정이고, 처음 실행된 뒤 다시 재서 표와 워크플로를 함께 고친다.
-  - check-windows의 `cargo clippy (headless, release)`는 2026-12-10에 더해 아래 2026-12-09 측정(31.4분)의 표본에 없다.
-    같은 잡 `cargo clippy (release)` 스텝의 `action=wipe` 실측은 2.5~3.3분이었다. 처음 실행된 뒤 다시 재서 표와 워크플로를 함께 고친다.
-  - build-check는 현재 Windows 러너 배치 뒤의 수동 실행 2회(42752143294·42784461025, 2026-11-10)다.
+  - 2026-12-16 재측정은 12월 10일에 추가한 release 단계가 모두 있는 실행에서 준비 로그가 `action=wipe`인 잡만 골랐다.
+    check-macos 4회(49298719827·49328083376·49419559345·49437333757)의 release 검사는 78~80초, headless release 검사는 14~15초였다.
+    check-windows 1회(49328083380)의 release lint는 187초, headless release lint는 85초였다. 두 잡 모두 표본이 5개 미만이므로 배수 5를 쓴다.
+    build-check는 실행 49437343498의 처음부터 빌드한 세 잡을 썼다(macOS 1157초, Windows 2150초, Linux 1197초).
+  - 이전 build-check 표본은 Windows 러너 배치 뒤의 수동 실행 2회(42752143294·42784461025, 2026-11-10)다.
     두 run 모두 같은 호스트의 두 Windows 빌드가 겹쳐 돌았다(42784461025에서 build-windows 28.7분은
     build-windows-arm64 36.3분 안에 들어간다).
   - release는 태그 실행 5회(36279099619~42742216381, v0.11.0~v0.14.0)다.
-  - build-check·release의 패키징 수치는 그 뒤 바뀐 패키징 스크립트 이전 값이다. 표본 run 이후
+  - 이때의 build-check·release 패키징 수치는 그 뒤 바뀐 패키징 스크립트 이전 값이다. 표본 run 이후
     `scripts/build-windows.ps1`·`scripts/build-linux.sh`가 잠금 파일의 공식 플러그인 산출물 받기, PDB 동봉,
     RPM Requires 생성 방식 등으로 바뀌었다.
-- 측정 범위(2026-12-09에 다시 잰 check-windows 행): `cargo clippy (release)`를 더한 뒤의 develop push 완료 run 64회
+- 이전 측정 범위(2026-12-09 check-windows): `cargo clippy (release)`를 더한 뒤의 develop push 완료 run 64회
   (45614745873~48207670328, 2026-11-25~2026-12-09) 가운데 준비 스텝 로그가 `action=wipe`인 15회(성공 14, 실패 1)다.
   최대는 31.4분(46105621503)이고, 그 15회의 `cargo clippy (release)` 스텝은 2.5~3.3분이었다. 표본에서 뺀 `action=keep`
   49회는 잡 최대 20.8분(47085695909), 같은 스텝 0.0~2.7분이었다(2.7분은 `target/release`를 처음 만든 45614745873).
@@ -362,19 +369,19 @@ self-hosted 잡들은 러너를 공유하므로 실행 대기와 빌드 시간�
 - Linux의 `check-headless`와 `check-linux-gui`는 분할 뒤 잡별 실행을 재기 전까지 통합 잡의 115분 상한을 사용한다.
   이전 30회 통합 잡의 최대는 x64 36.9분, arm64 35.0분이었다.
 
-- macOS dist 빌드 잡(`build-macos`)은 다른 작업과 공유하지 않는 macOS 전용 러너에서 돈다. 전용 러너에서의 GH 실행 실측이 없어 이전 공유 러너에서 정한 180분을 쓴다. 전용 러너에서 첫 GH 실행 뒤 같은 규칙(실측 최대 × 배수)으로 다시 정한다. 참고값으로 같은 러너의 화면 세션에서 `build-macos-dmg.sh`를 직접 실행하면 17분 23초, check-macos 잡(cold)은 14.9분이 걸렸다. 두 값은 규칙의 실측·대리로 쓰지 않는다.
+- release.yml의 macOS dist 상한은 기존 값을 유지한다. 아래 build-check의 macOS 실측은 배포 전 패키징 검사 시간이다.
 - release `create-release`의 실측 최대 0.2분은 릴리스 검사 스텝(`scripts/release-epaint-check.sh`)을 넣기 전 값이다. 그 스텝의 러너 실측이 아직 없어, 빈 target 폴더로 같은 스크립트를 빌드 머신에서 돌린 시간 8초(2026-12-10, 1회)를 대리로 더한다. 더한 값 0.34분 × 3도 10분 아래라 상한은 그대로다. 첫 태그 실행이 끝나면 자기 실측으로 바꾼다.
 - release의 `build-macos`·`build-windows`·`build-linux-x64`가 Build Check 패키지를 받아 올리는 경로([Build Check 패키지 재사용](release.md#build-check-패키지-재사용))의 잡 시간은 미측정이다. 받지 못하면 빌드하므로 상한은 빌드 경로의 값을 그대로 둔다. build-check 세 잡의 실측은 아티팩트 올리기 스텝을 넣기 전 값이다.
 - release의 Linux ARM64 패키징 잡(`build-linux-arm64`, GitHub 호스트 러너 `ubuntu-24.04-arm`)은 그 러너의 release 실행이 아직 없어, 같은 스크립트·설치 스텝을 같은 러너 라벨에서 실행한 build-check 수동 실행 1회(46363813746, 2026-11-30, 시험 브랜치, 33.3분, 설치 스텝 포함)를 대리로 쓴다. 대리값에는 release의 자산 업로드가 들어 있지 않다. 첫 태그 실행이 끝나면 자기 실측으로 바꾼다.
 
 | 워크플로 | 잡 | 성공 | 실패 | 실측 최대(분) | 배수 | timeout-minutes |
 |---|---|---|---|---|---|---|
-| build-check.yml | build-macos | 0 | 0 | 미측정(전용 러너에서 GH 잡 실행 0회) | 미측정(전용 러너에서 GH 잡 실행 0회) | 180 |
-| build-check.yml | build-windows | 2 | 0 | 29.9 | 5 | 150 |
-| build-check.yml | build-linux-x64 | 2 | 0 | 17.6 | 5 | 90 |
+| build-check.yml | build-macos | 1 | 0 | 19.2 | 5 | 100 |
+| build-check.yml | build-windows | 1 | 0 | 35.8 | 5 | 180 |
+| build-check.yml | build-linux-x64 | 1 | 0 | 19.9 | 5 | 100 |
 | complexity-check.yml | check-file-size | 24 | 0 | 0.3 | 3 | 10 |
-| crossplatform-check-macos.yml | check-macos | 6 | 86 | 12.4 | 3 | 40 |
-| crossplatform-check.yml | check-windows | 14 | 1 | 31.4 | 3 | 95 |
+| crossplatform-check-macos.yml | check-macos | 4 | 0 | 17.3 | 5 | 90 |
+| crossplatform-check.yml | check-windows | 1 | 0 | 33.9 | 5 | 170 |
 | crossplatform-check.yml | check-headless | 0 | 0 | 미측정(분할 뒤 실행) | 미측정 | 115 |
 | crossplatform-check.yml | check-linux-gui | 0 | 0 | 미측정(분할 뒤 실행) | 미측정 | 115 |
 | crossplatform-check.yml | check-release | 30 | 0 | 2.9 (x64) | 3 | 10 |

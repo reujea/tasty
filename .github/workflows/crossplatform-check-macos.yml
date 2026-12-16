@@ -22,8 +22,8 @@ concurrency:
 jobs:
   check-macos:
     runs-on: [self-hosted, macOS]
-    # 실측 최대 12.4분 × 3. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
-    timeout-minutes: 40
+    # 실측 최대 17.3분 × 5. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
