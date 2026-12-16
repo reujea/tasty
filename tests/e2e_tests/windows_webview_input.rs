@@ -76,9 +76,10 @@ fn run_probe(probe: Probe) {
           const until=performance.now()+150;
           while(performance.now()<until) {}
         }
-        if(input.value==='pbz') input.style.background=count===1?'lime':'red';
+        if(input.value==='pbz') input.style.background=count===1?'lime':count?'red':'orange';
       };
-      input.onpaste=event=>{event.preventDefault();count++;};
+      input.onpaste=event=>{event.preventDefault();count++;
+        if(input.value==='pbz') input.style.background=count===1?'lime':'red';};
     </script>"#,
     )
     .unwrap();
@@ -154,9 +155,33 @@ fn run_probe(probe: Probe) {
     };
     expect_color(0x008080); // COLORREF uses 0x00bbggrr.
     let mut keys = Enigo::new(&Settings::default()).unwrap();
+    // Start on the terminal so the page click has to move both focus owners.
+    let terminal = app.first_surface_id();
+    let cell = app.call("debug.surface_rect", json!({"surface_id":terminal}));
+    let rect = &cell["rect"];
+    let mut origin = POINT {
+        x: (rect["x"].as_f64().unwrap() + rect["width"].as_f64().unwrap() * 0.5) as i32,
+        y: (rect["y"].as_f64().unwrap() + rect["height"].as_f64().unwrap() * 0.5) as i32,
+    };
+    // SAFETY: origin is writable and hwnd identifies the isolated test window.
+    assert!(unsafe { ClientToScreen(hwnd, &mut origin) }.as_bool());
+    let expect_focus = |id: u64| {
+        assert!(
+            tasty_utils::test_wait::holds_by_every(
+                Instant::now() + Duration::from_secs(5),
+                Duration::from_millis(50),
+                |_| app.call("debug.focused_surface", json!({}))["surface_id"] == json!(id)
+            ),
+            "logical focus did not move to {id}"
+        );
+    };
+    aim_at(hwnd, origin);
+    keys.button(Button::Left, Direction::Click).unwrap();
+    expect_focus(terminal);
     aim_at(hwnd, point);
     keys.button(Button::Left, Direction::Click).unwrap();
     expect_color(0xff0000);
+    expect_focus(sid);
     if matches!(probe, Probe::DeadKey) {
         let layout = LayoutChange::for_window(hwnd, Some(0x0409));
         keys.raw(0x28, Direction::Click).unwrap(); // acute on US International
@@ -194,6 +219,9 @@ fn run_probe(probe: Probe) {
         assert_eq!(foreground(), hwnd);
         keys.key(Key::Unicode('b'), Direction::Click).unwrap();
         expect_color(0xc0c0c0);
+        aim_at(hwnd, origin);
+        keys.button(Button::Left, Direction::Click).unwrap();
+        expect_focus(terminal);
         return;
     }
     keys.key(Key::Unicode('b'), Direction::Click).unwrap();
