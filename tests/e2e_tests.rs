@@ -3252,6 +3252,24 @@ fn webview_fills_its_surface_and_leaves_host_input_bands_to_the_host() {
     );
     assert_eq!(focused(&tasty), json!(sid));
 
+    // The hovered page must not take a shortcut from the focused terminal.
+    for (key, open) in [("ctrl+shift+p", true), ("Escape", false)] {
+        assert!(
+            std::process::Command::new("xdotool")
+                .env("DISPLAY", &display)
+                .args(["key", key])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(tasty_utils::test_wait::holds_by_every(
+            std::time::Instant::now() + Duration::from_secs(5),
+            Duration::from_millis(50),
+            |_| debug_host_popup(&tasty, "command_palette")["open"] == open
+        ));
+    }
+    assert_eq!(focused(&tasty), json!(sid));
+
     // 띠 밖 클릭은 페이지로 간다.
     x11_pointer(
         &display,
