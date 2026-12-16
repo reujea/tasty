@@ -12,12 +12,12 @@ tasty-remote-profiles = { path = "../tasty-remote-profiles" }
 tasty-utils = { path = "../tasty-utils" }
 tasty-i18n = { path = "../tasty-i18n" }
 tasty-reaper = { path = "../tasty-reaper" }
-# tasty-network v0.2.0 뒤 develop(p2p 기본 꺼짐). tasty-network 크레이트는 모두 같은 rev로 고정한다.
-tasty-net-ssh = { git = "https://github.com/tasty-terminal/tasty-network.git", rev = "271c7397b432e6df8b1b104bd8c8dac9b6316f42", default-features = false, features = ["system-ssh"] }
-tasty-net-identity = { git = "https://github.com/tasty-terminal/tasty-network.git", rev = "271c7397b432e6df8b1b104bd8c8dac9b6316f42" }
+# tasty-network v0.3.1(p2p 기본 꺼짐). tasty-network 크레이트는 모두 같은 rev로 고정한다.
+tasty-net-ssh = { git = "https://github.com/tasty-terminal/tasty-network.git", rev = "cf4cf0ba338dee1089d6fd16592c40ca633b6cd1", default-features = false, features = ["system-ssh"] }
+tasty-net-identity = { git = "https://github.com/tasty-terminal/tasty-network.git", rev = "cf4cf0ba338dee1089d6fd16592c40ca633b6cd1" }
 # attach의 SSH 경로(발견·대상 일치·터널·첫 채널)는 라이브러리 `SshTransport`가 맡는다. 숫자 포트만
 # 찾은 발견은 라이브러리의 비호환 오류(`ConnectError::PeerTooOld`)로 돌려준다.
-tasty-net-transport = { git = "https://github.com/tasty-terminal/tasty-network.git", rev = "271c7397b432e6df8b1b104bd8c8dac9b6316f42", default-features = false, features = ["system-ssh"] }
+tasty-net-transport = { git = "https://github.com/tasty-terminal/tasty-network.git", rev = "cf4cf0ba338dee1089d6fd16592c40ca633b6cd1", default-features = false, features = ["system-ssh"] }
 
 # Logging
 tracing = "0.1"

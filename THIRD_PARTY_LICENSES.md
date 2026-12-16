@@ -142,7 +142,7 @@ MIT는 위 저작권 고지와 허가 문구를 "소프트웨어의 모든 사�
 ## 원격 연결 라이브러리의 OpenSSH 유래 코드
 
 본체는 원격 attach의 ssh 위임에 `tasty-network`(https://github.com/tasty-terminal/tasty-network,
-크레이트 판 0.2.0, 커밋 `271c7397b432e6df8b1b104bd8c8dac9b6316f42`)의 `tasty-net-ssh`를 링크합니다.
+크레이트 판 0.3.1, 커밋 `cf4cf0ba338dee1089d6fd16592c40ca633b6cd1`)의 `tasty-net-ssh`를 링크합니다.
 `tasty-net-ssh`가 늘 링크하는 `tasty-net-ssh-config`는 OpenSSH portable 10.6p2(태그 `V_10_6_P2`)의
 ssh_config 해석을 옮긴 코드이고, 옮긴 파일은 원본 파일의 고지를 그대로 둡니다.
 
