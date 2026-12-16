@@ -1,11 +1,8 @@
 //! Painting and interaction for one tab slot.
 
 use super::{PaneTabBarView, PaneTabBarsOutput, PaneTabBarsProps, TabBarAction};
-use crate::adapters::ui::{icons, zoomed_px};
+use crate::adapters::ui::icons;
 use tasty_type_geometry::length::LogicalPx;
-
-/// 점 형태의 활성 표시 지름. 대응 역할 토큰이 없어 별도로 두며 밑줄 두께와 구분한다.
-const TAB_ACTIVE_DOT_SIZE: LogicalPx = LogicalPx(4.0);
 
 /// Inputs shared by the tab slots in one clipped pane strip.
 pub(super) struct TabRenderContext<'a, 'props> {
@@ -80,7 +77,7 @@ pub(super) fn draw_tab(
             }
             ActiveTabIndicator::Fill => {}
             ActiveTabIndicator::Dot => {
-                let r = zoomed_px(th, TAB_ACTIVE_DOT_SIZE).value() * 0.5;
+                let r = th.tab_indicator_dot_size().value() * 0.5;
                 let center = egui::pos2(tab_rect.center().x, tab_rect.min.y + r * 2.0);
                 painter.circle_filled(center, r, th.tab_indicator());
             }
@@ -310,6 +307,7 @@ fn tab_fill_and_ink(
     };
     let ink = match kind {
         None if hovered => th.tab_fg_hover(),
+        None if !is_active && bg == th.tab_bg_raised() => th.tab_fg_raised(),
         kind => tasty_ui_widgets::tab_title_color(th, kind.map(Into::into), is_active),
     };
     (fill, ink)

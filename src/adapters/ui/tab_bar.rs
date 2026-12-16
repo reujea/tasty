@@ -460,6 +460,11 @@ pub fn draw_pane_tab_bars(
         else {
             continue;
         };
+        if selected == Some(id) {
+            for pane in &mut panes {
+                pane.is_focused = false;
+            }
+        }
         panes.push(PaneTabBarView {
             draft_pane: Some(id.0),
             draft_tabs: vec![Some(id.0)],

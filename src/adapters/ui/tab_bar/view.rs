@@ -99,7 +99,7 @@ pub fn draw_pane_tab_bars_view(
         .sense(super::POINTER_CLICK)
         .show(ctx, |ui| {
             let bg = if info.is_focused {
-                th.surface_raised()
+                th.tab_bg_raised()
             } else {
                 th.bg_sidebar()
             };
