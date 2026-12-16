@@ -1201,6 +1201,31 @@ mod tests {
 
     /// 이미지 로더를 설치하고 pane 하나를 여러 프레임 그린 뒤 마지막 프레임의 도형을 돌려준다.
     /// 새 Area의 페이드인이 끝나도록 충분히 그린다.
+    #[test]
+    fn inactive_title_uses_its_pane_ground() {
+        let th = test_theme();
+        for focused in [true, false] {
+            let shapes = settled_strip_shapes(mk_pane(5, &["active", "rest"], 0, focused));
+            let title = shapes
+                .iter()
+                .find_map(|s| match s {
+                    egui::Shape::Text(t) if t.galley.text() == "rest" => {
+                        Some(t.override_text_color.unwrap_or(t.fallback_color))
+                    }
+                    _ => None,
+                })
+                .expect("inactive tab title");
+            assert_eq!(
+                title,
+                egui::Color32::from(if focused {
+                    th.tab_fg_raised()
+                } else {
+                    th.tab_fg()
+                })
+            );
+        }
+    }
+
     fn settled_strip_shapes(pane: PaneTabBarView) -> Vec<egui::Shape> {
         let ctx = egui::Context::default();
         egui_extras::install_image_loaders(&ctx);
