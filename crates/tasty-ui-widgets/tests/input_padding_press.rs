@@ -29,7 +29,7 @@ const ZOOMS: [f32; 3] = [1.0, 1.2, 1.5];
 struct Frame {
     /// 칸마다 (상자 rect, 글자 칸 id, 이 패스에 포커스를 잃었는가).
     boxes: Vec<(Field, Rect, egui::Id, bool)>,
-    shapes: Vec<egui::Shape>,
+    shapes: Vec<egui::epaint::ClippedShape>,
 }
 
 struct Harness {
@@ -85,7 +85,7 @@ impl Harness {
                 });
             },
         );
-        frame.shapes = out.shapes.into_iter().map(|c| c.shape).collect();
+        frame.shapes = out.shapes;
         frame
     }
 
@@ -224,12 +224,16 @@ fn a_covering_input_draws_the_same_shapes_as_a_plain_one() {
             }
             let f = h.frame(None, vec![]);
             let rect = f.boxes.iter().find(|b| b.0 == field).unwrap().1;
-            let inside: Vec<egui::Shape> = f
+            let inside: Vec<_> = f
                 .shapes
                 .into_iter()
-                .filter(|s| rect.expand(2.0).contains_rect(s.visual_bounding_rect()))
+                .filter(|s| {
+                    rect.expand(2.0)
+                        .contains_rect(s.shape.visual_bounding_rect())
+                })
                 .map(|mut s| {
-                    s.translate(-rect.min.to_vec2());
+                    s.shape.translate(-rect.min.to_vec2());
+                    s.clip_rect = s.clip_rect.intersect(rect).translate(-rect.min.to_vec2());
                     s
                 })
                 .collect();
@@ -252,9 +256,13 @@ fn a_covering_input_takes_presses_just_inside_its_top_and_bottom_edges() {
     for zoom in ZOOMS {
         for field in FIELDS {
             let spots = |rect: Rect, pad: f32| {
-                [rect.min.x + pad / 2.0, rect.center().x]
-                    .into_iter()
-                    .flat_map(move |x| [pos2(x, rect.min.y + 0.5), pos2(x, rect.max.y - 0.5)])
+                [
+                    rect.min.x + pad / 2.0,
+                    rect.center().x,
+                    rect.max.x - pad / 2.0,
+                ]
+                .into_iter()
+                .flat_map(move |x| [pos2(x, rect.min.y + 0.5), pos2(x, rect.max.y - 0.5)])
             };
             let mut h = Harness::zoomed(zoom);
             let rect = h.focus_at_three(field);

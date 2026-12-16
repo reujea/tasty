@@ -267,9 +267,6 @@ pub(crate) fn draw_tools_menu(
             d.remove::<usize>(id)
         }
     });
-    *payload = PopupPayload::ToolsMenu {
-        inner_width: measure_inner_width(ui.ctx(), &items),
-    };
     // 디자인처럼 행 사이 간격 없이 쌓는다.
     ui.spacing_mut().item_spacing.y = 0.0;
 
@@ -282,7 +279,16 @@ pub(crate) fn draw_tools_menu(
         th.spacing_xs,
     )
     .y - popup::content_margin().scaled(2.0).value();
-    if rows_height > ui.available_height() + 0.5 {
+    let scroll = rows_height > ui.available_height() + 0.5;
+    let gutter = if scroll {
+        ui.spacing().scroll.allocated_width()
+    } else {
+        0.0
+    };
+    *payload = PopupPayload::ToolsMenu {
+        inner_width: measure_inner_width(ui.ctx(), &items, gutter),
+    };
+    if scroll {
         egui::ScrollArea::vertical()
             .id_salt("tools_menu_rows")
             .auto_shrink([false, false])
@@ -395,7 +401,7 @@ fn row(
 
 /// 메뉴 셸 안쪽 폭. 내장·플러그인 라벨 중 가장 넓은 것에 맞추고
 /// `tools-menu-min-width`..`tools-menu-max-width`(테두리 포함 폭)로 제한한 뒤 테두리를 뺀다.
-fn measure_inner_width(ctx: &egui::Context, items: &[ToolItem]) -> LogicalPx {
+fn measure_inner_width(ctx: &egui::Context, items: &[ToolItem], gutter: f32) -> LogicalPx {
     let th = theme::theme();
     let plugin_labels: Vec<String> = items
         .iter()
@@ -409,9 +415,9 @@ fn measure_inner_width(ctx: &egui::Context, items: &[ToolItem]) -> LogicalPx {
         ctx,
         &th,
         labels,
-        th.tools_menu_min_width().value(),
-        th.tools_menu_max_width().value(),
-    );
+        th.tools_menu_min_width().value() - gutter,
+        th.tools_menu_max_width().value() - gutter,
+    ) + gutter;
     LogicalPx(outer - th.border_width.value() * 2.0)
 }
 
@@ -424,7 +430,7 @@ fn min_inner_width() -> LogicalPx {
 /// 열기 전에 현재 라벨로 폭을 잰 인스턴스 데이터. 첫 프레임부터 내용 폭으로 연다.
 pub fn measure_on_open(ctx: &egui::Context, state: &MainViewState) -> PopupPayload {
     PopupPayload::ToolsMenu {
-        inner_width: measure_inner_width(ctx, &state.tool_registry.visible_items()),
+        inner_width: measure_inner_width(ctx, &state.tool_registry.visible_items(), 0.0),
     }
 }
 
