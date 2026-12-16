@@ -299,7 +299,12 @@ pub(super) fn take_keys(
     keys: &mut crate::adapters::ui::popup::keys::PopupKeys,
     ids: WidgetIds,
 ) -> Taken {
-    if !keys.receives() || !keys.routed_by_window() {
+    // A deferred press already passed through the window route. Its repaint
+    // may contain no new window input, but must still honor popup ownership.
+    let pending = WidgetIds::key(ui).with("deferred_enter");
+    let deferred =
+        ui.data_mut(|d| d.remove_temp::<u64>(pending)) == Some(ui.ctx().cumulative_pass_nr());
+    if !keys.receives() || (!keys.routed_by_window() && !deferred) {
         return Taken::default();
     }
     if let Some(hold) = ids.focus_hold {
@@ -397,9 +402,8 @@ pub(super) fn take_keys(
             };
         own
     });
-    let pending = WidgetIds::key(ui).with("deferred_enter");
     let mut keys = keys;
-    if ui.data_mut(|d| d.remove_temp::<u64>(pending)) == Some(ui.ctx().cumulative_pass_nr()) {
+    if deferred {
         keys.insert(0, ListKey::Confirm);
         enter_after_tab = Some(0);
     } else if backwards

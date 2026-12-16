@@ -84,6 +84,19 @@ fn key(k: egui::Key) -> egui::Event {
 /// `…` 버튼으로 옮긴 포커스에서 Enter 는 확정하지 않고 메뉴를 연다.
 #[test]
 fn tab_then_enter_in_one_pass_opens_the_menu_without_confirming() {
+    check_menu_order(false, false);
+}
+
+#[test]
+fn an_earlier_enter_survives_a_tab_and_a_second_enter() {
+    check_menu_order(true, false);
+}
+#[test]
+fn reverse_tab_confirms_on_the_new_widget() {
+    check_menu_order(false, true);
+}
+
+fn check_menu_order(before_enter: bool, reverse: bool) {
     let (mut state, mut session) = crate::state::tests::two_pane_fixture();
     let root = tempfile::tempdir().unwrap();
     let deep = deep_tree(root.path());
@@ -105,14 +118,35 @@ fn tab_then_enter_in_one_pass_opens_the_menu_without_confirming() {
         Some(link),
         "루트 링크 포커스"
     );
-    let before = app.texts.clone();
-    for k in [egui::Key::Tab, egui::Key::Enter] {
-        app.input.key(app.state, app.read, false, key(k));
+    if reverse {
+        app.press(egui::Key::Tab);
+        let menu = app.ctx.memory(|m| m.focused()).unwrap();
+        app.press(egui::Key::Tab);
+        assert_ne!(app.ctx.memory(|m| m.focused()), Some(menu));
     }
+    let before = app.texts.clone();
+    if before_enter {
+        app.input
+            .key(app.state, app.read, false, key(egui::Key::Enter));
+    }
+    let mut tab = key(egui::Key::Tab);
+    if reverse && let egui::Event::Key { modifiers, .. } = &mut tab {
+        modifiers.shift = true;
+    }
+    app.input.key(app.state, app.read, false, tab);
+    app.input
+        .key(app.state, app.read, false, key(egui::Key::Enter));
     let events = app.input.take_pass(app.state, &app.ctx);
     app.texts = crate::adapters::ui::popup::window_input_test_support::layer_frame(
         &app.ctx, app.state, app.read, events,
     );
+    if before_enter {
+        assert!(app.finished().is_some());
+        return;
+    }
+    if reverse {
+        app.frame();
+    } // 역방향 Tab 포커스가 다음 패스에 적용된다.
     // egui 는 새로 연 메뉴 영역을 첫 프레임에 보이지 않게 잰다. 그다음 프레임에 행을 칠한다.
     app.frame();
     app.frame();
