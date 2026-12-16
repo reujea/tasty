@@ -21,7 +21,7 @@ pub(crate) struct CompositionTarget {
     preedit_ended: bool,
     flushed: bool,
     #[cfg(target_os = "linux")]
-    mirror: bool,
+    mirror_preedit: bool,
     leaf: Option<tasty_model::NodeKey>,
 }
 impl CompositionTarget {
@@ -41,7 +41,7 @@ impl CompositionTarget {
             preedit_ended: false,
             flushed: false,
             #[cfg(target_os = "linux")]
-            mirror: false,
+            mirror_preedit: false,
             leaf,
         }
     }
@@ -62,7 +62,7 @@ impl CompositionTarget {
     #[cfg(target_os = "linux")]
     fn lost_mirror_focus(&self, focus: Option<u32>) -> Option<u32> {
         self.surface
-            .filter(|&sid| self.mirror && !self.preedit_ended && focus != Some(sid))
+            .filter(|&sid| self.mirror_preedit && !self.preedit_ended && focus != Some(sid))
     }
 
     fn matches(&self, current: &Self) -> bool {
@@ -226,7 +226,7 @@ fn only_a_live_mirror_composition_losing_focus_resets_xim() {
     let mut target = CompositionTarget::capture(&state, &session.read());
     target.surface = Some(7);
     assert_eq!(target.lost_mirror_focus(None), None);
-    target.mirror = true;
+    target.mirror_preedit = true;
     assert_eq!(target.lost_mirror_focus(Some(7)), None);
     assert_eq!(target.lost_mirror_focus(Some(8)), Some(7));
     assert_eq!(target.lost_mirror_focus(None), Some(7));
@@ -244,7 +244,7 @@ fn composition_cannot_cross_pending_selection_even_back_to_the_same_surface() {
         surface: Some(7),
         flushed: false,
         #[cfg(target_os = "linux")]
-        mirror: false,
+        mirror_preedit: false,
         leaf: None,
         preedit_ended: false,
     };
@@ -381,7 +381,7 @@ fn forward_ime_to_attach_mesh(w: &mut MainView, surface_id: u32, event: Ime) {
     if matches!(&event, Ime::Preedit(text, _) if !text.is_empty())
         && let Some(target) = &mut w.ime_request_target
     {
-        target.mirror = true;
+        target.mirror_preedit = true;
     }
     let wire = match event {
         Ime::Enabled => {

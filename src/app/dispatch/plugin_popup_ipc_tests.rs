@@ -522,6 +522,7 @@ mod app_level {
             .unwrap()
             .attach_caller_stub_for_test(PLUGIN);
         let mut ran = false;
+        // 이유: 콜백 안에서만 유효한 ActiveEventLoop로 팝업을 열고 첫 이벤트 처리 결과를 검사한다.
         #[allow(deprecated)]
         events.pump_events(Some(std::time::Duration::ZERO), |event, active| {
             if ran || !matches!(event, winit::event::Event::Resumed) {

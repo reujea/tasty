@@ -26,7 +26,6 @@ EXEMPT_ALL=(
     "src/state/tests.rs"
     "src/state/layout/workspace.rs"
     "src/adapters/ipc/handler/surface.rs"
-    "src/adapters/ipc/handler/image.rs"
     "src/adapters/ipc/handler/tab.rs"
     "src/adapters/ipc/handler/workspace.rs"
     "src/view/settings/ui.rs"
