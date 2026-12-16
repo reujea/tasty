@@ -123,12 +123,13 @@ fn webview_composition_survives_a_popup_focus_round_trip() {
         input:focus{background:navy}
         input.latin{background:red}
         input:valid{background:teal}
+        input.ended:not(.composing):invalid{background:orange}
         input.composing{background:purple}
     </style><input autofocus required pattern="1|가 "><script>
        const field=document.querySelector('input');
        field.oninput=()=>field.classList.toggle('latin',field.value==='r');
        field.addEventListener('compositionstart',()=>field.classList.add('composing'));
-       field.addEventListener('compositionend',()=>field.classList.remove('composing'));
+       field.addEventListener('compositionend',()=>{field.classList.remove('composing');field.classList.add('ended')});
     </script>"#,
         true,
     );
@@ -158,6 +159,7 @@ fn webview_composition_survives_a_popup_focus_round_trip() {
         json!({"popup_id":"command_palette"}),
     );
     page.wait_popup("command_palette", false);
+    page.wait_color(&[0xffa500]);
     page.xdo(&["key", "ctrl+a", "BackSpace", "r", "k", "space"]);
     page.wait_color(&[0x008080]);
 }

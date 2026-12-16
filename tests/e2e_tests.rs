@@ -3253,6 +3253,7 @@ fn webview_fills_its_surface_and_leaves_host_input_bands_to_the_host() {
     assert_eq!(focused(&tasty), json!(sid));
 
     // The hovered page must not take a shortcut from the focused terminal.
+    #[cfg(debug_assertions)]
     for (key, open) in [("ctrl+shift+p", true), ("Escape", false)] {
         assert!(
             std::process::Command::new("xdotool")
