@@ -28,7 +28,7 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
                 .variant(ButtonVariant::Secondary)
                 .enabled(false)
                 .show(ui, theme);
-            busy_caption(ui, theme, "Installing…", 14.0);
+            busy_caption(ui, theme, crate::i18n::t("plugin_auth.installing"), 14.0);
             ui.add_space(theme.spacing_md.value());
             ui.spacing_mut().item_spacing.x = theme.spacing_sm.value();
             Spinner::new().size(12.0).show(ui, theme);

@@ -124,7 +124,7 @@ fn main_rows(theme: &Theme) -> Vec<(&'static str, LogicalPx, StatusBarData)> {
             item.reconnecting = true;
             item.reconnecting_label = crate::i18n::t("status_bar.remote_disconnected").into();
         }
-        item.path_hint = Some(crate::i18n::t("attach.path_format_guessed").replace("{}", format));
+        item.path_hint = Some(crate::i18n::t_fmt("attach.path_format_guessed", format));
         mirror_bar(theme, Some(item))
     };
     vec![

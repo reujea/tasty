@@ -386,7 +386,6 @@ src/catalog/components/prim_searchable_select.rs	Waiting	workflow.tooltip.waitin
 src/catalog/components/prim_searchable_select.rs	closed	workflow.run_state.closed
 src/catalog/components/prim_searchable_select.rs	{} selected	explorer.status.selected,setup.plugins_selected
 src/catalog/components/prim_spinner.rs	Collecting…	port_scanner.loading
-src/catalog/components/prim_spinner.rs	Installing…	plugin_auth.installing
 src/catalog/components/prim_tab.rs	close	command_palette.hint_close
 src/catalog/components/prim_table.rs	Address	port_scanner.column_address
 src/catalog/components/prim_table.rs	Port	port_scanner.column_port,remote_tool.field_port

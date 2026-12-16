@@ -15,6 +15,11 @@ const LANGS: &[&str] = &tasty_i18n::BUILTIN_CODES;
 /// 영어와 같은 값이 필요한 키·언어·사유다. 기호·약어 등 형태로 인정하는 값은 따로 등록하지 않는다.
 const SAME_AS_ENGLISH_ALLOWLIST: &[(&str, &[&str], &str)] = &[
     (
+        "notification_panel.source_host",
+        &["ko", "ja", "zh-Hans"],
+        "Tasty는 제품 이름이다.",
+    ),
+    (
         "child_graph.drawer.surface_id",
         &["zh-Hans"],
         "Surface ID is the fixed identifier used in the Chinese UI and CLI.",
@@ -1182,14 +1187,6 @@ const ORPHAN_KEYS: &[(&str, &str)] = &[
     ),
     (
         "settings.appearance.tab_width_label",
-        "소비자 검사에서 사용처를 찾지 못했다. 삭제 전 실제 UI 사용 여부를 확인한다.",
-    ),
-    (
-        "settings.appearance.theme.dark",
-        "소비자 검사에서 사용처를 찾지 못했다. 삭제 전 실제 UI 사용 여부를 확인한다.",
-    ),
-    (
-        "settings.appearance.theme.light",
         "소비자 검사에서 사용처를 찾지 못했다. 삭제 전 실제 UI 사용 여부를 확인한다.",
     ),
     (
