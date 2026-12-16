@@ -527,6 +527,71 @@ fn ghost_label(
     }
 }
 
+/// Keep pointer and accessibility actions intact. Only the focused stepper that saw
+/// the initial key down may repeat Enter or activate on Space release.
+pub(crate) fn filter_activation(ui: &egui::Ui, resp: &mut egui::Response, stepper: bool) {
+    use egui::{Event, Key, response::Flags};
+    let flag = Flags::FAKE_PRIMARY_CLICKED;
+    let id = resp.id.with("activation_keys");
+    let focused = resp.has_focus() && resp.enabled();
+    let mut held = if focused && stepper {
+        ui.data(|d| d.get_temp::<(bool, bool)>(id))
+            .unwrap_or_default()
+    } else {
+        (false, false)
+    };
+    let mut saw = false;
+    let mut fire = false;
+    if focused {
+        ui.input(|i| {
+            for event in &i.events {
+                if let Event::Key {
+                    key: key @ (Key::Enter | Key::Space),
+                    pressed,
+                    repeat,
+                    ..
+                } = event
+                {
+                    saw |= *pressed;
+                    if !stepper {
+                        fire |= *pressed && !*repeat;
+                        continue;
+                    }
+                    match key {
+                        Key::Enter => {
+                            if !repeat {
+                                held.0 = *pressed;
+                            }
+                            fire |= *pressed && held.0;
+                        }
+                        _ => {
+                            if !pressed {
+                                fire |= held.1;
+                                held.1 = false;
+                            } else if !repeat {
+                                held.1 = true;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+    if stepper {
+        ui.data_mut(|d| d.insert_temp(id, held));
+    }
+    if saw && !fire
+        || ui.ctx().data(|d| {
+            d.get_temp::<bool>(press_only_keys_id().with("repeated_activation"))
+                .unwrap_or(false)
+        })
+    {
+        resp.flags.remove(flag);
+    } else if stepper && fire {
+        resp.flags.insert(flag);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -771,70 +836,5 @@ mod tests {
         assert_eq!(button(true, false).label_ink(&theme, fg), fg);
         assert_eq!(button(true, true).label_ink(&theme, fg), danger);
         assert_eq!(button(false, true).label_ink(&theme, fg), fg);
-    }
-}
-
-/// Keep pointer and accessibility actions intact. Only the focused stepper that saw
-/// the initial key down may repeat Enter or activate on Space release.
-pub(crate) fn filter_activation(ui: &egui::Ui, resp: &mut egui::Response, stepper: bool) {
-    use egui::{Event, Key, response::Flags};
-    let flag = Flags::FAKE_PRIMARY_CLICKED;
-    let id = resp.id.with("activation_keys");
-    let focused = resp.has_focus() && resp.enabled();
-    let mut held = if focused && stepper {
-        ui.data(|d| d.get_temp::<(bool, bool)>(id))
-            .unwrap_or_default()
-    } else {
-        (false, false)
-    };
-    let mut saw = false;
-    let mut fire = false;
-    if focused {
-        ui.input(|i| {
-            for event in &i.events {
-                if let Event::Key {
-                    key: key @ (Key::Enter | Key::Space),
-                    pressed,
-                    repeat,
-                    ..
-                } = event
-                {
-                    saw |= *pressed;
-                    if !stepper {
-                        fire |= *pressed && !*repeat;
-                        continue;
-                    }
-                    match key {
-                        Key::Enter => {
-                            if !repeat {
-                                held.0 = *pressed;
-                            }
-                            fire |= *pressed && held.0;
-                        }
-                        _ => {
-                            if !pressed {
-                                fire |= held.1;
-                                held.1 = false;
-                            } else if !repeat {
-                                held.1 = true;
-                            }
-                        }
-                    }
-                }
-            }
-        });
-    }
-    if stepper {
-        ui.data_mut(|d| d.insert_temp(id, held));
-    }
-    if saw && !fire
-        || ui.ctx().data(|d| {
-            d.get_temp::<bool>(press_only_keys_id().with("repeated_activation"))
-                .unwrap_or(false)
-        })
-    {
-        resp.flags.remove(flag);
-    } else if stepper && fire {
-        resp.flags.insert(flag);
     }
 }

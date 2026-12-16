@@ -959,8 +959,21 @@ impl BannerManager {
                                     if resp.clicked() {
                                         let keys = if resp.has_focus() {
                                             ui.input(|i| {
-                                                i.num_presses(egui::Key::Enter)
-                                                    + i.num_presses(egui::Key::Space)
+                                                i.events
+                                                    .iter()
+                                                    .filter(|e| {
+                                                        matches!(
+                                                            e,
+                                                            egui::Event::Key {
+                                                                key: egui::Key::Enter
+                                                                    | egui::Key::Space,
+                                                                pressed: true,
+                                                                repeat: false,
+                                                                ..
+                                                            }
+                                                        )
+                                                    })
+                                                    .count()
                                             })
                                         } else {
                                             0
@@ -1821,6 +1834,19 @@ mod tests {
             ctx.memory_mut(|m| m.request_focus(id));
             let result = run(keys.iter().copied().map(press).collect());
             assert_eq!(result.more_clicked, vec![(scope.clone(), rect); keys.len()]);
+            let held = run(keys.iter().copied().map(press).collect());
+            assert!(held.more_clicked.is_empty());
+            let released = run(keys
+                .into_iter()
+                .map(|k| egui::Event::Key {
+                    key: k,
+                    physical_key: None,
+                    pressed: false,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .collect());
+            assert!(released.more_clicked.is_empty());
         }
     }
 
