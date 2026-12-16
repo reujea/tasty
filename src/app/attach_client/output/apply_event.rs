@@ -1,6 +1,20 @@
 //! Dispatch ordered mirror events while retaining the session and engine borrows.
 use super::*;
 
+fn apply_resize_redraw(
+    sess: &AttachClientSession,
+    host: &mut MirrorHost<'_, '_>,
+    remote_id: u32,
+    received: std::time::Instant,
+) {
+    if sess.transport.resize_redraw
+        && let Some(&local) = sess.state.remote_to_local.get(&remote_id)
+        && let Some(t) = host.engine.runtime.terminals.get_mut(local)
+    {
+        t.note_resize_redraw_at(received);
+    }
+}
+
 pub(super) fn apply_one_mirror_event(
     sess: &mut AttachClientSession,
     host: &mut MirrorHost<'_, '_>,
@@ -66,14 +80,17 @@ pub(super) fn apply_one_mirror_event(
                     .abandon_rejected(remote_id, cols, rows);
             }
         }
+        MirrorEvent::ResizeRedraw(remote_id, received) => {
+            apply_resize_redraw(sess, host, remote_id, received);
+        }
         MirrorEvent::Resize(remote_id, cols, rows, received) => {
             sess.state.resize_sync.on_resize(remote_id, cols, rows);
             if let Some(&local) = sess.state.remote_to_local.get(&remote_id)
                 && let Some(t) = host.engine.runtime.terminals.get_mut(local)
             {
-                // 서버가 정한 크기라 숨은 mirror에서도 grid를 바꾼다. 서버가 OS 크기를 바꿨으므로 뒤따르는
-                // 재그리기 출력이 자식 상태·idle-timeout의 침묵을 깨지 않게 한다(busy는 서버 판정).
-                if t.resize(cols, rows) {
+                // 서버가 정한 크기라 숨은 mirror에서도 grid를 바꾼다. 구 서버에서만 크기 응답으로
+                // 재그리기 구간을 연다.
+                if t.resize(cols, rows) && !sess.transport.resize_redraw {
                     t.note_resize_redraw_at(received);
                 }
                 host.engine.runtime.terminals.settle_deferred_size(local);

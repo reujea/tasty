@@ -37,6 +37,9 @@ pub(super) fn mirror_event_from_control(payload: &[u8]) -> Option<MirrorEvent> {
             cols,
             rows,
         }) => Some(MirrorEvent::Resize(surface_id, cols, rows, Instant::now())),
+        Ok(StreamControl::ResizeRedraw { surface_id }) => {
+            Some(MirrorEvent::ResizeRedraw(surface_id, Instant::now()))
+        }
         Ok(StreamControl::ResizeRejected {
             surface_id,
             cols,

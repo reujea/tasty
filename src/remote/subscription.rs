@@ -303,6 +303,13 @@ impl EngineMut<'_> {
                         })
                         .unwrap_or_default(),
                     ),
+                    tasty_terminal::AttachEvent::ResizeRedraw => StreamFrame::new(
+                        StreamTag::Control,
+                        serde_json::to_vec(&StreamControl::ResizeRedraw {
+                            surface_id: subscription.surface,
+                        })
+                        .unwrap_or_default(),
+                    ),
                     tasty_terminal::AttachEvent::Loss => {
                         // Loss-aware clients resnapshot; older clients still observe the forced EOF.
                         subscription.hub.push_bound(

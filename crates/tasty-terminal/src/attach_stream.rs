@@ -13,6 +13,7 @@ const EVENT_CHARGE: usize = std::mem::size_of::<AttachEvent>();
 #[derive(Debug)]
 pub enum AttachEvent {
     Output(Vec<u8>),
+    ResizeRedraw,
     /// The grid changed at this point in the output sequence. This is not an OS resize ACK.
     Resize {
         cols: usize,
@@ -127,7 +128,7 @@ impl AttachStreamTap {
 
     /// Called only under the terminal's parser lock. There is one producer per subscription;
     /// the consumer can release bytes concurrently, but cannot insert events or resume a loss.
-    fn send(&self, output: Option<&[u8]>, cols: usize, rows: usize) -> bool {
+    fn send(&self, output: Option<&[u8]>, grid: Option<(usize, usize)>) -> bool {
         if !self.is_live() || self.state.lost.load(Ordering::Acquire) {
             return false;
         }
@@ -152,7 +153,10 @@ impl AttachStreamTap {
         // Reject oversized chunks before allocating a per-subscriber copy.
         let event = match output {
             Some(bytes) => AttachEvent::Output(bytes.to_vec()),
-            None => AttachEvent::Resize { cols, rows },
+            None => match grid {
+                Some((cols, rows)) => AttachEvent::Resize { cols, rows },
+                None => AttachEvent::ResizeRedraw,
+            },
         };
         match self.sender.try_send(event) {
             Ok(()) => true,
@@ -243,7 +247,7 @@ impl TerminalState {
     /// 복구한다).
     pub(crate) fn fan_out_attach_output(&mut self, bytes: &[u8]) {
         self.attach_streams
-            .retain(|tap| tap.send(Some(bytes), 0, 0) || tap.keeps_effects());
+            .retain(|tap| tap.send(Some(bytes), None) || tap.keeps_effects());
     }
     /// 앞에서부터 효과 소유자 몫인 바이트 수. 소유자가 있으면 전부다. 소유자가 떠났으면 그가 받은
     /// 바이트로 시작해 아직 끝나지 않은 시퀀스를 끝내거나 취소하는 바이트까지다. 그래서 앞부분을
@@ -277,7 +281,11 @@ impl TerminalState {
     }
     pub(crate) fn fan_out_attach_resize(&mut self, cols: usize, rows: usize) {
         self.attach_streams
-            .retain(|tap| tap.send(None, cols, rows) || tap.keeps_effects());
+            .retain(|tap| tap.send(None, Some((cols, rows))) || tap.keeps_effects());
+    }
+    pub(crate) fn fan_out_resize_redraw(&mut self) {
+        self.attach_streams
+            .retain(|tap| tap.send(None, None) || tap.keeps_effects());
     }
     fn snapshot_and_stream(&mut self) -> AttachStreamSubscription {
         self.attach_streams.retain(AttachStreamTap::is_live);

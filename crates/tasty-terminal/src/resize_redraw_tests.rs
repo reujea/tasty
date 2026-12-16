@@ -155,7 +155,7 @@ fn reconnect_closes_the_window_for_new_output() {
 #[cfg(unix)]
 #[test]
 fn flush_opens_the_window_only_when_the_os_size_changes() {
-    let (terminal, mut pty) = crate::spawn_terminal(
+    let (mut terminal, mut pty) = crate::spawn_terminal(
         crate::TerminalConfig {
             cols: 80,
             rows: 24,
@@ -169,13 +169,20 @@ fn flush_opens_the_window_only_when_the_os_size_changes() {
         std::sync::Arc::new(|| {}),
     )
     .expect("terminal/PTY creation");
+    let mut subscription = terminal.snapshot_and_stream();
+    assert!(pty.schedule_resize(terminal.resource_generation(), 100, 30));
     assert!(pty.schedule_resize(terminal.resource_generation(), 80, 24));
     assert!(!flush_os_resize(&terminal, &mut pty, false));
     assert!(terminal.lock_state().resize_redraw.is_none());
+    assert!(subscription.events.try_recv().is_err());
 
     assert!(pty.schedule_resize(terminal.resource_generation(), 100, 30));
     assert!(flush_os_resize(&terminal, &mut pty, false));
     assert!(terminal.lock_state().resize_redraw.is_some());
+    assert!(matches!(
+        subscription.events.try_recv(),
+        Ok(crate::AttachEvent::ResizeRedraw)
+    ));
 }
 
 /// Given mirror가 서버 `Resize`와 출력을 받은 시각, When 둘이 한 번에 늦게 적용되면, Then 받은 시각으로

@@ -34,6 +34,7 @@ pub enum MirrorEvent {
     Data(u32, Vec<u8>, std::time::Instant),
     /// 넷째 값은 reader가 받은 시각이다. 재그리기 구간을 받은 때부터 잰다.
     Resize(u32, usize, usize, std::time::Instant),
+    ResizeRedraw(u32, std::time::Instant),
     /// 서버가 적용하지 않은 크기 요청. 값은 그 요청의 것이다.
     ResizeRejected(u32, usize, usize),
     /// 로컬 PTY가 없는 mirror의 busy 상태는 서버에서 받는다.
@@ -410,6 +411,7 @@ pub struct ClientTransport {
     /// 서버가 터미널 유래 알림을 직접 만들어 그 소리를 넘긴다(`NOTIFICATION_SOUND_CAPABILITY`). 참이면
     /// mirror가 같은 바이트로 만든 터미널 유래 알림은 소리 없이 기록한다.
     pub notification_sounds: bool,
+    pub resize_redraw: bool,
     /// 서버 컴퓨터의 경로 문법과 그 근거. 원격 목록의 폴더와 이름을 이 문법으로 잇는다.
     pub path_syntax: crate::remote_path_syntax::RemoteSyntax,
     /// 이 연결로 출처 hello 를 보냈다. 재연결하면 새 transport 라 다시 보낸다.

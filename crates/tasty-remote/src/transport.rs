@@ -365,6 +365,7 @@ pub fn attach_handshake(
         mesh_input_chunks: descriptor_has_capability(&ctrl, tasty_ipc::mesh_input::CAPABILITY),
         mesh_edit_relay: descriptor_has_capability(&ctrl, stream::MESH_EDIT_CAPABILITY),
         inherit_cwd: descriptor_has_capability(&ctrl, stream::INHERIT_CWD_CAPABILITY),
+        resize_redraw: descriptor_has_capability(&ctrl, stream::RESIZE_REDRAW_CAPABILITY),
         notification_sounds: descriptor_has_capability(
             &ctrl,
             stream::NOTIFICATION_SOUND_CAPABILITY,
@@ -410,6 +411,7 @@ pub struct AttachHandshake {
     pub mesh_input_chunks: bool,
     /// 서버가 터미널 유래 알림의 소리를 holder에게 넘긴다.
     pub notification_sounds: bool,
+    pub resize_redraw: bool,
     /// 서버 PTY가 Windows 콘솔 입력을 받는다. 구 서버는 false(VT)다.
     pub win32_console_input: bool,
     /// 서버 컴퓨터의 경로 문법과 그 근거.
@@ -1322,6 +1324,7 @@ impl PreparedConnection {
             mesh_edit_relay,
             mesh_input_chunks,
             notification_sounds,
+            resize_redraw,
             win32_console_input,
             path_syntax,
             html,
@@ -1409,6 +1412,7 @@ impl PreparedConnection {
                 mesh_edit_relay,
                 mesh_input_chunks,
                 notification_sounds,
+                resize_redraw,
                 path_syntax,
                 agent_hello_sent: false,
                 explorer_inbox: Vec::new(),

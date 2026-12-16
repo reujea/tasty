@@ -434,6 +434,8 @@ mirror grid 는 **client 가 구동(client-driven)** 한다(docs/features/remote
 
 ### 크기 요청의 응답과 재시도
 
+`ipc.stream.resize-redraw` v1 서버는 PTY 크기가 실제로 바뀌었을 때만 `ResizeRedraw { surface_id }`를 보낸다. 이 이름이 attach descriptor에 있으면 mirror는 해당 통지로만 재그리기 구간을 연다. 구 서버에는 기존처럼 grid 크기가 바뀐 `Resize`를 쓴다. 구 클라이언트는 새 통지를 무시한다.
+
 `ipc.stream.resize-ack` 를 알리는 서버는 모든 `ClientResize` 에 응답한다. client 는 이 응답으로 요청이 처리됐는지 판단한다.
 
 | 서버가 받은 요청 | 응답 | 순서 |

@@ -74,7 +74,7 @@ dirty를 적용하는 시점(보이게 될 때의 grid reflow와 PTY 크기 통�
 
 구현은 `crates/tasty-terminal/src/resize_redraw.rs`에 있다. 로컬 PTY의 OS 적용과 구간 개폐는 `flush_os_resize`, Windows 깨우기 통지는 `TerminalStore::nudge_os_size`가 한다. busy 판정은 입력 에코 자리에서 `last_activity_is_resize_redraw`를 함께 보고, 자식 상태 관측(`src/runtime/child_observation.rs`)과 idle-timeout 훅(`src/hook_runtime/engine.rs`)은 `Terminal::silence_since`를 읽는다. attach client의 mirror는 서버의 `Resize` 응답으로 grid가 바뀔 때 같은 구간을 연다(busy는 서버 판정을 그대로 쓴다). mirror는 출력과 응답을 reader가 받은 시각으로 판정하므로 적용이 밀려도 분류가 바뀌지 않는다(`Terminal::feed_bytes_at`, `Terminal::note_resize_redraw_at`). 재연결하면 옛 구간은 새 연결이 시작한 시각에 닫혀, 설치 전에 받은 새 연결의 출력도 옛 구간에 들지 않는다(`Terminal::bind_external_input`). 스캐너용 분류는 투입 때 `TerminalState::chunk_origin`이 정해 출력 보존 버퍼 옆(`crates/tasty-terminal/src/output_origins.rs`)에 남기고, OS 적용이 진행 중일 때 들어온 청크는 적용을 확정하면 재그리기, 되돌리면 일반 출력으로 정한다. 다만 열기 전부터 있던 구간이 이미 덮는 진행 중 청크는 바로 재그리기로 정하고 적용이 실패해도 그대로 둔다. 이어지는 통지가 앞 구간을 이어받는 조건을 포함한 판정 조건은 `resize_redraw_tests.rs`, 스캐너용 분류는 `scan_origins_tests.rs`, 재연결 닫기는 `src/app/attach_client/resources.rs`의 시험, 두 침묵 경로의 호출부는 `child_observation.rs`·`hook_runtime/engine.rs`의 시험이 정본이다.
 
-mirror는 서버의 PTY throttle 경계를 알지 못한다. 서버가 한 throttle 간격 안에 크기를 바꿨다가 되돌려 OS 크기가 그대로면 서버는 구간을 열지 않지만, mirror는 받은 두 응답으로 구간을 연다. 그래서 그 직후 출력을 mirror의 자식 상태·idle-timeout은 재그리기로 볼 수 있다. 재연결 닫기가 이미 들어온 출력의 판정을 바꿀 수 있고 서버의 첫 화면도 live 출력과 같은 경로로 오므로, mirror의 스캔 읽기는 출처 정보를 싣지 않는다.
+서버가 `ipc.stream.resize-redraw`를 알리면 mirror는 `ResizeRedraw`를 받은 때만 재그리기 구간을 연다. 한 번의 OS 적용 전에 크기가 원래대로 돌아가면 구간은 열리지 않는다. 구 서버에서는 각 크기 변경 응답으로 구간을 여는 기존 동작을 유지한다.
 
 ## 예외
 

@@ -808,6 +808,30 @@ fn mirror_events_applied_together_keep_their_receive_times() {
         vec![MirrorEvent::Data(remote_surface, b"work".to_vec(), late)],
     );
     assert_eq!(silence, late, "구간이 지난 뒤 받은 출력");
+    sess.transport.resize_redraw = true;
+    let work = late + std::time::Duration::from_millis(20);
+    let (size, silence) = apply(
+        &mut sess,
+        vec![
+            MirrorEvent::Resize(remote_surface, 40, 12, late),
+            MirrorEvent::Resize(remote_surface, 37, 11, late),
+            MirrorEvent::Data(remote_surface, b"work".to_vec(), work),
+        ],
+    );
+    assert_eq!(size, (37, 11));
+    assert_eq!(silence, work);
+    let (_, silence) = apply(
+        &mut sess,
+        vec![
+            MirrorEvent::ResizeRedraw(remote_surface, work),
+            MirrorEvent::Data(
+                remote_surface,
+                b"redraw".to_vec(),
+                work + std::time::Duration::from_millis(30),
+            ),
+        ],
+    );
+    assert_eq!(silence, work);
 }
 
 #[test]

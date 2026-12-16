@@ -21,6 +21,9 @@ use serde::{Deserialize, Serialize};
 pub const RESIZE_ACK_CAPABILITY: &str = "ipc.stream.resize-ack";
 /// [`RESIZE_ACK_CAPABILITY`]의 버전.
 pub const RESIZE_ACK_VERSION: u32 = 1;
+/// A successful OS resize is announced separately from grid updates.
+pub const RESIZE_REDRAW_CAPABILITY: &str = "ipc.stream.resize-redraw";
+pub const RESIZE_REDRAW_VERSION: u32 = 1;
 /// Main-loop receipt of all Data/MeshInput frames preceding an input checkpoint.
 /// This does not acknowledge shell consumption, command completion, or rendering.
 pub const INPUT_ACK_CAPABILITY: &str = "ipc.stream.input-ack";
@@ -243,6 +246,8 @@ pub enum StreamControl {
         cols: usize,
         rows: usize,
     },
+    /// Only emitted once the underlying PTY has actually changed size.
+    ResizeRedraw { surface_id: u32 },
     /// 서버→클라이언트: 원격 surface의 busy/idle 상태. mirror의 활동 표시에 사용한다.
     /// 서버는 1Hz 조회에서 바뀐 값을 보낸다. 송신 전에 변화 캐시가 갱신되므로
     /// 버려진 프레임을 다음 tick이 같은 값으로 다시 보내지는 않는다.

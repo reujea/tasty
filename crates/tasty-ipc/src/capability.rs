@@ -61,6 +61,10 @@ pub const CAPABILITIES: &[Capability] = &[
     },
     // client는 attach descriptor로 연결마다 확인한다. 여기 선언은 조회용 사본이다.
     Capability {
+        name: crate::stream::RESIZE_REDRAW_CAPABILITY,
+        version: crate::stream::RESIZE_REDRAW_VERSION,
+    },
+    Capability {
         name: crate::stream::RESIZE_ACK_CAPABILITY,
         version: crate::stream::RESIZE_ACK_VERSION,
     },

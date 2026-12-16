@@ -148,6 +148,7 @@ impl Terminal {
     pub fn confirm_resize_window(&self) {
         let mut st = self.lock_state();
         st.confirm_os_resize(Instant::now());
+        st.fan_out_resize_redraw();
     }
 
     /// OS 적용이 실패했으면 구간을 열기 전으로 되돌린다.

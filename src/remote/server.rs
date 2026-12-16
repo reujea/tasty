@@ -1471,6 +1471,7 @@ fn descriptor_capabilities() -> Vec<&'static str> {
     // notifications, so a headless server leaves those sounds to the mirror.
     let mut capabilities = vec![
         tasty_ipc::stream::RESIZE_ACK_CAPABILITY,
+        tasty_ipc::stream::RESIZE_REDRAW_CAPABILITY,
         tasty_ipc::stream::MESH_EDIT_CAPABILITY,
         tasty_ipc::mesh_input::CAPABILITY,
         tasty_ipc::stream::INPUT_ACK_CAPABILITY,

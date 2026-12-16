@@ -136,9 +136,9 @@ fn empty_poll_racing_final_enqueue_and_overflow_never_overtakes_prefix() {
         let oversized = oversized.clone();
         let producer = std::thread::spawn(move || {
             worker_start.wait();
-            assert!(tap.send(Some(b"retained"), 0, 0));
+            assert!(tap.send(Some(b"retained"), None));
             // Even if the consumer drains concurrently, this event exceeds the byte cap.
-            assert!(!tap.send(Some(&oversized), 0, 0));
+            assert!(!tap.send(Some(&oversized), None));
         });
         start.wait();
         let deadline = Instant::now() + Duration::from_secs(5);
